@@ -314,6 +314,33 @@ def test_check_does_not_error_on_pypi_reference(
     assert status_code == 0
 
 
+def test_check_matches_dependency_source_names_case_insensitively(
+    command_tester_factory: CommandTesterFactory, tmp_path: Path
+) -> None:
+    (tmp_path / "pyproject.toml").write_text(
+        """\
+[project]
+name = "example"
+version = "1.0.0"
+dependencies = ["example-package==1.0"]
+
+[tool.poetry.dependencies]
+example-package = { source = "custom-index" }
+
+[[tool.poetry.source]]
+name = "Custom-Index"
+url = "https://example.org/simple/"
+priority = "explicit"
+""",
+        encoding="utf-8",
+    )
+    poetry = Factory().create_poetry(tmp_path)
+    tester = command_tester_factory("check", poetry=poetry)
+
+    assert tester.execute() == 0
+    assert tester.io.fetch_output() == "All set!\n"
+
+
 @pytest.fixture(params=["project_str", "project_dict", "poetry_str", "poetry_array"])
 def pyproject_with_readme_file(tmp_path: Path, request: pytest.FixtureRequest) -> Path:
     pyproject_content = """\
