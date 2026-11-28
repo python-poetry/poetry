@@ -211,9 +211,9 @@ def test_application_verify_cache_flag_at_install(
         (
             ["-v", "run", "-P/path/project/dir", "echo", "--help"],
             [
-                "--verbose",
                 "--project",
                 "/path/project/dir",
+                "-v",
                 "run",
                 "--",
                 "echo",
@@ -228,6 +228,13 @@ def test_application_verify_cache_flag_at_install(
             ["--no-ansi", "run", "-V", "--", "python", "-V"],
             ["--version", "--no-ansi", "run", "--", "python", "-V"],
         ),
+        # abbreviated or incomplete global options are left for cleo to report
+        (
+            ["env", "list", "--dir", "/path/working/dir"],
+            ["env", "list", "--dir", "/path/working/dir"],
+        ),
+        (["env", "list", "--no"], ["env", "list", "--no"]),
+        (["env", "list", "--directory"], ["env", "list", "--directory"]),
     ],
 )
 def test_application_input_configuration_and_sorting(

@@ -173,6 +173,28 @@ def test_application_global_option_context_is_validated(
     )
 
 
+@pytest.mark.parametrize(
+    ("args", "error"),
+    [
+        ("--dir {path}", 'The option "--dir" does not exist'),
+        ("--pro {path}", 'The option "--pro" does not exist'),
+        ("--no", 'The option "--no" does not exist'),
+        ("--directory", 'The "--directory" option requires a value'),
+    ],
+)
+def test_application_global_option_is_not_abbreviated(
+    args: str,
+    error: str,
+    tester: ApplicationTester,
+    project_source_directory: Path,
+) -> None:
+    tester.execute(f"about {args.format(path=project_source_directory.as_posix())}")
+    assert tester.status_code != 0
+
+    assert tester.io.fetch_output() == ""
+    assert tester.io.fetch_error().strip() == error
+
+
 @pytest.mark.parametrize("parameter", ["project", "directory"])
 def test_application_with_context_parameters(
     parameter: str,
