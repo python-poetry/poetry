@@ -93,6 +93,7 @@ class Executor:
             self._max_workers = 1
 
         self._artifact_cache = pool.artifact_cache
+        self._pool = pool
         self._authenticator = Authenticator(
             config, self._io, disable_cache=disable_cache, pool_size=self._max_workers
         )
@@ -843,6 +844,16 @@ class Executor:
 
         return archive_hash
 
+    def _get_authenticator_for_package(self, package: Package) -> Authenticator:
+        if package.source_type == "legacy" and package.source_reference:
+            repository = self._pool.repository(package.source_reference)
+            if isinstance(repository, LegacyRepository):
+                # Resolve credentials using the package's origin, not an
+                # ambiguous artifact URL path shared by multiple sources.
+                return repository.session
+
+        return self._authenticator
+
     def _download_archive(
         self,
         operation: Install | Update,
@@ -850,7 +861,10 @@ class Executor:
         dest: Path,
     ) -> None:
         downloader = Downloader(
-            url, dest, self._authenticator, max_retries=self._max_retries
+            url,
+            dest,
+            self._get_authenticator_for_package(operation.package),
+            max_retries=self._max_retries,
         )
         wheel_size = downloader.total_size
 

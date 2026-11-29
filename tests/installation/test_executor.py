@@ -177,23 +177,36 @@ def executor(
 def test_executor_uses_credentials_of_pool_repositories_for_downloads(
     env: MockEnv, config: Config, io: BufferedIO
 ) -> None:
-    # sources declared in pyproject.toml are not in the "repositories" config
-    # section, but their credentials must still be used to download artifacts
+    # Sources declared in pyproject.toml are not in the "repositories" config
+    # section. When two sources share a host and path, use the credentials for
+    # the package's originating repository rather than the first path match.
     config.merge(
-        {"http-basic": {"pypistore": {"username": "aws", "password": "secret"}}}
+        {
+            "http-basic": {
+                "pypistore": {"username": "aws", "password": "first-secret"},
+                "private": {"username": "aws", "password": "second-secret"},
+            }
+        }
     )
     pool = RepositoryPool()
     pool.add_repository(
-        LegacyRepository("pypistore", "https://foo.bar/pypi/pypistore/simple/")
+        LegacyRepository("pypistore", "https://foo.bar/pypi/simple/", config=config)
+    )
+    pool.add_repository(
+        LegacyRepository("private", "https://foo.bar/pypi/simple/", config=config)
     )
     executor = Executor(env, pool, config, io)
 
-    credential = executor._authenticator.get_credentials_for_url(
-        "https://foo.bar/pypi/pypistore/files/py4j-0.10.9.7-py2.py3-none-any.whl"
+    package = Package(
+        "py4j", "0.10.9.7", source_type="legacy", source_reference="private"
+    )
+    authenticator = executor._get_authenticator_for_package(package)
+    credential = authenticator.get_credentials_for_url(
+        "https://foo.bar/pypi/files/py4j-0.10.9.7-py2.py3-none-any.whl"
     )
 
     assert credential.username == "aws"
-    assert credential.password == "secret"
+    assert credential.password == "second-secret"
 
 
 @pytest.fixture
