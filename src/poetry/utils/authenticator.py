@@ -383,9 +383,7 @@ class Authenticator:
             if (
                 repository is not None
                 and repository.netloc == netloc
-                and not (
-                    repository.scheme == "https" and parsed_url.scheme != "https"
-                )
+                and not (repository.scheme == "https" and parsed_url.scheme != "https")
             ):
                 return self._get_credentials_for_repository(repository)
 
