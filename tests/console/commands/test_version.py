@@ -120,6 +120,22 @@ def test_short_version_update(tester: CommandTester) -> None:
     assert tester.io.fetch_output() == "2.0.0\n"
 
 
+@pytest.mark.parametrize("args", ["2.0.0", "--short 2.0.0"])
+def test_version_update_without_declared_version(
+    project_factory: ProjectFactory,
+    command_tester_factory: CommandTesterFactory,
+    args: str,
+) -> None:
+    pyproject_content = "[tool.poetry]\npackage-mode = false\n"
+    project = project_factory("versionless", pyproject_content=pyproject_content)
+    tester = command_tester_factory("version", poetry=project)
+
+    assert tester.execute(args) == 1
+    assert tester.io.fetch_output() == ""
+    assert "pyproject.toml does not declare a version" in tester.io.fetch_error()
+    assert project.file.path.read_text(encoding="utf-8") == pyproject_content
+
+
 def test_phase_version_update(tester: CommandTester) -> None:
     assert isinstance(tester.command, VersionCommand)
     tester.command.poetry.package._set_version("1.2.4a0")
