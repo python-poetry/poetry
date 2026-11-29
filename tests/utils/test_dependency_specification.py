@@ -184,3 +184,12 @@ def test_parse_dependency_specification(
         RequirementsParser(artifact_cache=artifact_cache).parse(requirement)
         in expected_variants
     )
+
+
+def test_parse_rejects_requirement_with_multiple_extras_groups(
+    artifact_cache: ArtifactCache,
+) -> None:
+    with pytest.raises(
+        ValueError, match="Invalid dependency specification: demo\\[a\\]\\[b\\]"
+    ):
+        RequirementsParser(artifact_cache=artifact_cache).parse("demo[a][b]")
