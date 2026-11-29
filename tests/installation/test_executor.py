@@ -200,9 +200,9 @@ def test_executor_uses_credentials_of_pool_repositories_for_downloads(
     package = Package(
         "py4j", "0.10.9.7", source_type="legacy", source_reference="private"
     )
-    authenticator = executor._get_authenticator_for_package(package)
-    credential = authenticator.get_credentials_for_url(
-        "https://foo.bar/pypi/files/py4j-0.10.9.7-py2.py3-none-any.whl"
+    credential = executor._authenticator.get_credentials_for_url(
+        "https://foo.bar/pypi/files/py4j-0.10.9.7-py2.py3-none-any.whl",
+        repository_name=package.source_reference,
     )
 
     assert credential.username == "aws"
