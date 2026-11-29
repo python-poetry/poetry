@@ -242,13 +242,13 @@ def isolated_environment(
 ) -> Iterator[None]:
     original_environ = dict(os.environ)
 
-    if clear:
-        os.environ.clear()
-
-    if environ:
-        os.environ.update(environ)
-
     try:
+        if clear:
+            os.environ.clear()
+
+        if environ:
+            os.environ.update(environ)
+
         yield
     finally:
         os.environ.clear()
