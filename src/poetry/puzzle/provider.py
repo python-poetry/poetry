@@ -21,6 +21,7 @@ from poetry.core.packages.dependency import Dependency
 from poetry.core.packages.package import Package
 from poetry.core.packages.utils.utils import get_python_constraint_from_marker
 from poetry.core.version.markers import AnyMarker
+from poetry.core.version.markers import EmptyMarker
 from poetry.core.version.markers import parse_marker
 from poetry.core.version.markers import union as marker_union
 
@@ -73,6 +74,58 @@ logger = logging.getLogger(__name__)
 # never resolved or installed.
 MARKER_SPLIT = "|marker-split|"
 _MARKER_SPLIT_PACKAGE = Package(MARKER_SPLIT, "0")
+
+
+def _iter_package_extras(
+    package: Package, extras: Collection[NormalizedName]
+) -> Iterator[tuple[NormalizedName, list[Dependency]]]:
+    """Yield each selected extra and its dependencies, expanding references to itself."""
+    seen = set()
+    pending = sorted(extras)
+
+    while pending:
+        name = pending.pop()
+        if name in seen:
+            continue
+
+        # Mark the name first so cycles between extras terminate.
+        seen.add(name)
+
+        dependencies = []
+        for dep in package.extras.get(name, ()):
+            if dep.name == package.name:
+                pending.extend(sorted(dep.extras))
+            else:
+                dependencies.append(dep)
+
+        yield name, dependencies
+
+
+def get_override_marker(
+    overrides: dict[Package, dict[str, Dependency]], *, include_root_extras: bool
+) -> BaseMarker:
+    """Return the environment where the overrides apply."""
+    result: BaseMarker = AnyMarker()
+
+    for package, dependencies in overrides.items():
+        # Root overrides and marker splits use project-wide markers.
+        # Other overrides use the extras of the package that declared them.
+        local_extras = (
+            None
+            if package.is_root() or package == _MARKER_SPLIT_PACKAGE
+            else {name for name, _ in _iter_package_extras(package, package.features)}
+        )
+
+        for dependency in dependencies.values():
+            marker = dependency.marker
+            if local_extras is not None:
+                marker = marker.apply({"extra": local_extras})
+            elif not include_root_extras:
+                marker = marker.without_extras()
+
+            result = result.intersect(marker)
+
+    return result
 
 
 class IncompatibleConstraintsError(Exception):
@@ -180,13 +233,7 @@ class Provider:
 
     @functools.cached_property
     def _overrides_marker_intersection(self) -> BaseMarker:
-        overrides_marker_intersection: BaseMarker = AnyMarker()
-        for dep_overrides in self._overrides.values():
-            for dep in dep_overrides.values():
-                overrides_marker_intersection = overrides_marker_intersection.intersect(
-                    dep.marker
-                )
-        return overrides_marker_intersection
+        return get_override_marker(self._overrides, include_root_extras=True)
 
     def marker_split_overrides(
         self, marker: BaseMarker
@@ -553,14 +600,10 @@ class Provider:
             requires = package.requires
 
         found_extras = set()
-        optional_dependencies = set()
+        optional_dependencies: set[NormalizedName] = set()
         _dependencies = []
 
         if dependency.extras:
-            # Find all the optional dependencies that are wanted - taking care to allow
-            # for self-referential extras.
-            stack = sorted(dependency.extras)
-
             # For direct origin dependencies from the lock file,
             # only used extra dependencies are found in `requires`.
             # If the package locked for a direct origin dependency is reused,
@@ -573,20 +616,13 @@ class Provider:
                 requires = requires.copy()
                 requires_extras = {extra for dep in requires for extra in dep.in_extras}
 
-            while stack:
-                extra = stack.pop()
-                if extra in found_extras:
-                    continue
+            for extra, extra_dependencies in _iter_package_extras(
+                package, dependency.extras
+            ):
                 found_extras.add(extra)
-
-                extra_dependencies = package.extras.get(extra, [])
-                for extra_dependency in extra_dependencies:
-                    if extra_dependency.name == dependency.name:
-                        stack += sorted(extra_dependency.extras)
-                    else:
-                        optional_dependencies.add(extra_dependency.name)
-                        if is_direct_origin and extra not in requires_extras:
-                            requires.append(extra_dependency)
+                optional_dependencies.update(dep.name for dep in extra_dependencies)
+                if is_direct_origin and extra not in requires_extras:
+                    requires.extend(extra_dependencies)
 
             # If some extras/features were required, we need to add a special dependency
             # representing the base package to the current package.
@@ -705,27 +741,20 @@ class Provider:
             for dep in deps:
                 duplicates_by_extras[dep.complete_name].append(dep)
 
-            if len(duplicates_by_extras) == 1:
-                active_extras = (
-                    self._active_root_extras if package.is_root() else found_extras
-                )
-                deps = self._resolve_overlapping_markers(
-                    package,
-                    deps,
-                    active_extras,
-                    cover_leftover_marker_space=True,
-                )
+            is_root = package.is_root()
+            active_extras = self._active_root_extras if is_root else found_extras
+            same_child_extras = len(duplicates_by_extras) == 1
+            if same_child_extras:
+                deps = self._resolve_overlapping_markers(package, deps, active_extras)
             else:
                 # Resolve overlaps within each subgroup of duplicates that share
-                # the same extras. The leftover marker space (where no dep in a
-                # subgroup is required) is covered by the sibling subgroups, so
-                # _resolve_overlapping_markers must not synthesise an
-                # empty-constraint dep for it (see #10447).
+                # the same extras. A sibling subgroup can cover environments a
+                # subgroup leaves out (#10447).
                 for complete_dep_name, deps_by_extra in duplicates_by_extras.items():
                     if len(deps_by_extra) > 1:
                         duplicates_by_extras[complete_dep_name] = (
                             self._resolve_overlapping_markers(
-                                package, deps_by_extra, None
+                                package, deps_by_extra, active_extras
                             )
                         )
                 if all(len(d) == 1 for d in duplicates_by_extras.values()) and all(
@@ -744,19 +773,34 @@ class Provider:
                         dependencies.extend(d)
                     continue
 
-            if len(deps) == 1:
-                self.debug(f"<debug>Merging requirements for {dep_name}</debug>")
-                dependencies.append(deps[0])
-                continue
+            covered: BaseMarker = EmptyMarker()
+            relevant = []
 
-            # Sort out irrelevant requirements
-            deps = [
-                dep
-                for dep in deps
-                if not self._overrides_marker_intersection.intersect(
-                    dep.marker
-                ).is_empty()
-            ]
+            # Evaluate package-local extras before joining the branches.
+            for dep in deps:
+                marker = dep.marker
+                if not is_root:
+                    marker = marker.apply({"extra": found_extras})
+                if self._overrides_marker_intersection.intersect(marker).is_empty():
+                    continue
+
+                relevant.append(dep)
+                covered = covered.union(marker)
+
+            deps = relevant
+
+            if deps and (same_child_extras or not is_root):
+                # This branch keeps packages needed where none of these
+                # dependency variants apply.
+                leftover = covered.invert()
+                if self._is_relevant_marker(
+                    self._overrides_marker_intersection.intersect(leftover),
+                    active_extras if is_root else None,
+                ):
+                    unused = deps[0].with_constraint(EmptyConstraint())
+                    unused.marker = leftover
+                    deps.append(unused)
+
             if len(deps) < 2:
                 if not deps or (len(deps) == 1 and deps[0].constraint.is_empty()):
                     msg = f"<debug>No relevant requirements for {dep_name}</debug>"
@@ -1004,19 +1048,16 @@ class Provider:
     def _is_relevant_marker(
         self, marker: BaseMarker, active_extras: Collection[NormalizedName] | None
     ) -> bool:
-        """
-        A marker is relevant if
-        - it is not empty
-        - allowed by the project's python constraint
-        - allowed by active extras of the dependency (not relevant for root package)
-        - allowed by the environment (only during installation)
-        """
+        """Check whether the marker applies with the selected extras and Python range."""
+        # An extra and a Python constraint must apply in the same marker branch.
+        if active_extras is not None:
+            marker = marker.apply({"extra": active_extras})
+
         return (
             not marker.is_empty()
             and self._python_constraint.allows_any(
                 get_python_constraint_from_marker(marker)
             )
-            and (active_extras is None or marker.validate({"extra": active_extras}))
             and (not self._env or marker.validate(self._env.marker_env))
         )
 
@@ -1025,8 +1066,6 @@ class Provider:
         package: Package,
         dependencies: list[Dependency],
         active_extras: Collection[NormalizedName] | None,
-        *,
-        cover_leftover_marker_space: bool = False,
     ) -> list[Dependency]:
         """
         Convert duplicate dependencies with potentially overlapping markers
@@ -1045,6 +1084,10 @@ class Provider:
 
         new_dependencies = []
         for uses in itertools.product([True, False], repeat=len(dependencies)):
+            # The caller finds uncovered environments across all child extras.
+            if not any(uses):
+                continue
+
             # intersection of markers
             # For performance optimization, we don't just intersect all markers at once,
             # but intersect them one after the other to get empty markers early.
@@ -1059,6 +1102,7 @@ class Provider:
             used_marker_intersection: BaseMarker = AnyMarker()
             for m in markers:
                 used_marker_intersection = used_marker_intersection.intersect(m)
+
             if not self._is_relevant_marker(used_marker_intersection, active_extras):
                 continue
 
@@ -1082,25 +1126,6 @@ class Provider:
             if constraint.is_empty():
                 # conflict in overlapping area
                 raise IncompatibleConstraintsError(package, *used_dependencies)
-
-            if not any(uses):
-                if not cover_leftover_marker_space:
-                    # Caller is responsible for the leftover marker space.
-                    continue
-
-                # This is an edge case where the dependency is not required
-                # for the resulting marker. However, we have to consider it anyway
-                #  in order to not miss other dependencies later, for instance:
-                #   • foo (1.0) ; python == 3.7
-                #   • foo (2.0) ; python == 3.8
-                #   • bar (2.0) ; python == 3.8
-                #   • bar (3.0) ; python == 3.9
-                # the last dependency would be missed without this,
-                # because the intersection with both foo dependencies is empty.
-
-                # Set constraint to empty to mark dependency as "not required".
-                constraint = EmptyConstraint()
-                used_dependencies = dependencies
 
             # build new dependency with intersected constraint and marker
             # (and correct source)

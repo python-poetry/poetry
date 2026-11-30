@@ -21,6 +21,7 @@ from poetry.core.packages.vcs_dependency import VCSDependency
 from poetry.core.version.markers import parse_marker
 
 from poetry.factory import Factory
+from poetry.inspection.info import PackageInfo
 from poetry.installation.operations import Update
 from poetry.packages import DependencyPackage
 from poetry.puzzle import Solver
@@ -5795,6 +5796,152 @@ def test_solver_resolves_duplicate_dependencies_with_restricted_extras(
             ]
         ),
     )
+
+
+@pytest.mark.parametrize(
+    ("python_versions", "extras", "expected"),
+    [
+        ("==3.12.*", ["dask"], {"3.12": "2021.3.0"}),
+        ("==3.12.*", [], {"3.12": "2021.12.0"}),
+        (
+            ">=3.6,<3.13",
+            ["dask"],
+            {"3.6": "2021.12.0", "3.7": "2021.12.0", "3.12": "2021.3.0"},
+        ),
+    ],
+)
+def test_solver_applies_python_constraints_with_selected_extras(
+    package: ProjectPackage,
+    pool: RepositoryPool,
+    repo: Repository,
+    io: NullIO,
+    python_versions: str,
+    extras: list[str],
+    expected: dict[str, str],
+) -> None:
+    package.python_versions = python_versions
+    package.add_dependency(
+        Factory.create_dependency(
+            "apache-airflow", {"version": "2.0.2", "extras": extras}
+        )
+    )
+    package.add_dependency(get_dependency("dask", "*"))
+
+    airflow = PackageInfo(
+        name="apache-airflow",
+        version="2.0.2",
+        requires_python="~=3.6",
+        requires_dist=[
+            'dask (<2021.3.1); python_version > "3.7" and extra == "dask"',
+            'dask (>=2.9.0); python_version >= "3.7" and extra == "dask"',
+        ],
+    ).to_package()
+    repo.add_package(airflow)
+    repo.add_package(get_package("dask", "2021.3.0"))
+    repo.add_package(get_package("dask", "2021.12.0"))
+
+    solved = Solver(package, pool, [], [], io).solve().get_solved_packages()
+
+    for python_version, version in expected.items():
+        environment = {
+            "python_version": python_version,
+            "python_full_version": f"{python_version}.0",
+        }
+        assert [
+            str(candidate.version)
+            for candidate, info in solved.items()
+            if candidate.name == "dask"
+            and info.get_marker({MAIN_GROUP}).validate(environment)
+        ] == [version]
+
+
+@pytest.mark.parametrize(
+    ("python_versions", "requirements", "expected"),
+    [
+        (
+            "==3.12.*",
+            [
+                'leaf>=2; extra == "foo"',
+                'leaf<2; extra == "foo" and (python_version < "3.10" or extra == "bar")',
+            ],
+            {"3.12": "2.0"},
+        ),
+        (
+            ">=3.9,<3.13",
+            [
+                'leaf<2; extra == "foo" and (python_version < "3.10" or extra == "bar")',
+                'leaf>=2; extra == "foo" and python_version >= "3.10" and extra != "bar"',
+            ],
+            {"3.9": "1.0", "3.12": "2.0"},
+        ),
+    ],
+    ids=["impossible-conflict", "disjoint-pin-markers"],
+)
+def test_solver_limits_override_markers_to_the_owners_extras(
+    package: ProjectPackage,
+    pool: RepositoryPool,
+    repo: Repository,
+    io: NullIO,
+    python_versions: str,
+    requirements: list[str],
+    expected: dict[str, str],
+) -> None:
+    package.python_versions = python_versions
+    package.add_dependency(Dependency.create_from_pep_508("toolkit[all]"))
+    repo.add_package(
+        PackageInfo(
+            name="toolkit",
+            version="1.0",
+            requires_dist=['toolkit[foo]; extra == "all"', *requirements],
+        ).to_package()
+    )
+    repo.add_package(get_package("leaf", "1.0"))
+    repo.add_package(get_package("leaf", "2.0"))
+
+    solved = Solver(package, pool, [], [], io).solve().get_solved_packages()
+
+    for python_version, version in expected.items():
+        environment = {
+            "python_version": python_version,
+            "python_full_version": f"{python_version}.0",
+        }
+        assert [
+            str(candidate.version)
+            for candidate, info in solved.items()
+            if candidate.name == "leaf"
+            and info.get_marker({MAIN_GROUP}).validate(environment)
+        ] == [version]
+
+
+def test_solver_keeps_packages_outside_dependency_override_regions(
+    solver: Solver, package: ProjectPackage, create_package: PackageFactory
+) -> None:
+    package.add_dependency(Dependency.create_from_pep_508("toolkit[optimized]"))
+    package.add_dependency(get_dependency("common"))
+    create_package("common")
+    create_package("adapter", extras={"intel": ["intel-lib"], "arm": ["arm-lib"]})
+    create_package(
+        "toolkit",
+        extras={
+            "optimized": [
+                'adapter[intel]; platform_machine == "x86_64"',
+                'adapter[arm]; platform_machine == "aarch64"',
+            ],
+        },
+    )
+
+    solved = solver.solve().get_solved_packages()
+
+    for platform, selected in (
+        ("x86_64", {"adapter", "intel-lib"}),
+        ("aarch64", {"adapter", "arm-lib"}),
+        ("s390x", set()),
+    ):
+        assert {
+            candidate.name
+            for candidate, info in solved.items()
+            if info.get_marker({MAIN_GROUP}).validate({"platform_machine": platform})
+        } == {"toolkit", "common"} | selected
 
 
 def test_solver_resolves_duplicate_extra_dependencies_missing_from_requires(
