@@ -76,29 +76,28 @@ MARKER_SPLIT = "|marker-split|"
 _MARKER_SPLIT_PACKAGE = Package(MARKER_SPLIT, "0")
 
 
-def _iter_package_extras(
+def _expand_package_extras(
     package: Package, extras: Collection[NormalizedName]
-) -> Iterator[tuple[NormalizedName, list[Dependency]]]:
-    """Yield each selected extra and its dependencies, expanding references to itself."""
-    seen = set()
+) -> dict[NormalizedName, list[Dependency]]:
+    """Group dependencies by extra, following references to the package's own extras."""
+    expanded: dict[NormalizedName, list[Dependency]] = {}
     pending = sorted(extras)
 
     while pending:
         name = pending.pop()
-        if name in seen:
+        if name in expanded:
             continue
 
-        # Mark the name first so cycles between extras terminate.
-        seen.add(name)
-
-        dependencies = []
+        # Record the extra before following references so cycles terminate.
+        dependencies: list[Dependency] = []
+        expanded[name] = dependencies
         for dep in package.extras.get(name, ()):
             if dep.name == package.name:
                 pending.extend(sorted(dep.extras))
             else:
                 dependencies.append(dep)
 
-        yield name, dependencies
+    return expanded
 
 
 def get_override_marker(
@@ -113,7 +112,7 @@ def get_override_marker(
         local_extras = (
             None
             if package.is_root() or package == _MARKER_SPLIT_PACKAGE
-            else {name for name, _ in _iter_package_extras(package, package.features)}
+            else _expand_package_extras(package, package.features).keys()
         )
 
         for dependency in dependencies.values():
@@ -599,34 +598,29 @@ class Provider:
             dependency = dependency_package.dependency
             requires = package.requires
 
-        found_extras = set()
+        expanded_extras = (
+            _expand_package_extras(package, dependency.extras)
+            if dependency.extras
+            else {}
+        )
+        found_extras = expanded_extras.keys()
         optional_dependencies: set[NormalizedName] = set()
         _dependencies = []
 
-        if dependency.extras:
-            # For direct origin dependencies from the lock file,
-            # only used extra dependencies are found in `requires`.
-            # If the package locked for a direct origin dependency is reused,
-            # its `requires` have been pruned down to whatever extras were active
-            # in an earlier resolution. This is an issue in subsequent resolutions
-            # if an additional extra is requested via changes in the pyproject.toml.
-            # (Dependencies from repositories are looked up again
-            # so that this is not issue for them.)
+        if expanded_extras:
+            # A locked direct-origin package may omit requirements for extras
+            # that were inactive in the previous solve.
+            requires_extras: set[NormalizedName] | None = None
             if is_direct_origin:
                 requires = requires.copy()
                 requires_extras = {extra for dep in requires for extra in dep.in_extras}
 
-            for extra, extra_dependencies in _iter_package_extras(
-                package, dependency.extras
-            ):
-                found_extras.add(extra)
+            for extra, extra_dependencies in expanded_extras.items():
                 optional_dependencies.update(dep.name for dep in extra_dependencies)
-                if is_direct_origin and extra not in requires_extras:
+                if requires_extras is not None and extra not in requires_extras:
                     requires.extend(extra_dependencies)
 
-            # If some extras/features were required, we need to add a special dependency
-            # representing the base package to the current package.
-
+            # Add a dependency from the featured package to the base package.
             dependency_package = dependency_package.with_features(dependency.extras)
             package = dependency_package.package
             dependency = dependency_package.dependency
@@ -666,7 +660,7 @@ class Provider:
 
             if not package.is_root() and (
                 (dep.is_optional() and dep.name not in optional_dependencies)
-                or (dep.in_extras and not set(dep.in_extras).intersection(found_extras))
+                or (dep.in_extras and found_extras.isdisjoint(dep.in_extras))
             ):
                 continue
 

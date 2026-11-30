@@ -5913,6 +5913,89 @@ def test_solver_limits_override_markers_to_the_owners_extras(
         ] == [version]
 
 
+def test_solver_keeps_platform_branches_disjoint_for_dependency_extras(
+    solver: Solver,
+    package: ProjectPackage,
+    repo: Repository,
+    create_package: PackageFactory,
+) -> None:
+    package.add_dependency(get_dependency("toolkit", {"extras": ["all"]}))
+    package.add_dependency(get_dependency("consumer"))
+    pinned = create_package("lib", "1.0")
+    fallback = create_package("lib", "2.0")
+    toolkit = PackageInfo(
+        name="toolkit",
+        version="1.0",
+        requires_dist=[
+            'toolkit[cublas,nvrtc]; extra == "all"',
+            'lib==1.0; platform_machine == "x86_64" and extra == "cublas"',
+            'lib==1.0; platform_machine == "x86_64" and extra == "nvrtc"',
+        ],
+    ).to_package()
+    repo.add_package(toolkit)
+    create_package(
+        "consumer",
+        dependencies=[Dependency.create_from_pep_508('lib; sys_platform == "linux"')],
+    )
+
+    solved = solver.solve().get_solved_packages()
+
+    for machine, expected in (("x86_64", pinned), ("aarch64", fallback)):
+        environment = {"sys_platform": "linux", "platform_machine": machine}
+        assert {
+            candidate
+            for candidate, info in solved.items()
+            if candidate.name == "lib"
+            and info.get_marker({MAIN_GROUP}).validate(environment)
+        } == {expected}
+
+    (requirement,) = next(
+        candidate for candidate in solved if candidate == toolkit
+    ).requires
+    for extra in ("cublas", "nvrtc"):
+        assert requirement.marker.validate(
+            {"platform_machine": "x86_64", "extra": {extra}}
+        )
+    assert not requirement.marker.validate(
+        {"platform_machine": "x86_64", "extra": set()}
+    )
+
+
+def test_solver_keeps_extras_from_different_packages_separate(
+    solver: Solver,
+    package: ProjectPackage,
+    repo: Repository,
+    create_package: PackageFactory,
+) -> None:
+    package.add_dependency(get_dependency("toolkit", {"extras": ["pinned"]}))
+    package.add_dependency(get_dependency("consumer", {"extras": ["shared"]}))
+    pinned = create_package("lib", "1.0")
+    fallback = create_package("lib", "2.0")
+    toolkit = PackageInfo(
+        name="toolkit",
+        version="1.0",
+        requires_dist=[
+            'lib; extra == "pinned"',
+            (
+                'lib==1.0; extra == "pinned" and'
+                ' (platform_machine == "x86_64" or extra == "shared")'
+            ),
+        ],
+    ).to_package()
+    repo.add_package(toolkit)
+    essential = create_package("essential")
+    consumer = create_package("consumer", extras={"shared": ["essential"]})
+
+    solved = solver.solve().get_solved_packages()
+
+    for machine, expected in (("x86_64", pinned), ("aarch64", fallback)):
+        assert {
+            candidate
+            for candidate, info in solved.items()
+            if info.get_marker({MAIN_GROUP}).validate({"platform_machine": machine})
+        } == {toolkit, consumer, essential, expected}
+
+
 def test_solver_keeps_packages_outside_dependency_override_regions(
     solver: Solver, package: ProjectPackage, create_package: PackageFactory
 ) -> None:
