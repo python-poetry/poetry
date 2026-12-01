@@ -628,6 +628,22 @@ This is desirable for production environments.
 Give the virtual environment access to the system site-packages directory.
 Applies on virtualenv creation.
 
+With this option enabled, the virtual environment can also import packages that are installed in the interpreter it
+was created from. Those packages are appended to the end of `sys.path`, so the project's own dependencies still take
+precedence over them; the risk is the opposite one. A package that the project failed to declare stays importable on
+the machines where it happens to be installed, so the missing dependency only surfaces in CI or on another machine.
+
+Packages that come from the system site-packages directory are not managed by Poetry: they are not installed, upgraded
+or removed by `poetry install`, and they do not appear in the output of `poetry show`. If the project needs one of
+them, declare it as a dependency instead, so that it is recorded in `pyproject.toml` and `poetry.lock`.
+
+{{% note %}}
+The setting only takes effect when the virtual environment is created. To apply a change to an existing environment,
+remove it first (see [Deleting the environments]({{< relref "managing-environments#deleting-the-environments" >}}))
+and run `poetry install` again. The result can be checked in the `pyvenv.cfg` file of the environment
+(`include-system-site-packages`), or with `poetry run python -c "import sys; print(sys.path)"`.
+{{% /note %}}
+
 ### `virtualenvs.path`
 
 **Type**: `string`
