@@ -634,13 +634,16 @@ precedence over them; the risk is the opposite one. A package that the project f
 the machines where it happens to be installed, so the missing dependency only surfaces in CI or on another machine.
 
 Packages that come from the system site-packages directory are not managed by Poetry: they are not installed, upgraded
-or removed by `poetry install`, and they do not appear in the output of `poetry show`. If the project needs one of
-them, declare it as a dependency instead, so that it is recorded in `pyproject.toml` and `poetry.lock`.
+or removed by `poetry install`. A package that the project does not declare therefore stays invisible to Poetry — it
+does not appear in `poetry show` even though it can be imported. If the project needs one of these packages, declare it
+as a dependency instead, so that it is recorded in `pyproject.toml` and `poetry.lock`.
 
 {{% note %}}
 The setting only takes effect when the virtual environment is created. To apply a change to an existing environment,
 remove it first (see [Deleting the environments]({{< relref "managing-environments#deleting-the-environments" >}}))
-and run `poetry install` again. The result can be checked in the `pyvenv.cfg` file of the environment
+and run `poetry install` again. If the environment is active in the current shell, deactivate it or open a new shell
+before running `poetry install`; otherwise Poetry may keep using the path recorded in `VIRTUAL_ENV` and the environment
+is not recreated. The result can be checked in the `pyvenv.cfg` file of the environment
 (`include-system-site-packages`), or with `poetry run python -c "import sys; print(sys.path)"`.
 {{% /note %}}
 
