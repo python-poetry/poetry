@@ -11,6 +11,9 @@ import pytest
 import requests
 import responses
 
+from cleo.io.inputs.token_parser import TokenParser
+
+from poetry.console.commands.publish import build_output_dir_args
 from poetry.factory import Factory
 
 
@@ -311,6 +314,25 @@ def test_publish_build_output_dir_with_trailing_separator(
 
     assert exit_code == 0
     build.assert_called_once_with("build", args='--output "dist"')
+
+
+@pytest.mark.parametrize(
+    ("dist_dir", "expected_output_dir"),
+    [
+        ("dist", "dist"),
+        ("dist/", "dist"),
+        ("my dist", "my dist"),
+        ("dist\\sub", "dist\\sub"),
+        # A Windows drive root keeps its trailing separator, which cleo's
+        # tokenizer would otherwise read as escaping the closing quote (see
+        # #11199).
+        ("C:\\", "C:\\."),
+    ],
+)
+def test_build_output_dir_args(dist_dir: str, expected_output_dir: str) -> None:
+    args = build_output_dir_args(dist_dir)
+
+    assert TokenParser().parse(args) == ["--output", expected_output_dir]
 
 
 def test_publish_aborts_when_build_fails(
