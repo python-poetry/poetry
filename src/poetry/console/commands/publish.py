@@ -95,7 +95,10 @@ the config command.
             # as escaping the closing quote, which leaves a literal quote in the
             # path (e.g. `dist"` on Windows for `--dist-dir dist\`).
             normalized_dist_dir = str(Path(dist_dir))
-            escaped_dist_dir = normalized_dist_dir.replace('"', '\\"')
+            # Backslashes have to be escaped too: cleo's tokenizer reads a trailing
+            # backslash as escaping the closing quote, which leaves a literal quote in
+            # the path (e.g. `dist"` on Windows for `--dist-dir dist\`).
+            escaped_dist_dir = normalized_dist_dir.replace('\\', '\\\\').replace('"', '\\"')
             exit_code = self.call("build", args=f'--output "{escaped_dist_dir}"')
             if exit_code:
                 return exit_code
