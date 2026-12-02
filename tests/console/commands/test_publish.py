@@ -290,6 +290,29 @@ def test_publish_build_no_interaction_skips_confirmation(
     assert publisher_publish.call_count == 1
 
 
+def test_publish_build_output_dir_with_trailing_separator(
+    app_tester: ApplicationTester, mocker: MockerFixture
+) -> None:
+    mocker.patch(
+        "poetry.publishing.publisher.Publisher.files",
+        new_callable=PropertyMock,
+        return_value=[Path("dist/simple_project-1.2.3-py2.py3-none-any.whl")],
+    )
+    build = mocker.patch(
+        "poetry.console.commands.publish.PublishCommand.call",
+        return_value=0,
+    )
+    mocker.patch("poetry.publishing.Publisher.publish")
+
+    # A trailing separator must not end up in the argument string passed to the
+    # build command: cleo's tokenizer reads it as escaping the closing quote, so
+    # the output directory gains a literal quote (see #11199).
+    exit_code = app_tester.execute("publish --build --no-interaction --dist-dir dist/")
+
+    assert exit_code == 0
+    build.assert_called_once_with("build", args='--output "dist"')
+
+
 def test_publish_aborts_when_build_fails(
     app_tester: ApplicationTester, mocker: MockerFixture
 ) -> None:
