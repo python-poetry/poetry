@@ -40,6 +40,8 @@ class VirtualEnv(Env):
     """
 
     def __init__(self, path: Path, base: Path | None = None) -> None:
+        path = Path(os.path.abspath(path))
+        base = Path(os.path.abspath(base)) if base else None
         super().__init__(path, base)
 
     @property
