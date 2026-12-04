@@ -24,6 +24,7 @@ from poetry.utils.env.env_manager import EnvsFile
 from poetry.utils.env.python.exceptions import InvalidCurrentPythonVersionError
 from poetry.utils.env.python.exceptions import NoCompatiblePythonVersionFoundError
 from poetry.utils.env.python.exceptions import PythonVersionNotFoundError
+from poetry.utils.env.python.manager import Python
 from poetry.utils.env.script_strings import GET_ENVIRONMENT_DATA
 from poetry.utils.helpers import remove_directory
 
@@ -35,6 +36,7 @@ if TYPE_CHECKING:
 
     from cleo.io.buffered_io import BufferedIO
     from pytest import LogCaptureFixture
+    from pytest import MonkeyPatch
     from pytest_mock import MockerFixture
 
     from poetry.poetry import Poetry
@@ -1476,3 +1478,76 @@ def test_create_venv_malformed_prompt_template(
     assert "Invalid template string in 'virtualenvs.prompt' setting" in str(
         exc_info.value
     )
+
+
+def test_create_venv_detects_running_inside_relative_virtualenvs_path(
+    tmp_path: Path,
+    manager: EnvManager,
+    config: Config,
+    venv_name: str,
+    monkeypatch: MonkeyPatch,
+    mocker: MockerFixture,
+    mocked_python_register: MockedPythonRegister,
+) -> None:
+    monkeypatch.delenv("VIRTUAL_ENV", raising=False)
+    monkeypatch.chdir(tmp_path)
+    config.merge({"virtualenvs": {"path": ".venvs", "in-project": False}})
+
+    mocked_python_register("3.7.1")
+    python = Python.get_by_name("python3.7")
+    assert python is not None
+
+    venv_dir = Path.cwd() / ".venvs" / f"{venv_name}-py3.7"
+    venv_dir.mkdir(parents=True)
+
+    mocker.patch(
+        "poetry.utils.env.EnvManager.get",
+        return_value=mocker.MagicMock(
+            is_venv=mocker.Mock(return_value=False),
+            is_sane=mocker.Mock(return_value=True),
+        ),
+    )
+    mocker.patch(
+        "poetry.utils.env.EnvManager.get_system_env",
+        return_value=mocker.MagicMock(is_venv=mocker.Mock(return_value=False)),
+    )
+    mocker.patch.object(sys, "executable", str(venv_dir / "bin" / "python"))
+
+    env = manager.create_venv(python=python)
+    assert not env.is_venv()
+
+
+def test_create_venv_ignores_sibling_of_virtualenv_directory(
+    tmp_path: Path,
+    manager: EnvManager,
+    config: Config,
+    venv_name: str,
+    monkeypatch: MonkeyPatch,
+    mocker: MockerFixture,
+    mocked_python_register: MockedPythonRegister,
+) -> None:
+    monkeypatch.delenv("VIRTUAL_ENV", raising=False)
+    monkeypatch.chdir(tmp_path)
+    config.merge({"virtualenvs": {"path": ".venvs", "in-project": False}})
+
+    mocked_python_register("3.7.1")
+    python = Python.get_by_name("python3.7")
+    assert python is not None
+
+    venv_dir = Path.cwd() / ".venvs" / f"{venv_name}-py3.7"
+    venv_dir.mkdir(parents=True)
+    sibling_dir = venv_dir.with_name(f"{venv_dir.name}-other")
+
+    mocker.patch(
+        "poetry.utils.env.EnvManager.get",
+        return_value=mocker.MagicMock(
+            is_venv=mocker.Mock(return_value=False),
+            is_sane=mocker.Mock(return_value=True),
+        ),
+    )
+    system_env = mocker.MagicMock(is_venv=mocker.Mock(return_value=False))
+    mocker.patch("poetry.utils.env.EnvManager.get_system_env", return_value=system_env)
+    mocker.patch.object(sys, "executable", str(sibling_dir / "bin" / "python"))
+
+    env = manager.create_venv(python=python)
+    assert env is not system_env
