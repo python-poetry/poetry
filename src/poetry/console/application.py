@@ -345,9 +345,12 @@ class Application(BaseApplication):
 
         # we use ensure_path for the directories to make sure these are valid paths
         # this will raise an exception if the path is invalid
+        # resolve the working directory, so that subsequent path handling does not
+        # depend on the process working directory (which changes while a command
+        # runs) -- a relative `-C` used to leak into venv paths and shebangs
         self._working_directory = ensure_path(
             io.input.option("directory") or Path.cwd(), is_directory=True
-        )
+        ).resolve()
 
         self._project_directory = io.input.option("project")
         if self._project_directory is not None:

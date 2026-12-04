@@ -6,6 +6,7 @@ import textwrap
 from pathlib import Path
 from typing import TYPE_CHECKING
 from typing import ClassVar
+from typing import cast
 
 import pytest
 
@@ -224,6 +225,24 @@ def test_application_with_relative_project_parameter(
         ProjectPath: {project_source_directory}
         WorkingDirectory: {cwd}
         """)
+
+
+def test_application_with_relative_directory_parameter_is_resolved(
+    tester: ApplicationTester,
+    relative_project_source_directory: Path,
+    project_source_directory: Path,
+) -> None:
+    tester.execute(f"--directory {relative_project_source_directory} version")
+
+    assert tester.status_code == 0, tester.io.fetch_error()
+
+    application = cast("Application", tester.application)
+    project_directory = application.project_directory
+    # A relative `-C` used to be stored as given. Because commands run after a `chdir` into
+    # that directory, the relative value then leaked into the paths Poetry derived from it --
+    # venv paths came out relative, so installed scripts got a relative shebang (#10541).
+    assert project_directory.is_absolute()
+    assert project_directory.samefile(project_source_directory)
 
 
 def test_application_with_relative_directory_parameter_and_early_poetry_access_plugin(
