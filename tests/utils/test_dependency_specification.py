@@ -75,6 +75,14 @@ if TYPE_CHECKING:
             ({"name": "demo", "version": "1.0.0", "extras": ["a", "b"]},),
         ),
         ("demo[a,b]", ({"name": "demo", "extras": ["a", "b"]},)),
+        (
+            "demo[a, b]@^1.0.0",
+            ({"name": "demo", "version": "^1.0.0", "extras": ["a", "b"]},),
+        ),
+        (
+            "demo [a, b]@1.0.0",
+            ({"name": "demo", "version": "1.0.0", "extras": ["a", "b"]},),
+        ),
         ("../demo", ({"name": "demo", "path": "../demo"},)),
         ("../demo/demo.whl", ({"name": "demo", "path": "../demo/demo.whl"},)),
         (
