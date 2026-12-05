@@ -2362,6 +2362,9 @@ def test_show_tree_only_group_shows_extras_of_that_group_only(
 
     output = tester.io.fetch_output()
     assert ("email-validator" in output) is extra_is_shown
+    # A tree that renders nothing would satisfy the assertion above, so also
+    # require the packages the group does need to be present.
+    assert "pydantic" in output
 
 
 def test_show_tree_why(

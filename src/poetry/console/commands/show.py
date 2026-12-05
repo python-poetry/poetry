@@ -198,6 +198,15 @@ lists all packages available."""
         required_by = reverse_deps(pkg, locked_repository)
 
         if self.option("tree"):
+            # Restrict the tree to the packages the activated groups require, the
+            # same way the all-packages view does, unless --all asks for everything.
+            required_names = None
+            if not self.option("all"):
+                required_names = {
+                    p.name
+                    for p in self._required_locked_packages(root, locked_packages)
+                }
+
             if self.option("why"):
                 # The default case if there's no reverse dependencies is to query
                 # the subtree for pkg but if any rev-deps exist we'll query for each
@@ -215,11 +224,17 @@ lists all packages available."""
 
                 for p in packages:
                     self.display_package_tree(
-                        self.io, p, locked_packages, why_package=pkg
+                        self.io,
+                        p,
+                        locked_packages,
+                        why_package=pkg,
+                        required_names=required_names,
                     )
 
             else:
-                self.display_package_tree(self.io, pkg, locked_packages)
+                self.display_package_tree(
+                    self.io, pkg, locked_packages, required_names=required_names
+                )
 
             return 0
 
@@ -524,12 +539,19 @@ lists all packages available."""
         packages = locked_repository.packages
         # The tree has to be built from the packages that the activated groups actually
         # require. Otherwise dependencies that are only needed by an extra that is not
-        # requested show up below a package that is shared between groups.
-        required_names = {
-            package.name for package in self._required_locked_packages(root, packages)
-        }
+        # requested show up below a package that is shared between groups. --all is
+        # the exception: it promises every locked package, including the ones that are
+        # incompatible with the current environment.
+        required_names: set[NormalizedName] | None = None
+        if not self.option("all"):
+            required_names = {
+                package.name
+                for package in self._required_locked_packages(root, packages)
+            }
 
         for p in packages:
+            if required_names is not None and p.name not in required_names:
+                continue
             for require in root.all_requires:
                 if p.name == require.name:
                     self.display_package_tree(
