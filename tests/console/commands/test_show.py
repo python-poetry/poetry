@@ -2240,6 +2240,130 @@ def test_show_tree_shared_dependency_not_marked_circular(
     assert "circular" not in output
 
 
+@pytest.mark.parametrize(
+    ("only_group", "extra_is_shown"),
+    [("a", True), ("b", False)],
+)
+def test_show_tree_only_group_shows_extras_of_that_group_only(
+    only_group: str,
+    extra_is_shown: bool,
+    tester: CommandTester,
+    poetry: Poetry,
+    installed: Repository,
+) -> None:
+    """A shared package must only show the extras requested by the selected group.
+
+    pydantic is required by both groups, but only group "a" asks for the "email" extra, so
+    the tree of group "b" must not contain email-validator.
+    """
+    poetry.package.add_dependency(
+        Factory.create_dependency(
+            "pydantic",
+            {"version": "^2.11.5", "extras": ["email", "decimal"]},
+            groups=["a"],
+        )
+    )
+    poetry.package.add_dependency(
+        Factory.create_dependency(
+            "pydantic", {"version": "^2.11.5", "extras": ["decimal"]}, groups=["b"]
+        )
+    )
+
+    pydantic = get_package("pydantic", "2.11.5")
+    pydantic.add_dependency(Factory.create_dependency("annotated-types", ">=0.6.0"))
+    pydantic.add_dependency(
+        Factory.create_dependency(
+            "email-validator",
+            {
+                "version": ">=2.0.0",
+                "optional": True,
+                "markers": 'extra == "email"',
+            },
+        )
+    )
+    installed.add_package(pydantic)
+    installed.add_package(get_package("annotated-types", "0.7.0"))
+
+    email_validator = get_package("email-validator", "2.2.0")
+    email_validator.add_dependency(Factory.create_dependency("dnspython", ">=2.0.0"))
+    installed.add_package(email_validator)
+    installed.add_package(get_package("dnspython", "2.7.0"))
+
+    assert isinstance(poetry.locker, DummyLocker)
+    poetry.locker.mock_lock_data(
+        {
+            "package": [
+                {
+                    "name": "pydantic",
+                    "version": "2.11.5",
+                    "description": "",
+                    "optional": False,
+                    "platform": "*",
+                    "python-versions": "*",
+                    "checksum": [],
+                    "groups": ["a", "b"],
+                    "extras": {"email": ["email-validator (>=2.0.0)"]},
+                    "dependencies": {
+                        "annotated-types": ">=0.6.0",
+                        "email-validator": {
+                            "version": ">=2.0.0",
+                            "optional": True,
+                            "markers": 'extra == "email"',
+                        },
+                    },
+                },
+                {
+                    "name": "annotated-types",
+                    "version": "0.7.0",
+                    "description": "",
+                    "optional": False,
+                    "platform": "*",
+                    "python-versions": "*",
+                    "checksum": [],
+                    "groups": ["a", "b"],
+                },
+                {
+                    "name": "email-validator",
+                    "version": "2.2.0",
+                    "description": "",
+                    "optional": False,
+                    "platform": "*",
+                    "python-versions": "*",
+                    "checksum": [],
+                    "groups": ["a"],
+                    "dependencies": {"dnspython": ">=2.0.0"},
+                },
+                {
+                    "name": "dnspython",
+                    "version": "2.7.0",
+                    "description": "",
+                    "optional": False,
+                    "platform": "*",
+                    "python-versions": "*",
+                    "checksum": [],
+                    "groups": ["a"],
+                },
+            ],
+            "metadata": {
+                "python-versions": "*",
+                "platform": "*",
+                "content-hash": "123456789",
+                "files": {
+                    "pydantic": [],
+                    "annotated-types": [],
+                    "email-validator": [],
+                    "dnspython": [],
+                },
+            },
+        }
+    )
+
+    tester.execute(f"--tree --only {only_group}", supports_utf8=False)
+
+    output = tester.io.fetch_output()
+    assert ("email-validator" in output) is extra_is_shown
+
+
 def test_show_tree_why(
     tester: CommandTester, poetry: Poetry, installed: Repository
 ) -> None:

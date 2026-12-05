@@ -522,11 +522,19 @@ lists all packages available."""
         self, locked_repository: Repository, root: ProjectPackage
     ) -> int:
         packages = locked_repository.packages
+        # The tree has to be built from the packages that the activated groups actually
+        # require. Otherwise dependencies that are only needed by an extra that is not
+        # requested show up below a package that is shared between groups.
+        required_names = {
+            package.name for package in self._required_locked_packages(root, packages)
+        }
 
         for p in packages:
             for require in root.all_requires:
                 if p.name == require.name:
-                    self.display_package_tree(self.io, p, packages)
+                    self.display_package_tree(
+                        self.io, p, packages, required_names=required_names
+                    )
                     break
 
         return 0
@@ -537,6 +545,7 @@ lists all packages available."""
         package: Package,
         installed_packages: list[Package],
         why_package: Package | None = None,
+        required_names: set[NormalizedName] | None = None,
     ) -> None:
         io.write(f"<c1>{package.pretty_name}</c1>")
         description = ""
@@ -548,7 +557,11 @@ lists all packages available."""
         if why_package is not None:
             dependencies = [p for p in package.requires if p.name == why_package.name]
         else:
-            dependencies = package.requires
+            dependencies = [
+                dependency
+                for dependency in package.requires
+                if required_names is None or dependency.name in required_names
+            ]
             dependencies = sorted(
                 dependencies,
                 key=lambda x: x.name,
@@ -578,6 +591,7 @@ lists all packages available."""
                 packages_in_tree,
                 tree_bar,
                 level + 1,
+                required_names,
             )
 
     def _display_tree(
@@ -588,6 +602,7 @@ lists all packages available."""
         packages_in_tree: set[NormalizedName],
         previous_tree_bar: str = "├",
         level: int = 1,
+        required_names: set[NormalizedName] | None = None,
     ) -> None:
         previous_tree_bar = previous_tree_bar.replace("├", "│")
 
@@ -597,6 +612,13 @@ lists all packages available."""
                 dependencies = package.requires
 
                 break
+
+        if required_names is not None:
+            dependencies = [
+                dependency
+                for dependency in dependencies
+                if dependency.name in required_names
+            ]
 
         dependencies = sorted(
             dependencies,
@@ -633,6 +655,7 @@ lists all packages available."""
                         packages_in_tree,
                         tree_bar,
                         level + 1,
+                        required_names,
                     )
                 finally:
                     packages_in_tree.discard(dep.name)
