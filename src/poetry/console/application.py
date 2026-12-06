@@ -172,8 +172,9 @@ class Application(BaseApplication):
                 "-P",
                 flag=False,
                 description=(
-                    "Specify another path as the project root."
-                    " All command-line arguments will be resolved relative to the current working directory."
+                    "Set the project root without changing the working directory."
+                    " A relative path is resolved from the working directory selected"
+                    " by --directory, or from the current working directory by default."
                 ),
             )
         )
@@ -184,9 +185,8 @@ class Application(BaseApplication):
                 "-C",
                 flag=False,
                 description=(
-                    "The working directory for the Poetry command (defaults to the"
-                    " current working directory). All command-line arguments will be"
-                    " resolved relative to the given directory."
+                    "Set the working directory for the Poetry command. Defaults to"
+                    " the current working directory."
                 ),
             )
         )
