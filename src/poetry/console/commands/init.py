@@ -168,6 +168,8 @@ The <c1>init</c1> command creates a basic <comment>pyproject.toml</> file in the
             license_name = self.ask(self.create_question("License []: ", default=""))
 
         python = self.option("python")
+        if python:
+            python = self._validate_version_constraint(python)
         if not python:
             config = Config.create()
             python = (
