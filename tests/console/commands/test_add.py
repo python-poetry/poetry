@@ -394,6 +394,25 @@ Writing lock file
     }
 
 
+@pytest.mark.parametrize(
+    "requirement",
+    [
+        "git+https://github.com/demo/demo.git@latest",
+        "demo @ git+https://github.com/demo/demo.git@latest",
+    ],
+)
+def test_add_git_revision_named_latest(
+    app: PoetryTestApplication, tester: CommandTester, requirement: str
+) -> None:
+    tester.execute(f'"{requirement}"')
+
+    dependencies = app.poetry.file.read()["tool"]["poetry"]["dependencies"]
+    assert dependencies["demo"] == {
+        "git": "https://github.com/demo/demo.git",
+        "rev": "latest",
+    }
+
+
 def test_add_git_constraint_with_poetry(
     tester: CommandTester,
     tmp_venv: VirtualEnv,
@@ -1475,19 +1494,30 @@ def test_add_should_fail_circular_dependency(
     assert expected in tester.io.fetch_error()
 
 
+@pytest.mark.parametrize(
+    ("requirement", "expected"),
+    [
+        ("foo@latest", "foo"),
+        ("foo[extra-one, extra_two] @ LaTeSt", "foo[extra-one, extra_two]"),
+    ],
+)
 def test_add_latest_should_strip_out_invalid_pep508_path(
-    tester: CommandTester, repo: DummyRepository, mocker: MockerFixture
+    tester: CommandTester,
+    repo: DummyRepository,
+    mocker: MockerFixture,
+    requirement: str,
+    expected: str,
 ) -> None:
     spy = mocker.spy(RequirementsParser, "parse")
     repo.add_package(get_package("foo", "1.1.1"))
     repo.add_package(get_package("foo", "1.1.2"))
-    tester.execute("foo@latest")
+    tester.execute(f'"{requirement}"')
 
     assert tester.status_code == 0
     assert "Using version ^1.1.2 for foo" in tester.io.fetch_output()
 
     assert spy.call_count == 1
-    assert spy.call_args_list[0].args[1] == "foo"
+    assert spy.call_args_list[0].args[1] == expected
 
 
 @pytest.mark.parametrize("project_dependencies", [True, False])
