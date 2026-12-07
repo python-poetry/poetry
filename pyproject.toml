@@ -1,6 +1,6 @@
 [project]
 name = "poetry"
-version = "2.5.1"
+version = "2.6.0.dev0"
 description = "Python dependency management and packaging made easy."
 requires-python = ">=3.11"
 dependencies = [
@@ -10,11 +10,12 @@ dependencies = [
     "cleo (>=2.1.0,<3.0.0)",
     "dulwich (>=0.25.0,<2)",
     "fastjsonschema (>=2.18.0,<3.0.0)",
+    "findpython (>=0.9.0,<1.0.0)",
     "installer (>=0.7.0,<2.0.0)",
     "keyring (>=25.1.0,<26.0.0)",
     # packaging uses calver, so version is unclamped
     "packaging (>=24.2)",  # PEP 639 support was added in 24.2
-    "pkginfo (>=1.12,<2.0)",
+    "pkginfo (>=1.12,<3.0)",
     "platformdirs (>=3.0.0,<5)",
     "pyproject-hooks (>=1.0.0,<2.0.0)",
     "requests (>=2.26,<3.0)",
@@ -25,7 +26,6 @@ dependencies = [
     "trove-classifiers (>=2022.5.19)",
     "virtualenv (>=20.26.6)",
     "xattr (>=1.0.0,<2.0.0) ; sys_platform == 'darwin'",
-    "findpython (>=0.6.2,<0.9.0)",
     # pbs-installer uses calver, so version is unclamped
     "pbs-installer[download,install] (>=2025.6.10)",
 ]
@@ -179,7 +179,6 @@ warn_unused_ignores = false
 [[tool.mypy.overrides]]
 module = [
     'fastjsonschema.*',
-    'findpython.*',
     'requests_toolbelt.*',
     'shellingham.*',
     'xattr.*',
@@ -196,6 +195,8 @@ markers = [
     "skip_git_mock: mark tests that should not auto-apply git_mock",
 ]
 log_cli_level = "INFO"
+faulthandler_timeout = 300
+faulthandler_exit_on_timeout = true
 
 
 [tool.coverage.report]
