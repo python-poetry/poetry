@@ -125,9 +125,10 @@ def test_guaranteed_hash(
     [
         (("sha512", "sha3_512", "md5"), "sha3_512"),
         (("shake_256", "blake2b"), "blake2b"),
-        (("shake_128", "md5"), "md5"),
+        (("shake_128", "sha1"), "sha1"),
+        (("shake_128", "md5"), "md5" if _is_usable_hash_type("md5") else None),
         (("shake_256", "shake_128"), None),
-        ("md5", "md5"),
+        ("md5", "md5" if _is_usable_hash_type("md5") else None),
         (("blah", "blah_blah"), None),
         ((), None),
     ],
