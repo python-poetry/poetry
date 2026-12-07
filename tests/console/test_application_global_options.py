@@ -232,7 +232,8 @@ def test_application_with_relative_directory_parameter_is_resolved(
     relative_project_source_directory: Path,
     project_source_directory: Path,
 ) -> None:
-    tester.execute(f"--directory {relative_project_source_directory} version")
+    # Quoted, so a temporary directory whose path contains a space stays one argument.
+    tester.execute(f'--directory "{relative_project_source_directory}" version')
 
     assert tester.status_code == 0, tester.io.fetch_error()
 
