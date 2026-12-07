@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import itertools
 import tarfile
 import zipfile
 
@@ -17,6 +16,7 @@ from packaging.metadata import RawMetadata
 from packaging.metadata import parse_email
 from poetry.core.constraints.version import Version
 from poetry.core.masonry.utils.helpers import distribution_name
+from poetry.core.version.exceptions import InvalidVersionError
 from requests_toolbelt import user_agent
 from requests_toolbelt.multipart import MultipartEncoder
 from requests_toolbelt.multipart import MultipartEncoderMonitor
@@ -24,6 +24,7 @@ from requests_toolbelt.multipart import MultipartEncoderMonitor
 from poetry.__version__ import __version__
 from poetry.publishing.hash_manager import HashManager
 from poetry.utils.constants import REQUESTS_TIMEOUT
+from poetry.utils.patterns import sdist_file_re
 from poetry.utils.patterns import wheel_file_re
 
 
@@ -74,29 +75,31 @@ class Uploader:
     def _files_and_version(self) -> tuple[list[Path], str]:
         dist = self.dist_dir
 
-        wheels = dist.glob(f"{self._dist_name}-*-*.whl")
-        tars = dist.glob(f"{self._dist_name}-*.tar.gz")
-        artifacts_by_version = defaultdict(list)
-        for artifact in itertools.chain(wheels, tars):
-            version = (
-                artifact.stem.removesuffix(".tar")
-                .removeprefix(f"{self._dist_name}-")
-                .split("-", maxsplit=1)[0]
-            )
-            artifacts_by_version[version].append(artifact)
-        match len(artifacts_by_version):
-            case 0:
-                return [], ""
-            case 1:
-                latest_version = next(iter(artifacts_by_version))
-                artifacts = artifacts_by_version[latest_version]
-            case _:
-                latest_version = max(
-                    artifacts_by_version, key=lambda v: Version.parse(v)
-                )
-                artifacts = artifacts_by_version[latest_version]
+        artifacts_by_version: defaultdict[Version, list[Path]] = defaultdict(list)
+        for pattern, candidates in (
+            (wheel_file_re, dist.glob(f"{self._dist_name}-*-*.whl")),
+            (sdist_file_re, dist.glob(f"{self._dist_name}-*.tar.gz")),
+        ):
+            for artifact in candidates:
+                match = pattern.match(artifact.name)
+                if match is None or match.group("name") != self._dist_name:
+                    continue
+                try:
+                    version = Version.parse(match.group("ver"))
+                except InvalidVersionError:
+                    continue
+                artifacts_by_version[version].append(artifact)
 
-        return sorted(artifacts, key=lambda a: (a.suffix == ".whl", a)), latest_version
+        if not artifacts_by_version:
+            return [], ""
+
+        latest_version = max(artifacts_by_version)
+        artifacts = artifacts_by_version[latest_version]
+
+        return (
+            sorted(artifacts, key=lambda a: (a.suffix == ".whl", a)),
+            str(latest_version),
+        )
 
     def auth(self, username: str | None, password: str | None) -> None:
         self._username = username

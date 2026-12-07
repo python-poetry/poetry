@@ -109,6 +109,49 @@ def uploader(poetry: Poetry) -> Uploader:
             ],
             "1.2.3",
         ),
+        (  # other projects with matching prefix and invalid filenames are ignored
+            [
+                "simple_project-1.2.3.tar.gz",
+                "simple_project-1.2.3-py3-none-any.whl",
+                "simple_project-extra-1.2.4.tar.gz",
+                "simple_project-extra-1.2.4-py3-none-any.whl",
+                "simple_project-1.2.3-extra.tar.gz",
+                "simple_project-1.2.3-broken.whl",
+                "simple_project-1.2.3invalid.tar.gz",
+                "simple_project-1.2.3invalid-py3-none-any.whl",
+            ],
+            [
+                "simple_project-1.2.3.tar.gz",
+                "simple_project-1.2.3-py3-none-any.whl",
+            ],
+            "1.2.3",
+        ),
+        (  # only non-matching prefix / invalid files present
+            [
+                "simple_project-extra-1.2.3.tar.gz",
+                "simple_project-extra-1.2.3-py3-none-any.whl",
+                "simple_project-1.2.3invalid.tar.gz",
+                "simple_project-1.2.3-broken.whl",
+            ],
+            [],
+            "",
+        ),
+        (  # single non-matching prefix file is not selected
+            ["simple_project-extra-1.2.3.tar.gz"],
+            [],
+            "",
+        ),
+        (  # wheels with build tags are included
+            [
+                "simple_project-1.2.3.tar.gz",
+                "simple_project-1.2.3-1-py3-none-any.whl",
+            ],
+            [
+                "simple_project-1.2.3.tar.gz",
+                "simple_project-1.2.3-1-py3-none-any.whl",
+            ],
+            "1.2.3",
+        ),
     ],
 )
 def test_uploader_files_only_latest(
