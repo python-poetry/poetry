@@ -152,6 +152,14 @@ def uploader(poetry: Poetry) -> Uploader:
             ],
             "1.2.3",
         ),
+        (  # equivalent PEP 440 spellings do not merge into one upload set
+            [
+                "simple_project-1.0.0.tar.gz",
+                "simple_project-1.0-py3-none-any.whl",
+            ],
+            ["simple_project-1.0-py3-none-any.whl"],
+            "1.0",
+        ),
     ],
 )
 def test_uploader_files_only_latest(

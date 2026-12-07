@@ -75,7 +75,8 @@ class Uploader:
     def _files_and_version(self) -> tuple[list[Path], str]:
         dist = self.dist_dir
 
-        artifacts_by_version: defaultdict[Version, list[Path]] = defaultdict(list)
+        parsed_versions: dict[str, Version] = {}
+        artifacts_by_version: defaultdict[str, list[Path]] = defaultdict(list)
         for pattern, candidates in (
             (wheel_file_re, dist.glob(f"{self._dist_name}-*-*.whl")),
             (sdist_file_re, dist.glob(f"{self._dist_name}-*.tar.gz")),
@@ -84,21 +85,22 @@ class Uploader:
                 match = pattern.match(artifact.name)
                 if match is None or match.group("name") != self._dist_name:
                     continue
+                version_str = match.group("ver")
                 try:
-                    version = Version.parse(match.group("ver"))
+                    parsed_versions[version_str] = Version.parse(version_str)
                 except InvalidVersionError:
                     continue
-                artifacts_by_version[version].append(artifact)
+                artifacts_by_version[version_str].append(artifact)
 
         if not artifacts_by_version:
             return [], ""
 
-        latest_version = max(artifacts_by_version)
+        latest_version = max(artifacts_by_version, key=parsed_versions.__getitem__)
         artifacts = artifacts_by_version[latest_version]
 
         return (
             sorted(artifacts, key=lambda a: (a.suffix == ".whl", a)),
-            str(latest_version),
+            latest_version,
         )
 
     def auth(self, username: str | None, password: str | None) -> None:
