@@ -102,6 +102,19 @@ def test_get_name_from_source_url(url: str) -> None:
     assert name == "poetry"
 
 
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("https://github.com/demo/legit", "legit"),
+        ("https://github.com/demo/legit.git", "legit"),
+        ("https://github.com/demo/foo-git", "foo-git"),
+        ("git@github.com:demo/foo-git.git", "foo-git"),
+    ],
+)
+def test_get_name_from_source_url_ending_in_git(url: str, expected: str) -> None:
+    assert Git.get_name_from_source_url(url) == expected
+
+
 @pytest.mark.parametrize("tag", ["my-tag", b"my-tag"], ids=["str", "bytes"])
 def test_peeled_tag(tag: str | bytes) -> None:
     tag_ref = peeled_tag(tag)
