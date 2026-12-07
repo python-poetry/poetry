@@ -13,12 +13,15 @@ from poetry.utils._compat import WINDOWS
 from poetry.utils.download import Downloader
 from poetry.utils.download import HTTPRangeRequestSupportedError
 from poetry.utils.download import download_file
+from poetry.utils.helpers import _is_usable_hash_type
 from poetry.utils.helpers import directory
 from poetry.utils.helpers import ensure_path
 from poetry.utils.helpers import extractall
 from poetry.utils.helpers import get_file_hash
 from poetry.utils.helpers import get_highest_priority_hash_type
 from poetry.utils.helpers import merge_dicts
+from poetry.utils.helpers import non_prioritised_available_hash_types
+from poetry.utils.helpers import prioritised_hash_types
 
 
 if TYPE_CHECKING:
@@ -121,6 +124,9 @@ def test_guaranteed_hash(
     "hash_types,expected",
     [
         (("sha512", "sha3_512", "md5"), "sha3_512"),
+        (("shake_256", "blake2b"), "blake2b"),
+        (("shake_128", "md5"), "md5"),
+        (("shake_256", "shake_128"), None),
         ("md5", "md5"),
         (("blah", "blah_blah"), None),
         ((), None),
@@ -128,6 +134,24 @@ def test_guaranteed_hash(
 )
 def test_highest_priority_hash_type(hash_types: set[str], expected: str | None) -> None:
     assert get_highest_priority_hash_type(hash_types, "Blah") == expected
+
+
+def test_all_usable_hash_types_work_with_get_file_hash(
+    fixture_dir: FixtureDirGetter,
+) -> None:
+    assert "shake_128" not in prioritised_hash_types
+    assert "shake_256" not in prioritised_hash_types
+    assert "shake_128" not in non_prioritised_available_hash_types
+    assert "shake_256" not in non_prioritised_available_hash_types
+    file_path = fixture_dir("distributions") / "demo-0.1.0.tar.gz"
+    for hash_name in (*prioritised_hash_types, *non_prioritised_available_hash_types):
+        assert get_file_hash(file_path, hash_name)
+
+
+def test_is_usable_hash_type() -> None:
+    assert _is_usable_hash_type("sha256") is True
+    assert _is_usable_hash_type("shake_256") is False
+    assert _is_usable_hash_type("nonexistent-hash-algo") is False
 
 
 def test_ensure_path_converts_string(tmp_path: Path) -> None:
