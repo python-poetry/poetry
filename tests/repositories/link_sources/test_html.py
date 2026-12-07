@@ -238,6 +238,18 @@ def test_metadata(
             "https://example.org/simple/demo/",
             "https://example.org/other/demo-0.1.whl",
         ),
+        (
+            '<a href="https://example.org/demo-0.1.whl">demo-0.1.whl</a>',
+            "//[",
+            "https://example.org/simple/demo/",
+            "https://example.org/demo-0.1.whl",
+        ),
+        (
+            '<a href="demo-0.1.whl">demo-0.1.whl</a>',
+            "//[",
+            "https://example.org/simple/demo/",
+            "https://example.org/simple/demo/demo-0.1.whl",
+        ),
     ),
 )
 def test_base_url(
