@@ -35,7 +35,11 @@ class HTMLPage(LinkSource):
     @cached_property
     def _link_factory_cache(self) -> LinkFactoryCache:
         links: LinkFactoryCache = defaultdict(lambda: defaultdict(list))
-        base_url = self._base_url or self._url
+        base_url = (
+            make_absolute_url(self._base_url, self._url)
+            if self._base_url
+            else self._url
+        )
         for anchor in self._parsed:
             if href := anchor.get("href"):
                 url = self.clean_link(make_absolute_url(href, base_url))

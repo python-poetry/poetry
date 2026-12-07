@@ -208,6 +208,36 @@ def test_metadata(
             "https://example.org/simple/",
             "https://example.org/simple/demo-0.1.whl",
         ),
+        (
+            '<a href="demo-0.1.whl">demo-0.1.whl</a>',
+            "/files/",
+            "https://example.org/simple/demo/",
+            "https://example.org/files/demo-0.1.whl",
+        ),
+        (
+            '<a href="demo-0.1.whl">demo-0.1.whl</a>',
+            "../files/",
+            "https://example.org/simple/demo/",
+            "https://example.org/simple/files/demo-0.1.whl",
+        ),
+        (
+            '<a href="demo-0.1.whl">demo-0.1.whl</a>',
+            "files/",
+            "https://example.org/simple/demo/",
+            "https://example.org/simple/demo/files/demo-0.1.whl",
+        ),
+        (
+            '<a href="demo-0.1.whl">demo-0.1.whl</a>',
+            "//cdn.example.org/files/",
+            "https://example.org/simple/demo/",
+            "https://cdn.example.org/files/demo-0.1.whl",
+        ),
+        (
+            '<a href="/other/demo-0.1.whl">demo-0.1.whl</a>',
+            "/files/",
+            "https://example.org/simple/demo/",
+            "https://example.org/other/demo-0.1.whl",
+        ),
     ),
 )
 def test_base_url(
