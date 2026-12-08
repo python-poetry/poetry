@@ -1,5 +1,13 @@
 # Change Log
 
+## [2.5.3] - 2026-12-08
+
+### Fixed
+
+- Fix an issue where `poetry lock` wrote overlapping markers for two locked versions of the same package so that both versions were installed into the same environment ([#11301](https://github.com/python-poetry/poetry/pull/11301)).
+- Fix an issue where `poetry lock` took very long or failed when an extra required a stricter version of a dependency than another requirement ([#11301](https://github.com/python-poetry/poetry/pull/11301)).
+
+
 ## [2.5.2] - 2026-11-21
 
 ### Changed
@@ -2887,7 +2895,8 @@ Initial release
 
 
 
-[Unreleased]: https://github.com/python-poetry/poetry/compare/2.5.2...main
+[Unreleased]: https://github.com/python-poetry/poetry/compare/2.5.3...main
+[2.5.3]: https://github.com/python-poetry/poetry/releases/tag/2.5.3
 [2.5.2]: https://github.com/python-poetry/poetry/releases/tag/2.5.2
 [2.5.1]: https://github.com/python-poetry/poetry/releases/tag/2.5.1
 [2.5.0]: https://github.com/python-poetry/poetry/releases/tag/2.5.0
