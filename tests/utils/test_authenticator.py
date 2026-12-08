@@ -340,6 +340,25 @@ def test_authenticator_request_respects_retry_header(
     assert response.text == content
 
 
+def test_authenticator_get_backoff_retry_after_edge_cases(config: Config) -> None:
+    authenticator = Authenticator(config, NullIO())
+
+    def make_response(retry_after: str) -> requests.Response:
+        resp = requests.Response()
+        resp.headers["Retry-After"] = retry_after
+        return resp
+
+    assert authenticator._get_backoff(make_response("42"), 1) == 42.0
+    assert authenticator._get_backoff(make_response("-5"), 1) == 0.0
+    assert authenticator._get_backoff(make_response("not-a-date"), 2) == 1.0
+    assert (
+        authenticator._get_backoff(
+            make_response("Wed, 21 Oct 2015 07:28:00 GMT"), 1
+        )
+        == 0.0
+    )
+
+
 @pytest.mark.parametrize(
     ["status", "attempts"],
     [
