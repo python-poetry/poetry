@@ -11,6 +11,7 @@ import pytest
 
 from dulwich.client import FetchPackResult
 from dulwich.errors import NotGitRepository
+from dulwich.objects import ObjectID
 from dulwich.refs import HEADREF
 from dulwich.refs import Ref
 from dulwich.repo import Repo
@@ -35,7 +36,29 @@ VALID_SHA = "c5c7624ef64f34d9f50c3b7e8118f7f652fddbbd"
 
 FULL_SHA_MAIN = "f7c3bc1d808e04732adf679965ccc34ca7ae3441"
 FULL_SHA_TAG = "d4f6c2a8b9e1073451f28c96a5db7e3f9c2a8b7e"
+FULL_SHA_256 = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
 SHORT_SHA = "f7c3bc1d"
+
+
+def add_ref_named_like_init_commit(
+    temp_repo: TempRepoFixture, ref_type: str, upper_case: bool = False
+) -> str:
+    """
+    Add a tag or a branch to the repository that is named like the full sha
+    of the init commit (in upper case if requested) but points to the head
+    commit. For "default-branch", the branch is also made the default branch
+    of the repository.
+    """
+    revision = temp_repo.init_commit
+    if upper_case:
+        revision = revision.upper()
+    prefix = "refs/tags/" if ref_type == "tag" else "refs/heads/"
+    ref = Ref(f"{prefix}{revision}".encode())
+    temp_repo.repo.refs[ref] = ObjectID(temp_repo.head_commit.encode())
+    if ref_type == "default-branch":
+        temp_repo.repo.refs.set_symbolic_ref(HEADREF, ref)
+
+    return revision
 
 
 @pytest.fixture()
@@ -254,6 +277,30 @@ def test_git_ref_spec_resolve(
     assert refspec.tag == expected_tag
 
 
+@pytest.mark.parametrize(
+    "revision",
+    [FULL_SHA_MAIN, FULL_SHA_256, FULL_SHA_MAIN.upper(), FULL_SHA_256.upper()],
+    ids=["sha1", "sha256", "sha1-upper-case", "sha256-upper-case"],
+)
+@pytest.mark.parametrize("ref_prefix", ["refs/tags/", "refs/heads/"])
+def test_git_ref_spec_resolve_full_sha_ignores_ref_with_same_name(
+    fetch_pack_result: FetchPackResult,
+    repo_mock: Repo,
+    revision: str,
+    ref_prefix: str,
+) -> None:
+    ref = Ref(f"{ref_prefix}{revision}".encode())
+    fetch_pack_result.refs[ref] = ObjectID(FULL_SHA_TAG.encode())
+
+    refspec = GitRefSpec(revision=revision)
+    refspec.resolve(fetch_pack_result, repo_mock)
+
+    assert refspec.revision == revision.lower()
+    assert refspec.branch is None
+    assert refspec.tag is None
+    assert fetch_pack_result.refs[HEADREF] == revision.lower().encode()
+
+
 @pytest.mark.skip_git_mock
 def test_clone_success(tmp_path: Path, temp_repo: TempRepoFixture) -> None:
     source_root_dir = tmp_path / "test-repo"
@@ -427,6 +474,110 @@ def test_short_sha_not_in_head(tmp_path: Path, temp_repo: TempRepoFixture) -> No
 
     target_dir = source_root_dir / "clone-test"
     assert (target_dir / ".git").is_dir()
+
+
+@pytest.mark.skip_git_mock
+@pytest.mark.parametrize("ref_type", ["tag", "branch", "default-branch"])
+@pytest.mark.parametrize("upper_case", [False, True])
+def test_clone_full_sha_ignores_ref_with_same_name(
+    tmp_path: Path, temp_repo: TempRepoFixture, ref_type: str, upper_case: bool
+) -> None:
+    revision = add_ref_named_like_init_commit(temp_repo, ref_type, upper_case)
+
+    source_root_dir = tmp_path / "test-repo"
+    cloned_repo = Git.clone(
+        url=temp_repo.path.as_uri(),
+        revision=revision,
+        name="clone-test",
+        source_root=source_root_dir,
+    )
+
+    target_dir = source_root_dir / "clone-test"
+    assert Git.get_revision(cloned_repo) == temp_repo.init_commit
+    assert (target_dir / "foo").is_file()
+    assert not (target_dir / "third").exists()
+
+
+@pytest.mark.skip_git_mock
+def test_clone_full_sha_in_upper_case(
+    tmp_path: Path, temp_repo: TempRepoFixture
+) -> None:
+    source_root_dir = tmp_path / "test-repo"
+    cloned_repo = Git.clone(
+        url=temp_repo.path.as_uri(),
+        revision=temp_repo.init_commit.upper(),
+        name="clone-test",
+        source_root=source_root_dir,
+    )
+
+    assert Git.get_revision(cloned_repo) == temp_repo.init_commit
+
+
+@pytest.mark.skip_git_mock
+def test_clone_full_sha_not_in_repository_fails_despite_tag_with_same_name(
+    tmp_path: Path, temp_repo: TempRepoFixture
+) -> None:
+    # VALID_SHA is not a commit of the repository, only the name of a tag
+    tag_ref = Ref(f"refs/tags/{VALID_SHA}".encode())
+    temp_repo.repo.refs[tag_ref] = ObjectID(temp_repo.head_commit.encode())
+
+    with pytest.raises(
+        PoetryRuntimeError, match=f"Failed to clone .* at '{VALID_SHA}'"
+    ):
+        Git.clone(
+            url=temp_repo.path.as_uri(),
+            revision=VALID_SHA,
+            name="clone-test",
+            source_root=tmp_path / "test-repo",
+        )
+
+
+@pytest.mark.skip_git_mock
+def test_clone_submodule_ignores_tag_named_like_its_sha(
+    tmp_path: Path, temp_repo: TempRepoFixture
+) -> None:
+    from dulwich import porcelain
+    from dulwich.index import index_entry_from_stat
+    from dulwich.objects import S_IFGITLINK
+
+    # the repository used as submodule has a tag named like the pinned sha
+    submodule_sha = add_ref_named_like_init_commit(temp_repo, "tag")
+
+    # Create a repository that pins the submodule to that sha
+    source_path = tmp_path / "source-repo"
+    source_path.mkdir()
+    repo = Repo.init(str(source_path))
+
+    gitmodules = source_path / ".gitmodules"
+    gitmodules.write_text(
+        f'[submodule "sub"]\n\tpath = sub\n\turl = {temp_repo.path.as_uri()}\n',
+        encoding="utf-8",
+    )
+    porcelain.add(repo, str(gitmodules))
+
+    submodule_path = source_path / "sub"
+    submodule_path.mkdir()
+    index = repo.open_index()
+    index[b"sub"] = index_entry_from_stat(
+        submodule_path.stat(), submodule_sha.encode(), mode=S_IFGITLINK
+    )
+    index.write()
+
+    porcelain.commit(
+        repo,
+        message=b"Add submodule",
+        author=b"Test <test@example.com>",
+        committer=b"Test <test@example.com>",
+        sign=False,
+    )
+
+    source_root_dir = tmp_path / "clone-root"
+    Git.clone(url=source_path.as_uri(), source_root=source_root_dir, name="clone-test")
+
+    submodule_dir = source_root_dir / "clone-test" / "sub"
+    assert Git.get_revision(Git.as_repo(submodule_dir)) == submodule_sha
+    assert (submodule_dir / "foo").is_file()
+    assert not (submodule_dir / "third").exists()
 
 
 @pytest.mark.skip_git_mock
@@ -740,6 +891,25 @@ def test_clone_legacy_strips_ref_prefixes(
 
     mock_clone.assert_called_once()
     mock_checkout.assert_called_once_with(expected_checkout, target)
+
+
+@pytest.mark.skip_git_mock
+@pytest.mark.skipif(shutil.which("git") is None, reason="This test requires git cli")
+@pytest.mark.parametrize("ref_type", ["tag", "branch", "default-branch"])
+@pytest.mark.parametrize("upper_case", [False, True])
+def test_clone_legacy_full_sha_ignores_ref_with_same_name(
+    tmp_path: Path, temp_repo: TempRepoFixture, ref_type: str, upper_case: bool
+) -> None:
+    revision = add_ref_named_like_init_commit(temp_repo, ref_type, upper_case)
+
+    target_dir = tmp_path / "test-repo" / "clone-test"
+    cloned_repo = Git._clone_legacy(
+        temp_repo.path.as_uri(), GitRefSpec(revision=revision), target_dir
+    )
+
+    assert Git.get_revision(cloned_repo) == temp_repo.init_commit
+    assert (target_dir / "foo").is_file()
+    assert not (target_dir / "third").exists()
 
 
 @pytest.mark.skip_git_mock
