@@ -406,6 +406,23 @@ readme = [""]
     return pyproject_path
 
 
+def test_check_readme_file_empty(
+    mocker: MockerFixture,
+    tester: CommandTester,
+    pyproject_with_empty_readme_file: Path,
+) -> None:
+    mocker.patch(
+        "poetry.poetry.Poetry.file",
+        return_value=TOMLFile(pyproject_with_empty_readme_file),
+        new_callable=mocker.PropertyMock,
+    )
+
+    assert tester.execute() == 1
+    assert (
+        "Error: Declared README file is an empty string.\n" in tester.io.fetch_error()
+    )
+
+
 def test_check_project_readme_as_text(
     mocker: MockerFixture,
     tester: CommandTester,
