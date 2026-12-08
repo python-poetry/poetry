@@ -107,9 +107,17 @@ class GitRefSpec:
     def _normalise(self, remote_refs: FetchPackResult, repo: Repo) -> None:
         """
         Internal helper method to determine if given revision is
-            1. a branch or tag; if so, set corresponding properties.
-            2. a short sha; if so, resolve full sha and set as revision
+            1. a full sha; if so, use it as is.
+            2. a branch or tag; if so, set corresponding properties.
+            3. a short sha; if so, resolve full sha and set as revision
         """
+        if self.revision and self.is_sha_full:
+            # a full sha identifies the commit itself, even if the remote
+            # has a tag or branch with the same name; git accepts it in
+            # upper case as well, dulwich only in lower case
+            self.revision = self.revision.lower()
+            return
+
         if self.revision:
             ref = f"refs/tags/{self.revision}".encode()
             if ref in remote_refs.refs or peeled_tag(ref) in remote_refs.refs:
@@ -205,6 +213,16 @@ class GitRefSpec:
     @property
     def is_sha_short(self) -> bool:
         return self.revision is not None and self.is_sha and len(self.revision) < 40
+
+    @property
+    def is_sha_full(self) -> bool:
+        # object ids have 40 hex characters (SHA-1) or 64 (SHA-256),
+        # in lower or upper case
+        return (
+            self.revision is not None
+            and re.fullmatch(r"[0-9a-fA-F]{40}|[0-9a-fA-F]{64}", self.revision)
+            is not None
+        )
 
 
 @dataclasses.dataclass
@@ -328,8 +346,14 @@ class Git:
             revision = revision.removeprefix("refs/heads/")
             revision = revision.removeprefix("refs/tags/")
 
+        checkout_revision = revision
+        if refspec.is_sha_full and revision == refspec.revision:
+            # "git checkout <sha>" prefers a local branch named like the sha,
+            # "<sha>~0" is not a branch name, so git does not look for one
+            checkout_revision = f"{revision}~0"
+
         try:
-            SystemGit.checkout(revision, target)
+            SystemGit.checkout(checkout_revision, target)
         except CalledProcessError as e:
             raise PoetryRuntimeError.create(
                 reason=f"<error>Failed to checkout {url} at '{revision}'.</>",
