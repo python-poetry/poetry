@@ -54,6 +54,19 @@ def test_str_list_normalizer(value: str, expected: list[str]) -> None:
     assert str_list_normalizer(value) == expected
 
 
+def test_package_filter_policy_accepts_booleans() -> None:
+    """`[installer] no-binary = true` in `poetry.toml` is a bool, not a string."""
+    disallow_all = PackageFilterPolicy(True)
+    allow_all = PackageFilterPolicy(False)
+
+    assert disallow_all.packages == frozenset({":all:"})
+    assert not disallow_all.allows("Poetry")
+    assert not disallow_all.has_exact_package("Poetry")
+
+    assert allow_all.packages == frozenset()
+    assert allow_all.allows("Poetry")
+
+
 def test_package_filter_policy_normalizes_and_matches_packages() -> None:
     policy = PackageFilterPolicy("PyTest,black")
 
