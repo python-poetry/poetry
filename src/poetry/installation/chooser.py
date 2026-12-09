@@ -271,7 +271,7 @@ class Chooser:
 
     def _sort_key(
         self, package: Package, link: Link
-    ) -> tuple[int, int, int, Version, tuple[Any, ...], int]:
+    ) -> tuple[int, int, int, Version, int, tuple[Any, ...]]:
         """
         Function to pass as the `key` argument to a call to sorted() to sort
         InstallationCandidates by preference.
@@ -288,7 +288,8 @@ class Chooser:
         If not finding wheels, they are sorted by version only.
         If finding wheels, then the sort order is by version, then:
           1. existing installs
-          2. wheels ordered via Wheel.support_index_min(self._supported_tags)
+          2. wheels ordered via Wheel.support_index_min(self._supported_tags),
+             then by build tag
           3. source archives
         If prefer_binary was set, then all wheels are sorted above sources.
         Note: it was considered to embed this logic into the Link
@@ -326,8 +327,8 @@ class Chooser:
             yank_value,
             binary_preference,
             package.version,
-            build_tag,
             pri,
+            build_tag,
         )
 
     def _is_link_hash_allowed_for_package(self, link: Link, package: Package) -> bool:
