@@ -49,6 +49,7 @@ class SourceAddCommand(Command):
 
     def handle(self) -> int:
         from poetry.factory import Factory
+        from poetry.json import validate_object
 
         name: str = self.argument("name")
         lower_name = name.lower()
@@ -85,8 +86,16 @@ class SourceAddCommand(Command):
 
                 return 1
 
-        sources = AoT([])
         new_source = Source(name=name, url=url, priority=priority)
+
+        if errors := validate_object({"source": [new_source.to_dict()]}):
+            self.line_error(
+                f"<error>Failed to validate addition of <c1>{name}</c1>: "
+                f"{'; '.join(e.removeprefix('data.source[0].') for e in errors)}</error>"
+            )
+            return 1
+
+        sources = AoT([])
         is_new_source = True
 
         for source in self.poetry.get_sources():
