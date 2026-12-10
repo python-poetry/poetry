@@ -1,0 +1,7 @@
+[project]
+name = "custom-backend"
+version = "1.0"
+
+[build-system]
+requires = ["poetry-core"]
+build-backend = "custom_backend"
