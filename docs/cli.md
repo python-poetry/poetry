@@ -96,7 +96,10 @@ See the [Dependency specification]({{< relref "dependency-specification#using-th
 
 If you try to add a package that is already present, you will get an error.
 However, if you specify a constraint, like above, the dependency will be updated
-by using the specified constraint.
+by using the specified constraint. If you specify extras for a package that is
+already present, for example with `poetry add requests[socks]` or
+`poetry add requests --extras socks`, the new extras are merged with the extras
+that are already present instead of replacing them.
 
 If you want to get the latest version of an already
 present dependency, you can use the special `latest` constraint:
