@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import re
 
 from typing import TYPE_CHECKING
 from typing import Any
@@ -205,6 +206,67 @@ The add command adds required packages to your <comment>pyproject.toml</> and in
             )
             project_section = []
 
+        def existing_constraint(
+            canonical_name: NormalizedName,
+        ) -> dict[str, Any] | None:
+            # Only look in the section being updated, so that extras from
+            # another context (for example the required dependencies when
+            # adding to an optional extra) are not merged in.
+            if use_project_section or use_groups_section:
+                pep_section = (
+                    project_section if use_project_section else groups_content[group]
+                )
+                try:
+                    index = project_dependency_names.index(canonical_name)
+                except ValueError:
+                    return None
+
+                dependency = Dependency.create_from_pep_508(pep_section[index])
+                existing: dict[str, Any] = {}
+                if dependency.source_type == "git":
+                    existing["git"] = dependency.source_url
+                    if dependency.source_reference:
+                        existing["rev"] = dependency.source_reference
+                elif dependency.source_type == "file":
+                    existing["file"] = dependency.source_url
+                elif dependency.source_type == "directory":
+                    existing["path"] = dependency.source_url
+                elif dependency.source_type == "url":
+                    existing["url"] = dependency.source_url
+                else:
+                    existing["version"] = str(dependency.constraint)
+                if dependency.source_subdirectory:
+                    existing["subdirectory"] = dependency.source_subdirectory
+                if not dependency.marker.is_any():
+                    existing["markers"] = str(dependency.marker)
+                if dependency.extras:
+                    existing["extras"] = sorted(dependency.extras)
+                if dependency.source_name:
+                    existing["source"] = dependency.source_name
+
+                # Settings that cannot be stored in the project section
+                # may be kept in the tool.poetry section.
+                for key, value in poetry_section.items():
+                    if canonicalize_name(key) != canonical_name:
+                        continue
+                    if isinstance(value, dict):
+                        for setting, setting_value in value.items():
+                            if setting == "version" and existing.get("version") == "*":
+                                existing["version"] = setting_value
+                            elif setting not in existing and setting != "extras":
+                                existing[setting] = setting_value
+                    break
+
+                return existing
+
+            for key, value in poetry_section.items():
+                if canonicalize_name(key) == canonical_name:
+                    if isinstance(value, str):
+                        return {"version": value}
+                    return dict(value)
+
+            return None
+
         # With --extras, an existing package is not skipped: the extras are
         # merged into the existing dependency instead.
         existing_packages = (
@@ -231,13 +293,53 @@ The add command adds required packages to your <comment>pyproject.toml</> and in
                 " section.</warning>"
             )
 
-        requirements = self._determine_requirements(
-            packages,
-            allow_prereleases=self.option("allow-prereleases") or None,
-            source=self.option("source"),
+        parsed_requirements = [
+            self._parse_requirements([package])[0]
+            if self.option("extras") or "[" in package
+            else {"name": package}
+            for package in packages
+        ]
+        explicit_requirements = [
+            bool(set(parsed) - {"name", "extras"})
+            or bool(re.search(r"@\s*latest$", package, flags=re.IGNORECASE))
+            for package, parsed in zip(packages, parsed_requirements, strict=True)
+        ]
+        # Adding extras to an existing dependency without an explicit
+        # constraint must not resolve a fresh requirement, which would
+        # replace the existing constraint and settings.
+        preserve_existing = [
+            bool(parsed.get("extras") or self.option("extras"))
+            and not explicit
+            and existing_constraint(canonicalize_name(parsed["name"])) is not None
+            for parsed, explicit in zip(
+                parsed_requirements, explicit_requirements, strict=True
+            )
+        ]
+        determined_requirements = iter(
+            self._determine_requirements(
+                [
+                    package
+                    for package, preserve in zip(
+                        packages, preserve_existing, strict=True
+                    )
+                    if not preserve
+                ],
+                allow_prereleases=self.option("allow-prereleases") or None,
+                source=self.option("source"),
+            )
+            if not all(preserve_existing)
+            else []
         )
+        requirements = [
+            parsed if preserve else next(determined_requirements)
+            for parsed, preserve in zip(
+                parsed_requirements, preserve_existing, strict=True
+            )
+        ]
 
-        for _constraint in requirements:
+        for _constraint, explicit_requirement in zip(
+            requirements, explicit_requirements, strict=True
+        ):
             version = _constraint.get("version")
             if version is not None:
                 # Validate version constraint
@@ -306,17 +408,32 @@ The add command adds required packages to your <comment>pyproject.toml</> and in
                 return 1
 
             if not isinstance(constraint, str) and constraint.get("extras"):
+                existing = existing_constraint(canonical_constraint_name)
+                if existing is not None and not explicit_requirement:
+                    # Preserve the existing constraint and settings, with
+                    # explicitly given options taking precedence.
+                    preserved_constraint: Any = Table.inline()
+                    for key, value in existing.items():
+                        preserved_constraint[key] = value
+                    for key in [
+                        "optional",
+                        "allow-prereleases",
+                        "extras",
+                        "develop",
+                        "python",
+                        "platform",
+                        "markers",
+                        "source",
+                    ]:
+                        if key in constraint:
+                            preserved_constraint[key] = constraint[key]
+                    constraint = preserved_constraint
+
                 # Adding extras to an existing dependency must not drop the
-                # extras that are already present.
+                # extras that are already present in this section.
                 merged_extras: list[str] = []
-                if self.poetry.package.has_dependency_group(group):
-                    for existing in self.poetry.package.dependency_group(
-                        group
-                    ).dependencies:
-                        if existing.name == canonical_constraint_name:
-                            merged_extras.extend(sorted(existing.extras))
-                            break
-                for extra in constraint["extras"]:
+                existing_extras = existing.get("extras", []) if existing else []
+                for extra in [*existing_extras, *constraint["extras"]]:
                     if canonicalize_name(extra) not in {
                         canonicalize_name(merged) for merged in merged_extras
                     }:
@@ -344,6 +461,7 @@ The add command adds required packages to your <comment>pyproject.toml</> and in
                     index = project_dependency_names.index(canonical_constraint_name)
                 except ValueError:
                     pep_section.append(dependency.to_pep_508())
+                    project_dependency_names.append(canonical_constraint_name)
                 else:
                     pep_section[index] = dependency.to_pep_508()
 

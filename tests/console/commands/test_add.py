@@ -1877,6 +1877,103 @@ def test_add_same_package_with_different_extras_in_one_command(
 
 
 @pytest.mark.parametrize(
+    "second_command",
+    ["cleo[msgpack]", "cleo --extras msgpack"],
+)
+def test_add_extras_preserves_existing_constraint_and_settings(
+    app: PoetryTestApplication,
+    tester: CommandTester,
+    second_command: str,
+) -> None:
+    pyproject = app.poetry.file.read()
+    pyproject["tool"]["poetry"]["dependencies"]["cleo"] = {
+        "version": "0.6.5",
+        "extras": ["redis"],
+        "python": ">=3.8",
+    }
+    app.poetry.file.write(pyproject)
+    app.reset_poetry()
+
+    tester.execute(second_command)
+
+    pyproject = app.poetry.file.read()
+    content = pyproject["tool"]["poetry"]
+
+    assert content["dependencies"]["cleo"] == {
+        "version": "0.6.5",
+        "extras": ["redis", "msgpack"],
+        "python": ">=3.8",
+    }
+
+
+def test_add_extras_preserves_existing_constraint_in_project_section(
+    app: PoetryTestApplication,
+    tester: CommandTester,
+) -> None:
+    pyproject = app.poetry.file.read()
+    pyproject["project"]["dependencies"] = [
+        "cleo[redis] (==0.6.5) ; python_version >= '3.8'"
+    ]
+    app.poetry.file.write(pyproject)
+    app.reset_poetry()
+
+    tester.execute("cleo --extras msgpack")
+
+    pyproject = app.poetry.file.read()
+    assert pyproject["project"]["dependencies"] == [
+        'cleo[msgpack,redis] (==0.6.5) ; python_version >= "3.8"'
+    ]
+
+
+@pytest.mark.parametrize("group", [False, True])
+def test_add_same_package_with_different_extras_in_one_command_project_section(
+    app: PoetryTestApplication,
+    tester: CommandTester,
+    group: bool,
+) -> None:
+    pyproject = app.poetry.file.read()
+    pyproject["project"]["dependencies"] = []
+    app.poetry.file.write(pyproject)
+    app.reset_poetry()
+
+    command = "cleo[redis] cleo[msgpack]"
+    if group:
+        command += " --group dev"
+    tester.execute(command)
+
+    pyproject = app.poetry.file.read()
+    if group:
+        assert pyproject["dependency-groups"]["dev"] == [
+            "cleo[msgpack,redis] (>=0.6.5,<0.7.0)"
+        ]
+    else:
+        assert pyproject["project"]["dependencies"] == [
+            "cleo[msgpack,redis] (>=0.6.5,<0.7.0)"
+        ]
+
+
+def test_add_extras_to_optional_does_not_merge_required_extras(
+    app: PoetryTestApplication,
+    tester: CommandTester,
+) -> None:
+    pyproject = app.poetry.file.read()
+    pyproject["project"]["dependencies"] = ["cleo[redis] (>=0.6.5,<0.7.0)"]
+    pyproject["project"]["optional-dependencies"] = {
+        "my-extra": ["cleo (>=0.6.5,<0.7.0)"]
+    }
+    app.poetry.file.write(pyproject)
+    app.reset_poetry()
+
+    tester.execute("cleo[msgpack] --optional my-extra")
+
+    pyproject = app.poetry.file.read()
+    assert pyproject["project"]["dependencies"] == ["cleo[redis] (>=0.6.5,<0.7.0)"]
+    assert pyproject["project"]["optional-dependencies"] == {
+        "my-extra": ["cleo[msgpack] (>=0.6.5,<0.7.0)"]
+    }
+
+
+@pytest.mark.parametrize(
     "command",
     ["requests --extras security socks"],
 )
