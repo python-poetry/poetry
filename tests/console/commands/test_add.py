@@ -1795,6 +1795,88 @@ Writing lock file
 
 
 @pytest.mark.parametrize(
+    "second_command",
+    ["cleo[msgpack]", "cleo --extras msgpack"],
+)
+def test_add_extras_merges_with_existing_extras(
+    app: PoetryTestApplication,
+    tester: CommandTester,
+    second_command: str,
+) -> None:
+    tester.execute("cleo[redis]")
+    tester.execute(second_command)
+
+    pyproject = app.poetry.file.read()
+    content = pyproject["tool"]["poetry"]
+
+    assert content["dependencies"]["cleo"] == {
+        "version": "^0.6.5",
+        "extras": ["redis", "msgpack"],
+    }
+
+
+def test_add_existing_extra_does_not_duplicate_it(
+    app: PoetryTestApplication,
+    tester: CommandTester,
+) -> None:
+    tester.execute("cleo[redis]")
+    tester.execute("cleo[Redis,msgpack]")
+
+    pyproject = app.poetry.file.read()
+    content = pyproject["tool"]["poetry"]
+
+    assert content["dependencies"]["cleo"] == {
+        "version": "^0.6.5",
+        "extras": ["redis", "msgpack"],
+    }
+
+
+def test_add_extras_merges_with_existing_extras_in_project_section(
+    app: PoetryTestApplication,
+    tester: CommandTester,
+) -> None:
+    pyproject = app.poetry.file.read()
+    pyproject["project"]["dependencies"] = ["cleo[redis] (>=0.6.5,<0.7.0)"]
+    app.poetry.file.write(pyproject)
+    app.reset_poetry()
+
+    tester.execute("cleo[msgpack]")
+
+    pyproject = app.poetry.file.read()
+    assert pyproject["project"]["dependencies"] == [
+        "cleo[msgpack,redis] (>=0.6.5,<0.7.0)"
+    ]
+
+
+def test_add_extras_merges_with_existing_extras_in_group(
+    app: PoetryTestApplication,
+    tester: CommandTester,
+) -> None:
+    tester.execute("cleo[redis] --group dev")
+    tester.execute("cleo[msgpack] --group dev")
+
+    pyproject = app.poetry.file.read()
+    assert pyproject["dependency-groups"]["dev"] == [
+        "cleo[msgpack,redis] (>=0.6.5,<0.7.0)"
+    ]
+
+
+def test_add_same_package_with_different_extras_in_one_command(
+    app: PoetryTestApplication,
+    tester: CommandTester,
+) -> None:
+    tester.execute("cleo[redis] cleo[msgpack]")
+
+    pyproject = app.poetry.file.read()
+    content = pyproject["tool"]["poetry"]
+
+    assert content["dependencies"]["cleo"] == {
+        "version": "^0.6.5",
+        "extras": ["redis", "msgpack"],
+    }
+
+
+@pytest.mark.parametrize(
     "command",
     ["requests --extras security socks"],
 )
