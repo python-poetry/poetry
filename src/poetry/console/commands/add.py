@@ -205,8 +205,14 @@ The add command adds required packages to your <comment>pyproject.toml</> and in
             )
             project_section = []
 
-        existing_packages = self.get_existing_packages_from_input(
-            packages, poetry_section, project_dependency_names
+        # With --extras, an existing package is not skipped: the extras are
+        # merged into the existing dependency instead.
+        existing_packages = (
+            []
+            if self.option("extras")
+            else self.get_existing_packages_from_input(
+                packages, poetry_section, project_dependency_names
+            )
         )
 
         if existing_packages:
@@ -238,7 +244,7 @@ The add command adds required packages to your <comment>pyproject.toml</> and in
                 assert isinstance(version, str)
                 parse_constraint(version)
 
-            constraint = Table.inline()
+            constraint: Any = Table.inline()
             for key, value in _constraint.items():
                 if key == "name":
                     continue
@@ -298,6 +304,24 @@ The add command adds required packages to your <comment>pyproject.toml</> and in
                 )
                 self.line_error("\nNo changes were applied.")
                 return 1
+
+            if not isinstance(constraint, str) and constraint.get("extras"):
+                # Adding extras to an existing dependency must not drop the
+                # extras that are already present.
+                merged_extras: list[str] = []
+                if self.poetry.package.has_dependency_group(group):
+                    for existing in self.poetry.package.dependency_group(
+                        group
+                    ).dependencies:
+                        if existing.name == canonical_constraint_name:
+                            merged_extras.extend(sorted(existing.extras))
+                            break
+                for extra in constraint["extras"]:
+                    if canonicalize_name(extra) not in {
+                        canonicalize_name(merged) for merged in merged_extras
+                    }:
+                        merged_extras.append(extra)
+                constraint["extras"] = merged_extras
 
             with contextlib.suppress(ValueError):
                 self.poetry.package.dependency_group(group).remove_dependency(
