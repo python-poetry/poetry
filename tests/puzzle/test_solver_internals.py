@@ -446,8 +446,7 @@ def test_merge_override_packages_restricted(package: ProjectPackage) -> None:
     }
 
 
-def test_merge_override_packages_extras(package: ProjectPackage) -> None:
-    """Extras from overrides should not be visible in the resulting marker."""
+def test_merge_override_packages_root_extras(package: ProjectPackage) -> None:
     a = Package("a", "1")
 
     packages = merge_override_packages(
@@ -483,8 +482,8 @@ def test_merge_override_packages_extras(package: ProjectPackage) -> None:
     assert packages[a].groups == {"main"}
     assert tm(packages[a]) == {
         "main": (
-            'python_version < "3.9" and sys_platform == "win32"'
-            ' or sys_platform == "linux" and python_version >= "3.9"'
+            'extra == "foo" and python_version < "3.9" and sys_platform == "win32"'
+            ' or extra == "foo" and sys_platform == "linux" and python_version >= "3.9"'
         )
     }
 
