@@ -5664,6 +5664,46 @@ def test_solver_resolves_conflicting_dependency_in_root_extra(
     )
 
 
+def test_solver_resolves_overlapping_dependency_in_root_extra(
+    package: ProjectPackage,
+    pool: RepositoryPool,
+    repo: Repository,
+    io: NullIO,
+) -> None:
+    package_a1 = get_package("A", "1.0")
+    package_a2 = get_package("A", "2.0")
+
+    package.add_dependency(get_dependency("A", ">=1.0"))
+
+    dep_extra = get_dependency("A", "1.0", optional=True)
+    dep_extra._in_extras = [canonicalize_name("foo")]
+    package.extras = {canonicalize_name("foo"): [dep_extra]}
+    package.add_dependency(dep_extra)
+
+    repo.add_package(package_a1)
+    repo.add_package(package_a2)
+
+    solver = Solver(package, pool, [], [], io)
+    transaction = solver.solve()
+
+    check_solver_result(
+        transaction,
+        (
+            [
+                {"job": "install", "package": package_a1},
+                {"job": "install", "package": package_a2},
+            ]
+        ),
+    )
+    solved_packages = transaction.get_solved_packages()
+    assert solved_packages[package_a1].markers[MAIN_GROUP] == parse_marker(
+        "extra == 'foo'"
+    )
+    assert solved_packages[package_a2].markers[MAIN_GROUP] == parse_marker(
+        "extra != 'foo'"
+    )
+
+
 def test_solver_resolves_conflicting_dependency_in_root_extras(
     package: ProjectPackage,
     pool: RepositoryPool,
