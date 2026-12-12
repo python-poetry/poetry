@@ -26,24 +26,12 @@ from poetry.packages import PackageCollection
 if TYPE_CHECKING:
     from poetry.core.packages.package import Package
     from poetry.core.packages.project_package import ProjectPackage
-    from poetry.core.version.markers import BaseMarker
 
     from poetry.packages import DependencyPackage
     from poetry.puzzle.provider import Provider
 
 
 _conflict = object()
-
-
-def _effective_marker(dependency: Dependency) -> BaseMarker:
-    """
-    The marker describing when a dependency actually applies: its own marker
-    intersected with the marker of the package that required it (a dependency is
-    only reached when its requiring package applies).
-    """
-    return dependency.transitive_marker.without_extras().intersect(
-        dependency.marker.without_extras()
-    )
 
 
 class Preference(IntEnum):
@@ -512,8 +500,8 @@ class VersionSolver:
                     continue
 
                 # Where each requirement applies within the current run.
-                world1 = _effective_marker(dep1).intersect(current_markers)
-                world2 = _effective_marker(dep2).intersect(current_markers)
+                world1 = dep1.transitive_marker.intersect(current_markers)
+                world2 = dep2.transitive_marker.intersect(current_markers)
 
                 # Act only if both requirements apply somewhere in this run but
                 # never together. Splitting on ``world1`` then separates them. Both
