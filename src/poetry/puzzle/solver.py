@@ -192,7 +192,11 @@ class Solver:
         self, packages: list[Package]
     ) -> dict[Package, TransitivePackageInfo]:
         combined_nodes, markers = depth_first_search(
-            PackageNode(self._package, packages)
+            PackageNode(
+                self._package,
+                packages,
+                overrides=self._provider._overrides.get(self._package, {}),
+            )
         )
         results = dict(aggregate_package_nodes(nodes) for nodes in combined_nodes)
         calculate_markers(results, markers)
@@ -327,9 +331,11 @@ class PackageNode(DFSNode):
         previous: PackageNode | None = None,
         dep: Dependency | None = None,
         marker: BaseMarker | None = None,
+        overrides: dict[str, Dependency] | None = None,
     ) -> None:
         self.package = package
         self.packages = packages
+        self.overrides = overrides or {}
 
         self.dep = dep
         self.marker = marker or AnyMarker()
@@ -355,6 +361,9 @@ class PackageNode(DFSNode):
         children: list[PackageNode] = []
 
         for dependency in self.package.all_requires:
+            override = self.overrides.get(dependency.name)
+            if override is not None and override.constraint.is_empty():
+                continue
             for pkg in self.packages:
                 if pkg.complete_name == dependency.complete_name and pkg.satisfies(
                     dependency
@@ -369,6 +378,8 @@ class PackageNode(DFSNode):
                                 )
                             )
                         )
+                    if override is not None:
+                        marker = marker.intersect(override.marker)
                     children.append(
                         PackageNode(
                             pkg,
