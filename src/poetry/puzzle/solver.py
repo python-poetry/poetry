@@ -481,7 +481,7 @@ def merge_override_packages(
         Package, list[tuple[Package, TransitivePackageInfo, BaseMarker]]
     ] = {}
     for override, o_packages in override_packages:
-        override_marker = get_override_marker(override, include_root_extras=False)
+        override_marker = get_override_marker(override)
         override_marker = simplify_marker(override_marker, python_constraint)
         for package, info in o_packages.items():
             for group, marker in info.markers.items():

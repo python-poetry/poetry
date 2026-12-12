@@ -100,9 +100,7 @@ def _expand_package_extras(
     return expanded
 
 
-def get_override_marker(
-    overrides: dict[Package, dict[str, Dependency]], *, include_root_extras: bool
-) -> BaseMarker:
+def get_override_marker(overrides: dict[Package, dict[str, Dependency]]) -> BaseMarker:
     """Return the environment where the overrides apply."""
     result: BaseMarker = AnyMarker()
 
@@ -119,9 +117,6 @@ def get_override_marker(
             marker = dependency.marker
             if local_extras is not None:
                 marker = marker.apply({"extra": local_extras})
-            elif not include_root_extras:
-                marker = marker.without_extras()
-
             result = result.intersect(marker)
 
     return result
@@ -232,7 +227,7 @@ class Provider:
 
     @functools.cached_property
     def _overrides_marker_intersection(self) -> BaseMarker:
-        return get_override_marker(self._overrides, include_root_extras=True)
+        return get_override_marker(self._overrides)
 
     def marker_split_overrides(
         self, marker: BaseMarker
@@ -783,7 +778,7 @@ class Provider:
 
             deps = relevant
 
-            if deps and (same_child_extras or not is_root):
+            if deps:
                 # This branch keeps packages needed where none of these
                 # dependency variants apply.
                 leftover = covered.invert()
