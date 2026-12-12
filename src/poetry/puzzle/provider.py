@@ -119,7 +119,7 @@ def get_override_marker(
             marker = dependency.marker
             if local_extras is not None:
                 marker = marker.apply({"extra": local_extras})
-            elif not include_root_extras:
+            elif not include_root_extras and package.is_root():
                 marker = marker.without_extras()
 
             result = result.intersect(marker)
@@ -642,11 +642,23 @@ class Provider:
             if dep.name in self.UNSAFE_PACKAGES:
                 continue
 
+            dependency_marker = dep.marker
+            if package.is_root() and dep.in_extras:
+                dependency_marker = dependency_marker.intersect(
+                    parse_marker(
+                        " or ".join(f'extra == "{extra}"' for extra in dep.in_extras)
+                    )
+                )
+            elif not package.is_root():
+                dependency_marker = dependency_marker.apply({"extra": found_extras})
+
             # When this run is restricted to a set of markers (see MARKER_SPLIT),
             # skip any dependency that cannot apply within that set; otherwise its
             # requirements would leak into a run where it never applies (see
             # #5506).
-            if self._overrides_marker_intersection.intersect(dep.marker).is_empty():
+            if self._overrides_marker_intersection.intersect(
+                dependency_marker
+            ).is_empty():
                 continue
 
             if self._env:
@@ -676,11 +688,7 @@ class Provider:
                 # without an existing lock file because the root package is used
                 # once for solving and a second time for re-resolving for installation.
                 dep = dep.clone()
-                dep.marker = dep.marker.intersect(
-                    parse_marker(
-                        " or ".join(f'extra == "{extra}"' for extra in dep.in_extras)
-                    )
-                )
+                dep.marker = dependency_marker
 
             _dependencies.append(dep)
 
@@ -804,6 +812,22 @@ class Provider:
                 self.debug(msg)
                 continue
 
+            if package.is_root():
+                root_extra_marker = next(
+                    (
+                        dep.marker
+                        for dep in deps
+                        if dep.marker.without_extras() != dep.marker
+                    ),
+                    None,
+                )
+                if root_extra_marker is not None:
+                    # Root extras define branches of the whole solve. Keep them
+                    # in a marker split so they survive merging override results.
+                    raise OverrideNeededError(
+                        *self.marker_split_overrides(root_extra_marker)
+                    )
+
             # At this point, we raise an exception that will
             # tell the solver to make new resolutions with specific overrides.
             #
@@ -842,19 +866,18 @@ class Provider:
         # Modifying dependencies as needed
         clean_dependencies = []
         for dep in dependencies:
-            if not dependency.transitive_marker.without_extras().is_any():
-                transitive_marker_intersection = (
-                    dependency.transitive_marker.without_extras().intersect(
-                        dep.marker.without_extras()
-                    )
-                )
-                if transitive_marker_intersection.is_empty():
-                    # The dependency is not needed, since the markers specified
-                    # for the current package selection are not compatible with
-                    # the markers for the current dependency, so we skip it
-                    continue
+            transitive_marker = (
+                dep.marker
+                if package.is_root()
+                else dependency.transitive_marker.intersect(dep.marker.without_extras())
+            )
+            if transitive_marker.is_empty():
+                # The dependency is not needed, since the markers specified
+                # for the current package selection are not compatible with
+                # the markers for the current dependency, so we skip it
+                continue
 
-                dep.transitive_marker = transitive_marker_intersection
+            dep.transitive_marker = transitive_marker
 
             if not dependency.python_constraint.is_any():
                 python_constraint_intersection = dep.python_constraint.intersect(
