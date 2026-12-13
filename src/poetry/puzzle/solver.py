@@ -369,6 +369,14 @@ class PackageNode(DFSNode):
                                 )
                             )
                         )
+                    elif (
+                        self.package.is_root()
+                        and dependency.is_optional()
+                        and marker == marker.without_extras()
+                    ):
+                        # No extra can activate this optional root dependency.
+                        # Other groups may still require it through another path.
+                        marker = EmptyMarker()
                     children.append(
                         PackageNode(
                             pkg,

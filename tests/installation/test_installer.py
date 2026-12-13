@@ -960,6 +960,33 @@ def test_run_with_python_versions(
     assert locker.written_data == expected
 
 
+@pytest.mark.parametrize("with_dev", [False, True])
+def test_optional_dependency_required_only_by_dev_group(
+    installer: Installer, repo: Repository, package: ProjectPackage, with_dev: bool
+) -> None:
+    # A legacy optional dependency need not belong to a project extra.
+    package.add_dependency(
+        Factory.create_dependency("grpcio", {"version": "*", "optional": True})
+    )
+    package.add_dependency(
+        Factory.create_dependency("grpcio-tools", "*", groups=["dev"])
+    )
+    tools = get_package("grpcio-tools", "1.0")
+    tools.add_dependency(get_dependency("grpcio", "*"))
+    grpcio = get_package("grpcio", "1.0")
+    grpcio.add_dependency(get_dependency("six", "*"))
+    repo.add_package(tools)
+    repo.add_package(grpcio)
+    repo.add_package(get_package("six", "1.0"))
+
+    if not with_dev:
+        installer.only_groups([MAIN_GROUP])
+    assert installer.run() == 0
+    assert isinstance(installer.executor, TestExecutor)
+    expected = {"grpcio-tools", "grpcio", "six"} if with_dev else set()
+    assert {p.name for p in installer.executor.installations} == expected
+
+
 def test_run_with_optional_and_python_restricted_dependencies(
     installer: Installer, locker: Locker, repo: Repository, package: ProjectPackage
 ) -> None:
