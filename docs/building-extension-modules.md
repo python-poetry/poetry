@@ -254,7 +254,7 @@ from pathlib import Path
 
 
 def meson(*args):
-    subprocess.call(["meson", *args])
+    subprocess.check_call(["meson", *args])
 
 
 def build():
@@ -304,7 +304,7 @@ from pathlib import Path
 
 
 def maturin(*args):
-    subprocess.call(["maturin", *list(args)])
+    subprocess.check_call(["maturin", *list(args)])
 
 
 def build():
