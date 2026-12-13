@@ -108,6 +108,23 @@ def test_build_with_clean(
     assert all(archive.exists() for archive in build_artifacts)
 
 
+def test_build_clean_only_clears_custom_output(
+    tmp_tester: CommandTester, tmp_project_path: Path, tmp_poetry: Poetry
+) -> None:
+    previous = tmp_project_path / "dist" / "previous.whl"
+    previous.write_bytes(b"previous build")
+    output = tmp_project_path / "artifacts"
+    output.mkdir()
+    stale = output / "stale.whl"
+    stale.touch()
+
+    assert tmp_tester.execute("--clean --output artifacts") == 0
+
+    assert previous.read_bytes() == b"previous build"
+    assert not stale.exists()
+    assert len(list(output.glob(get_package_glob(tmp_poetry)))) == 2
+
+
 def test_build_with_clean_non_existing_output(
     tmp_tester: CommandTester, tmp_project_path: Path, tmp_poetry: Poetry
 ) -> None:
