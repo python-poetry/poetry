@@ -194,3 +194,24 @@ def test_make_absolute_url(
         urljoin_spy.assert_called_once_with(base_url, url)
     else:
         urljoin_spy.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        (
+            'https://example.org/test /the"/cleaning\0',
+            "https://example.org/test%20/the%22/cleaning%00",
+        ),
+        (
+            "http://[::1]:8080/simple/demo/demo-1.0.0.tar.gz",
+            "http://[::1]:8080/simple/demo/demo-1.0.0.tar.gz",
+        ),
+        (
+            "https://[2001:db8::1]/demo 1.0.0.tar.gz#sha256=abc",
+            "https://[2001:db8::1]/demo%201.0.0.tar.gz#sha256=abc",
+        ),
+    ],
+)
+def test_clean_link(url: str, expected: str) -> None:
+    assert LinkSource("https://example.org").clean_link(url) == expected
