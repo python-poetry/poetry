@@ -74,7 +74,7 @@ class RequirementsParser:
 
         # Poetry Core tolerates legacy metadata and normalizes >=1.0.* to >=1.0.
         if "version" in specification and re.search(
-            r"(?:[<>]=?|~=)\s*[\w.!+-]+\.\*", requirement.partition(";")[0]
+            r"(?:[<>]=?|~=?|\^)\s*[\w.!+-]*\.\*", requirement.partition(";")[0]
         ):
             raise ValueError(
                 f"Invalid dependency specification '{requirement}': "
