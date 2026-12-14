@@ -10,6 +10,8 @@ from typing import TYPE_CHECKING
 from typing import TypeVar
 from typing import cast
 
+from packaging.utils import InvalidName
+from packaging.utils import canonicalize_name
 from poetry.core.packages.dependency import Dependency
 from tomlrt import Table
 
@@ -27,6 +29,14 @@ DependencySpec = dict[str, str | bool | dict[str, str | bool] | list[str]]
 BaseSpec = TypeVar("BaseSpec", DependencySpec, Table)
 
 GIT_URL_SCHEMES = {"git+http", "git+https", "git+ssh"}
+
+
+def _is_valid_name(name: str) -> bool:
+    try:
+        canonicalize_name(name, validate=True)
+    except InvalidName:
+        return False
+    return True
 
 
 def dependency_to_specification(
@@ -102,6 +112,9 @@ class RequirementsParser:
 
         with contextlib.suppress(ValueError):
             dependency = Dependency.create_from_pep_508(requirement)
+            if not _is_valid_name(dependency.pretty_name):
+                return None
+
             specification: DependencySpec = {}
             specification = dependency_to_specification(dependency, specification)
 
@@ -201,7 +214,6 @@ class RequirementsParser:
                 extras = [e.strip() for e in extras_m.group(1).split(",")]
                 name, _ = name.split("[")
 
-            require["name"] = name
             if version != "latest":
                 require["version"] = version
         else:
@@ -215,7 +227,6 @@ class RequirementsParser:
                     extras = [e.strip() for e in extras_m.group(1).split(",")]
                     name, _ = name.split("[")
 
-                require["name"] = name
                 require["version"] = constraint
             else:
                 extras_m = re.search(r"\[([\w\d,-_]+)\]$", pair)
@@ -223,7 +234,12 @@ class RequirementsParser:
                     extras = [e.strip() for e in extras_m.group(1).split(",")]
                     pair, _ = pair.split("[")
 
-                require["name"] = pair
+                name = pair
+
+        if not _is_valid_name(name):
+            return None
+
+        require["name"] = name
 
         if extras:
             require["extras"] = extras
