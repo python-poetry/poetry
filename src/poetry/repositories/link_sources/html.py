@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import urllib.parse
+
 from collections import defaultdict
 from functools import cached_property
 from html import unescape
@@ -98,6 +100,9 @@ class SimpleRepositoryHTMLRootPage(SimpleRepositoryRootPage):
 
         for anchor in self._parsed:
             if href := anchor.get("href"):
-                results.append(href.rstrip("/"))
+                # The href may be relative ("name/"), absolute ("/simple/name/")
+                # or a full URL, so only its last path segment is the name.
+                path = urllib.parse.urlsplit(href).path
+                results.append(path.rstrip("/").rpartition("/")[2])
 
         return results
