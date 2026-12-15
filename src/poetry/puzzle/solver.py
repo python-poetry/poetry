@@ -417,55 +417,56 @@ def aggregate_package_nodes(
 def calculate_markers(
     packages: dict[Package, TransitivePackageInfo], markers: MarkerOriginDict
 ) -> None:
-    # group packages by depth
-    packages_by_depth: dict[int, list[Package]] = defaultdict(list)
-    max_depth = -1
-    for package, info in packages.items():
-        max_depth = max(max_depth, info.depth)
-        packages_by_depth[info.depth].append(package)
+    # Evaluate parents before their children wherever possible. The root has
+    # depth -1 and supplies the initial markers through its outgoing edges.
+    pending = sorted(
+        ((pkg, info) for pkg, info in packages.items() if info.depth >= 0),
+        key=lambda item: item[1].depth,
+    )
+    children: dict[Package, list[Package]] = defaultdict(list)
 
-    # calculate markers from lowest to highest depth
-    # (start with depth 0 because the root package has depth -1)
-    has_incomplete_markers = True
-    while has_incomplete_markers:
-        has_incomplete_markers = False
-        for depth in range(max_depth + 1):
-            for package in packages_by_depth[depth]:
-                transitive_info = packages[package]
-                transitive_marker: dict[NormalizedName, BaseMarker] = {
-                    group: EmptyMarker() for group in transitive_info.groups
-                }
-                for parent, group_markers in markers[package].items():
-                    parent_info = packages[parent]
-                    if parent_info.groups:
-                        # If parent has groups, we need to intersect its per-group
-                        # markers with each edge marker and union into child's groups.
-                        if parent_info.groups != set(parent_info.markers):
-                            # there is a cycle -> we need one more iteration
-                            has_incomplete_markers = True
-                            continue
-                        for group in parent_info.groups:
-                            for edge_marker in group_markers.values():
-                                transitive_marker[group] = transitive_marker[
-                                    group
-                                ].union(
-                                    parent_info.markers[group].intersect(edge_marker)
-                                )
-                    else:
-                        # Parent is the root (no groups). Edge markers specify which
-                        # dependency groups the edge belongs to. We should only add
-                        # the edge marker to the corresponding child groups.
-                        for groups, edge_marker in group_markers.items():
-                            assert groups, (
-                                f"Package {package.name} at depth {depth} has no groups."
-                                f" All dependencies except for the root package at depth -1 must have groups"
+    # Each round covers paths one edge longer. Revisiting a package on a
+    # path only adds constraints, so simple paths suffice. Bound the rounds
+    # even if equivalent markers have different representations.
+    for step in range(len(pending)):
+        revisit: dict[Package, TransitivePackageInfo] = {}
+        for package, info in pending:
+            updated: dict[NormalizedName, BaseMarker] = {
+                group: EmptyMarker() for group in info.groups
+            }
+            for parent, group_markers in markers[package].items():
+                parent_info = packages[parent]
+                if not parent_info.groups:
+                    # Root edges specify which groups each marker applies to.
+                    for groups, edge_marker in group_markers.items():
+                        assert groups, f"Root dependency {package.name} has no groups"
+                        for group in groups:
+                            updated[group] = updated[group].union(edge_marker)
+                elif not parent_info.markers:
+                    # The parent comes later in the first pass (e.g. a cycle).
+                    revisit[package] = info
+                else:
+                    for group, marker in parent_info.markers.items():
+                        for edge_marker in group_markers.values():
+                            updated[group] = updated[group].union(
+                                marker.intersect(edge_marker)
                             )
-                            for group in transitive_info.groups:
-                                if group in groups:
-                                    transitive_marker[group] = transitive_marker[
-                                        group
-                                    ].union(edge_marker)
-                transitive_info.markers = transitive_marker
+
+            if step > 0 and updated != info.markers:
+                # A group can already have a marker and still gain another
+                # path through a cycle. Propagate the change to its children.
+                for child in children.get(package, ()):
+                    revisit[child] = packages[child]
+            info.markers = updated
+
+        if not revisit:
+            return
+        if step == 0:
+            # Avoid building a reverse index for graphs solved in one pass.
+            for child, parents in markers.items():
+                for parent in parents:
+                    children[parent].append(child)
+        pending = list(revisit.items())
 
 
 def merge_override_packages(
