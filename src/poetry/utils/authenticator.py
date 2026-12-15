@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import dataclasses
 import functools
+import json
 import logging
 import time
 import urllib.parse
@@ -17,6 +18,7 @@ import requests.exceptions
 
 from cachecontrol import CacheControlAdapter
 from cachecontrol.caches import SeparateBodyFileCache
+from cleo.formatters.formatter import Formatter
 from requests_toolbelt import user_agent
 
 from poetry.__version__ import __version__
@@ -130,6 +132,7 @@ class Authenticator:
     ) -> None:
         self._config = config or Config.create()
         self._io = io
+        self._last_problem: str | None = None
         self._sessions_for_netloc: dict[str, requests.Session] = {}
         self._credentials: dict[str, HTTPAuthCredential] = {}
         self._certs: dict[str, RepositoryCertificateConfig] = {}
@@ -284,6 +287,14 @@ class Authenticator:
                     raise exc
             else:
                 if resp.status_code not in STATUS_FORCELIST or is_last_attempt:
+                    # Leave a stream owned by the caller untouched.
+                    problem = None
+                    if not resp.ok and (raise_for_status or not stream):
+                        problem = _problem_message(resp)
+                    # Lazy wheel fallbacks can request the same file several times.
+                    if problem and problem != self._last_problem:
+                        logger.warning("%s", Formatter.escape(problem))
+                    self._last_problem = problem
                     if raise_for_status:
                         resp.raise_for_status()
                     return resp
@@ -487,6 +498,44 @@ class Authenticator:
         if selected:
             return selected.certs(config=self._config)
         return RepositoryCertificateConfig()
+
+
+def _problem_message(response: requests.Response) -> str | None:
+    """Extract the server's explanation for an HTTP error (PEP 847)."""
+    media_type = response.headers.get("Content-Type", "").partition(";")[0]
+    if media_type.strip().lower() != "application/problem+json":
+        return None
+
+    # A failed streaming download may have an arbitrarily large response body.
+    body = bytearray()
+    try:
+        for chunk in response.iter_content(chunk_size=8192):
+            body.extend(chunk)
+            if len(body) > 64 * 1024:
+                response.close()
+                return None
+        problem = json.loads(body)
+    except (ValueError, RecursionError, requests.RequestException):
+        return None
+
+    if not isinstance(problem, dict):
+        return None
+
+    # RFC 9457 section 3.1 requires ignoring individual members of the wrong type.
+    parts = []
+    for field in ("title", "detail"):
+        value = problem.get(field)
+        if isinstance(value, str):
+            text = "".join(c if c.isprintable() else " " for c in value)
+            text = " ".join(text.split())
+            if text:
+                parts.append(text)
+
+    if not parts:
+        return None
+
+    host = urllib.parse.urlsplit(response.url).hostname
+    return f"{host} returned HTTP {response.status_code}: {': '.join(parts)}"
 
 
 def _path_segments(path: str) -> list[str]:

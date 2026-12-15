@@ -382,6 +382,88 @@ def test_authenticator_request_retries_on_status_code(
     assert sleep.call_count == attempts
 
 
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        (
+            {"title": "Access denied", "detail": "Renew your token."},
+            "Access denied: Renew your token.",
+        ),
+        ({"title": "Unavailable", "detail": []}, "Unavailable"),
+        ({"title": None, "detail": "Try again later."}, "Try again later."),
+        (
+            {"detail": "Use\n<info>another</>\x1b version."},
+            r"Use \<info>another\</> version.",
+        ),
+    ],
+)
+def test_problem_details(
+    http: responses.RequestsMock,
+    caplog: LogCaptureFixture,
+    body: dict[str, object],
+    message: str,
+) -> None:
+    url = "https://example.org/simple/demo/?token=secret"
+    http.get(
+        url,
+        status=403,
+        content_type="Application/Problem+JSON; charset=utf-8",
+        json={**body, "status": 200, "extension": "ignored"},
+    )
+
+    authenticator = Authenticator()
+    for _ in range(2):
+        response = authenticator.get(url, raise_for_status=False)
+        assert response.status_code == 403
+
+    assert caplog.messages == [f"example.org returned HTTP 403: {message}"]
+
+
+@pytest.mark.parametrize(
+    ("content_type", "body"),
+    [
+        ("application/json", '{"title": "Not a problem document"}'),
+        ("application/problem+json", "invalid"),
+        ("application/problem+json", "[]"),
+        ("application/problem+json", '{"title": " ", "detail": 42}'),
+        ("application/problem+json", '{"detail": "' + "x" * 65536 + '"}'),
+    ],
+    ids=["wrong-media-type", "malformed", "array", "no-message", "oversized"],
+)
+def test_unusable_problem_details(
+    http: responses.RequestsMock,
+    caplog: LogCaptureFixture,
+    content_type: str,
+    body: str,
+) -> None:
+    url = "https://example.org/simple/demo/"
+    http.get(url, status=451, content_type=content_type, body=body)
+
+    with pytest.raises(requests.HTTPError) as exc:
+        Authenticator().get(url, stream=True)
+
+    assert exc.value.response is not None
+    assert exc.value.response.status_code == 451
+    assert not caplog.messages
+
+
+def test_problem_details_only_on_final_error(
+    http: responses.RequestsMock, caplog: LogCaptureFixture, mocker: MockerFixture
+) -> None:
+    mocker.patch("time.sleep")
+    url = "https://example.org/simple/demo/"
+    for status in (503, 200):
+        http.get(
+            url,
+            status=status,
+            content_type="application/problem+json",
+            json={"title": "Temporary error"},
+        )
+
+    assert Authenticator().get(url).status_code == 200
+    assert not caplog.messages
+
+
 def test_authenticator_uses_env_provided_credentials(
     config: Config,
     repo: dict[str, dict[str, str]],

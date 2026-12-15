@@ -587,6 +587,12 @@ Further, every HTTP backed package source caches metadata associated with a pack
 Additionally, downloaded files (package distributions) are also cached.
 
 ## Debugging Issues
+
+When a package source returns an HTTP error with the `application/problem+json` media type,
+Poetry displays the server's title and detail when available
+([PEP 847](https://peps.python.org/pep-0847/)). For example, a private index can explain
+why a release is unavailable or how to renew expired credentials.
+
 If you encounter issues with package sources, one of the simplest steps you might take to debug an issue is rerunning
 your command with the `--no-cache` flag.
 
