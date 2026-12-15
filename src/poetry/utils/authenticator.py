@@ -19,6 +19,7 @@ import requests.exceptions
 from cachecontrol import CacheControlAdapter
 from cachecontrol.caches import SeparateBodyFileCache
 from cleo.formatters.formatter import Formatter
+from requests.models import CONTENT_CHUNK_SIZE
 from requests_toolbelt import user_agent
 
 from poetry.__version__ import __version__
@@ -132,7 +133,7 @@ class Authenticator:
     ) -> None:
         self._config = config or Config.create()
         self._io = io
-        self._last_problem: str | None = None
+        self._last_problem: tuple[str | None, str, int, str] | None = None
         self._sessions_for_netloc: dict[str, requests.Session] = {}
         self._credentials: dict[str, HTTPAuthCredential] = {}
         self._certs: dict[str, RepositoryCertificateConfig] = {}
@@ -287,12 +288,8 @@ class Authenticator:
                     raise exc
             else:
                 if resp.status_code not in STATUS_FORCELIST or is_last_attempt:
-                    problem = None
-                    if not resp.ok and (raise_for_status or not stream):
-                        problem = _problem_message(resp)
-                    if problem and problem != self._last_problem:
-                        logger.warning("%s", Formatter.escape(problem))
-                    self._last_problem = problem
+                    if raise_for_status or not settings["stream"]:
+                        self._log_problem_details(resp)
                     if raise_for_status:
                         resp.raise_for_status()
                     return resp
@@ -306,6 +303,23 @@ class Authenticator:
 
         # this should never really be hit under any sane circumstance
         raise PoetryError(f"Failed HTTP request: {method.upper()} {url}")
+
+    def _log_problem_details(self, response: requests.Response) -> None:
+        message = _get_problem_details(response)
+        if not message:
+            self._last_problem = None
+            return
+
+        url = urllib.parse.urlsplit(response.url)
+        problem = (url.hostname, url.path, response.status_code, message)
+        if problem != self._last_problem:
+            logger.warning(
+                "%s returned HTTP %s: %s",
+                url.hostname,
+                response.status_code,
+                Formatter.escape(message),
+            )
+            self._last_problem = problem
 
     def _get_backoff(self, response: requests.Response | None, attempt: int) -> float:
         if response is not None:
@@ -498,33 +512,33 @@ class Authenticator:
         return RepositoryCertificateConfig()
 
 
-def _problem_message(response: requests.Response) -> str | None:
+def _get_problem_details(response: requests.Response) -> str | None:
     """
     [RFC-spec]
-    RFC 9457 §3.1 and the Simple Repository API error responses (PEP 847)
+    PEP 847 and RFC 9457, section 3.1
 
     [Description]
-    Show the title and detail of an application/problem+json error response.
-    Ignore non-string titles and details independently. Use the HTTP response status.
+    Return the title and detail of a package source error, if available.
 
     [Proof]
     "Confirm that the Content-Type is application/problem+json."
-    "Use the contents of the Problem Details object to present a contextually
-    appropriate error message to the user."
-    "If a member's value type does not match the specified type, the member MUST
-    be ignored"
+    "If a member's value type does not match the specified type, the member
+    MUST be ignored"
 
     [Sources]
-    https://packaging.python.org/en/latest/specifications/simple-repository-api/#simple-repository-api-error-responses
+    https://peps.python.org/pep-0847/#clients
     https://www.rfc-editor.org/rfc/rfc9457.html#section-3.1
     """
-    media_type = response.headers.get("Content-Type", "").partition(";")[0]
-    if media_type.strip().lower() != "application/problem+json":
+    if response.ok:
+        return None
+
+    content_type = response.headers.get("Content-Type", "").split(";")[0].strip()
+    if content_type.lower() != "application/problem+json":
         return None
 
     body = bytearray()
     try:
-        for chunk in response.iter_content(chunk_size=8192):
+        for chunk in response.iter_content(CONTENT_CHUNK_SIZE):
             body.extend(chunk)
             if len(body) > 64 * 1024:
                 response.close()
@@ -539,17 +553,13 @@ def _problem_message(response: requests.Response) -> str | None:
     parts = []
     for field in ("title", "detail"):
         value = problem.get(field)
-        if isinstance(value, str):
-            text = "".join(c if c.isprintable() else " " for c in value)
-            text = " ".join(text.split())
-            if text:
-                parts.append(text)
+        if not isinstance(value, str):
+            continue
+        text = "".join(c if c.isprintable() else " " for c in value)
+        if text.strip():
+            parts.append(" ".join(text.split()))
 
-    if not parts:
-        return None
-
-    host = urllib.parse.urlsplit(response.url).hostname
-    return f"{host} returned HTTP {response.status_code}: {': '.join(parts)}"
+    return ": ".join(parts) or None
 
 
 def _path_segments(path: str) -> list[str]:

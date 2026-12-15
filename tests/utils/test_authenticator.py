@@ -397,7 +397,8 @@ def test_authenticator_request_retries_on_status_code(
         ),
     ],
 )
-def test_problem_details(
+def test_authenticator_logs_problem_details(
+    config: Config,
     http: responses.RequestsMock,
     caplog: LogCaptureFixture,
     body: dict[str, object],
@@ -411,11 +412,10 @@ def test_problem_details(
         json={**body, "status": 200, "extension": "ignored"},
     )
 
-    authenticator = Authenticator()
-    for _ in range(2):
-        response = authenticator.get(url, raise_for_status=False)
-        assert response.status_code == 403
+    authenticator = Authenticator(config, NullIO())
+    response = authenticator.get(url, raise_for_status=False)
 
+    assert response.status_code == 403
     assert caplog.messages == [f"example.org returned HTTP 403: {message}"]
 
 
@@ -430,7 +430,8 @@ def test_problem_details(
     ],
     ids=["wrong-media-type", "malformed", "array", "no-message", "oversized"],
 )
-def test_unusable_problem_details(
+def test_authenticator_ignores_unusable_problem_details(
+    config: Config,
     http: responses.RequestsMock,
     caplog: LogCaptureFixture,
     content_type: str,
@@ -439,16 +440,20 @@ def test_unusable_problem_details(
     url = "https://example.org/simple/demo/"
     http.get(url, status=451, content_type=content_type, body=body)
 
-    with pytest.raises(requests.HTTPError) as exc:
-        Authenticator().get(url, stream=True)
+    authenticator = Authenticator(config, NullIO())
+    with pytest.raises(requests.exceptions.HTTPError) as excinfo:
+        authenticator.get(url, stream=True)
 
-    assert exc.value.response is not None
-    assert exc.value.response.status_code == 451
+    assert excinfo.value.response is not None
+    assert excinfo.value.response.status_code == 451
     assert not caplog.messages
 
 
-def test_problem_details_only_on_final_error(
-    http: responses.RequestsMock, caplog: LogCaptureFixture, mocker: MockerFixture
+def test_authenticator_ignores_problem_details_on_retry_and_success(
+    config: Config,
+    http: responses.RequestsMock,
+    caplog: LogCaptureFixture,
+    mocker: MockerFixture,
 ) -> None:
     mocker.patch("time.sleep")
     url = "https://example.org/simple/demo/"
@@ -460,7 +465,42 @@ def test_problem_details_only_on_final_error(
             json={"title": "Temporary error"},
         )
 
-    assert Authenticator().get(url).status_code == 200
+    authenticator = Authenticator(config, NullIO())
+    assert authenticator.get(url).status_code == 200
+    assert not caplog.messages
+
+
+def test_authenticator_logs_repeated_problem_once_per_path(
+    config: Config, http: responses.RequestsMock, caplog: LogCaptureFixture
+) -> None:
+    authenticator = Authenticator(config, NullIO())
+    for package in ("foo", "bar"):
+        url = f"https://example.org/files/{package}.whl"
+        http.get(
+            url,
+            status=403,
+            content_type="application/problem+json",
+            json={"title": "Access denied"},
+        )
+        for _ in range(2):
+            with pytest.raises(requests.exceptions.HTTPError):
+                authenticator.get(url, stream=True)
+
+    assert caplog.messages == ["example.org returned HTTP 403: Access denied"] * 2
+
+
+def test_authenticator_preserves_streamed_problem_details(
+    config: Config, http: responses.RequestsMock, caplog: LogCaptureFixture
+) -> None:
+    url = "https://example.org/simple/foo/"
+    body = {"title": "Access denied"}
+    http.get(url, status=403, content_type="application/problem+json", json=body)
+    authenticator = Authenticator(config, NullIO())
+    authenticator.get_session(url).stream = True
+
+    with authenticator.get(url, raise_for_status=False) as response:
+        assert response.json() == body
+
     assert not caplog.messages
 
 
