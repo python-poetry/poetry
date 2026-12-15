@@ -513,22 +513,7 @@ class Authenticator:
 
 
 def _get_problem_details(response: requests.Response) -> str | None:
-    """
-    [RFC-spec]
-    PEP 847 and RFC 9457, section 3.1
-
-    [Description]
-    Return the title and detail of a package source error, if available.
-
-    [Proof]
-    "Confirm that the Content-Type is application/problem+json."
-    "If a member's value type does not match the specified type, the member
-    MUST be ignored"
-
-    [Sources]
-    https://peps.python.org/pep-0847/#clients
-    https://www.rfc-editor.org/rfc/rfc9457.html#section-3.1
-    """
+    """Extract the title and detail of a PEP 847 error response (RFC 9457)."""
     if response.ok:
         return None
 
