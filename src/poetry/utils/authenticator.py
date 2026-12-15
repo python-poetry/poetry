@@ -287,11 +287,9 @@ class Authenticator:
                     raise exc
             else:
                 if resp.status_code not in STATUS_FORCELIST or is_last_attempt:
-                    # Leave a stream owned by the caller untouched.
                     problem = None
                     if not resp.ok and (raise_for_status or not stream):
                         problem = _problem_message(resp)
-                    # Lazy wheel fallbacks can request the same file several times.
                     if problem and problem != self._last_problem:
                         logger.warning("%s", Formatter.escape(problem))
                     self._last_problem = problem
@@ -501,12 +499,29 @@ class Authenticator:
 
 
 def _problem_message(response: requests.Response) -> str | None:
-    """Extract the server's explanation for an HTTP error (PEP 847)."""
+    """
+    [RFC-spec]
+    RFC 9457 §3.1 and the Simple Repository API error responses (PEP 847)
+
+    [Description]
+    Show the title and detail of an application/problem+json error response.
+    Ignore non-string titles and details independently. Use the HTTP response status.
+
+    [Proof]
+    "Confirm that the Content-Type is application/problem+json."
+    "Use the contents of the Problem Details object to present a contextually
+    appropriate error message to the user."
+    "If a member's value type does not match the specified type, the member MUST
+    be ignored"
+
+    [Sources]
+    https://packaging.python.org/en/latest/specifications/simple-repository-api/#simple-repository-api-error-responses
+    https://www.rfc-editor.org/rfc/rfc9457.html#section-3.1
+    """
     media_type = response.headers.get("Content-Type", "").partition(";")[0]
     if media_type.strip().lower() != "application/problem+json":
         return None
 
-    # A failed streaming download may have an arbitrarily large response body.
     body = bytearray()
     try:
         for chunk in response.iter_content(chunk_size=8192):
@@ -521,7 +536,6 @@ def _problem_message(response: requests.Response) -> str | None:
     if not isinstance(problem, dict):
         return None
 
-    # RFC 9457 section 3.1 requires ignoring individual members of the wrong type.
     parts = []
     for field in ("title", "detail"):
         value = problem.get(field)
