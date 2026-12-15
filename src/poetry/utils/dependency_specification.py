@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 from typing import TypeVar
 from typing import cast
 
+from poetry.core.constraints.version import Version
 from poetry.core.packages.dependency import Dependency
 from tomlrt import Table
 
@@ -74,6 +75,8 @@ class RequirementsParser:
         specification = self._parse_pep508(requirement)
 
         if specification is not None:
+            if "version" in specification:
+                self._validate_version_specifiers(requirement)
             return specification
 
         extras = []
@@ -94,6 +97,29 @@ class RequirementsParser:
             return specification
 
         raise ValueError(f"Invalid dependency specification: {requirement}")
+
+    @staticmethod
+    def _validate_version_specifiers(requirement: str) -> None:
+        # poetry-core normalizes constraints from legacy metadata. Check the
+        # original CLI input before that normalization hides invalid specifiers.
+        constraints = requirement.partition(" #")[0].partition(";")[0]
+        for op, version in re.findall(r"(~=|[<>]=?|==|!=)\s*([\w.!+*-]+)", constraints):
+            if "+" in version:
+                if op not in {"==", "!="}:
+                    raise ValueError(
+                        f"Invalid specifier '{op}{version}': Local version labels"
+                        " can only be used with == or !=."
+                    )
+                if version.endswith(".*"):
+                    raise ValueError(
+                        f"Invalid specifier '{op}{version}': A local version label"
+                        " cannot be combined with a wildcard."
+                    )
+            if op == "~=" and Version.parse(version).release.precision < 2:
+                raise ValueError(
+                    f"Invalid specifier '{op}{version}': ~= requires at least two"
+                    " release segments."
+                )
 
     def _parse_pep508(self, requirement: str) -> DependencySpec | None:
         if " ; " not in requirement and re.search(r"@[\^~!=<>\d]", requirement):
@@ -224,6 +250,9 @@ class RequirementsParser:
                     pair, _ = pair.split("[")
 
                 require["name"] = pair
+
+        if "version" in require:
+            self._validate_version_specifiers(requirement)
 
         if extras:
             require["extras"] = extras

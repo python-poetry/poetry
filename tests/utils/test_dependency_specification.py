@@ -69,6 +69,11 @@ if TYPE_CHECKING:
         ("demo@^1.0.0", ({"name": "demo", "version": "^1.0.0"},)),
         ("demo@==1.0.0", ({"name": "demo", "version": "==1.0.0"},)),
         ("demo@!=1.0.0", ({"name": "demo", "version": "!=1.0.0"},)),
+        ("demo@~2", ({"name": "demo", "version": "~2"},)),
+        ("demo~=2.0", ({"name": "demo", "version": ">=2.0,<3.0"},)),
+        ("demo==1.0+local", ({"name": "demo", "version": "1.0+local"},)),
+        ("demo!=1.0+local", ({"name": "demo", "version": "!=1.0+local"},)),
+        ("demo==1.0.*", ({"name": "demo", "version": "==1.0.*"},)),
         ("demo@~1.0.0", ({"name": "demo", "version": "~1.0.0"},)),
         (
             "demo[a,b]@1.0.0",
@@ -184,3 +189,25 @@ def test_parse_dependency_specification(
         RequirementsParser(artifact_cache=artifact_cache).parse(requirement)
         in expected_variants
     )
+
+
+@pytest.mark.parametrize(
+    ("requirement", "message"),
+    [
+        ("demo~=1!2.post1", "at least two release segments"),
+        ("demo~=2", "at least two release segments"),
+        ("demo@~=2", "at least two release segments"),
+        ("demo[extra] (>=1, ~= 2rc1)", "at least two release segments"),
+        ("demo>=1.0+local", "Local version labels"),
+        ("demo<1.0+local", "Local version labels"),
+        ("demo~=1.0+local", "Local version labels"),
+        ("demo==1.0+local.*", "wildcard"),
+        ("demo!=1.0+local.*", "wildcard"),
+    ],
+)
+def test_invalid_version_specifier(
+    requirement: str, message: str, artifact_cache: ArtifactCache
+) -> None:
+    parser = RequirementsParser(artifact_cache=artifact_cache)
+    with pytest.raises(ValueError, match=message):
+        parser.parse(requirement)
