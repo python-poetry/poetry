@@ -18,8 +18,6 @@ if TYPE_CHECKING:
     from cleo.io.inputs.argument import Argument
     from cleo.io.inputs.option import Option
 
-    from poetry.utils.env.python.manager import PythonInfo
-
 
 class PythonListCommand(Command):
     name = "python list"
@@ -50,7 +48,6 @@ class PythonListCommand(Command):
     )
 
     def handle(self) -> int:
-        rows: list[PythonInfo] = []
         constraint = None
 
         if self.argument("version"):
@@ -64,14 +61,7 @@ class PythonListCommand(Command):
                 )
                 return 1
 
-        rows.extend(
-            Python.find_all_versions(
-                constraint=constraint,
-                implementation=self.option("implementation"),
-                free_threaded=self.option("free-threaded") or None,
-            )
-        )
-
+        rows = list(Python.find_all_versions(constraint))
         if self.option("all"):
             rows.extend(Python.find_downloadable_versions(constraint))
 
@@ -100,8 +90,15 @@ class PythonListCommand(Command):
         python_installation_path = Config.create().python_installation_dir
 
         row_count = 0
+        requested_impl = (self.option("implementation") or "").lower()
+        free_threaded = self.option("free-threaded")
 
         for pv in rows:
+            if requested_impl and pv.implementation != requested_impl:
+                continue
+            if free_threaded and not pv.free_threaded:
+                continue
+
             version = f"{pv.major}.{pv.minor}.{pv.patch}"
             if pv.free_threaded:
                 version += "t"
