@@ -99,13 +99,16 @@ def test_build_with_clean(
     tmp_tester: CommandTester, tmp_project_path: Path, tmp_poetry: Poetry, clean: bool
 ) -> None:
     dist_dir = tmp_project_path.joinpath("dist")
-    dist_dir.joinpath("hello").touch(exist_ok=True)
+    marker = dist_dir / "hello"
+    marker.touch(exist_ok=True)
 
     tmp_tester.execute("--clean" if clean else "")
-    build_artifacts = tuple(dist_dir.glob("*"))
 
-    assert len(build_artifacts) == (2 if clean else 3)
-    assert all(archive.exists() for archive in build_artifacts)
+    package = get_package_glob(tmp_poetry)
+    (wheel,) = dist_dir.glob(f"{package}.whl")
+    (sdist,) = dist_dir.glob(f"{package}.tar.gz")
+    expected = {wheel, sdist} if clean else {wheel, sdist, marker}
+    assert set(dist_dir.iterdir()) == expected
 
 
 def test_build_with_clean_non_existing_output(
