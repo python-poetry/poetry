@@ -38,6 +38,11 @@ While dependencies in `tool.poetry.dependencies` are specified using toml tables
 dependencies in `project.dependencies` are specified as strings according
 to [PEP 508](https://peps.python.org/pep-0508/).
 
+For the fields accepted in `tool.poetry.dependencies` tables, see the
+[Poetry Core JSON schema](https://github.com/python-poetry/poetry-core/blob/main/src/poetry/core/json/schemas/poetry-schema.json).
+The link opens the development version. To see the schema used by your installation, run `poetry about`
+and select the tag that matches its `Poetry-Core Version`.
+
 In many cases, `tool.poetry.dependencies` can be replaced with `project.dependencies`.
 However, there are some cases where you might still need to use `tool.poetry.dependencies`.
 For example, if you want to define additional information that is not required for building
