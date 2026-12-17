@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import zipfile
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -166,6 +167,98 @@ def test_lock_always_updates_path_dependencies(
     assert {p.name for p in packages} == {"quix", "sampleproject"}
 
 
+def test_lock_always_updates_file_dependencies(
+    command_tester_factory: CommandTesterFactory,
+    project_factory: ProjectFactory,
+    repo: DummyRepository,
+    tmp_path: Path,
+) -> None:
+    """
+    The lock file contains a variant of the file dependency "demo" that does
+    not depend on "sampleproject". Although the version of "demo" has not
+    changed, it should be re-solved because a local wheel may have been
+    rebuilt in place with different metadata (and a different hash).
+    """
+    repo.add_package(get_package("sampleproject", "1.3.1"))
+
+    source = tmp_path / "project-with-file-dependency"
+    source.mkdir()
+    wheel = source / "demo-0.1.0-py3-none-any.whl"
+    with zipfile.ZipFile(wheel, "w") as zf:
+        zf.writestr(
+            "demo-0.1.0.dist-info/METADATA",
+            "Metadata-Version: 2.1\n"
+            "Name: demo\n"
+            "Version: 0.1.0\n"
+            "Requires-Dist: sampleproject\n",
+        )
+        zf.writestr(
+            "demo-0.1.0.dist-info/WHEEL",
+            "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
+        )
+        zf.writestr("demo-0.1.0.dist-info/RECORD", "")
+    (source / "pyproject.toml").write_text(
+        "[tool.poetry]\n"
+        'name = "foobar"\n'
+        'version = "0.1.0"\n'
+        'description = ""\n'
+        'authors = ["Poetry Developer <developer@python-poetry.org>"]\n'
+        "\n"
+        "[tool.poetry.dependencies]\n"
+        'python = "^3.8"\n'
+        'demo = { file = "demo-0.1.0-py3-none-any.whl" }\n'
+        "\n"
+        "[build-system]\n"
+        'requires = ["poetry-core>=1.0.0"]\n'
+        'build-backend = "poetry.core.masonry.api"\n',
+        encoding="utf-8",
+    )
+    lock_content = (
+        "[[package]]\n"
+        'name = "demo"\n'
+        'version = "0.1.0"\n'
+        'description = ""\n'
+        "optional = false\n"
+        'python-versions = "*"\n'
+        "files = []\n"
+        "develop = false\n"
+        "\n"
+        "[package.source]\n"
+        'type = "file"\n'
+        'url = "demo-0.1.0-py3-none-any.whl"\n'
+        "\n"
+        "[metadata]\n"
+        'lock-version = "2.0"\n'
+        'python-versions = "^3.8"\n'
+        'content-hash = "placeholder"\n'
+    )
+    poetry = project_factory(
+        name="foobar", source=source, poetry_lock_content=lock_content
+    )
+
+    locker = Locker(
+        lock=poetry.pyproject.file.path.parent / "poetry.lock",
+        pyproject_data=poetry.locker._pyproject_data,
+    )
+    # Make the lock file fresh so that only re-solving the file dependency
+    # (and not a stale content hash) can add "sampleproject".
+    locker.lock.write_text(
+        lock_content.replace("placeholder", locker._get_content_hash()),
+        encoding="utf-8",
+    )
+    locker = Locker(
+        lock=poetry.pyproject.file.path.parent / "poetry.lock",
+        pyproject_data=poetry.locker._pyproject_data,
+    )
+    poetry.set_locker(locker)
+
+    tester = command_tester_factory("lock", poetry=poetry)
+    tester.execute()
+
+    packages = locker.locked_repository().packages
+    assert {p.name for p in packages} == {"demo", "sampleproject"}
+
+
 @pytest.mark.parametrize("regenerate", [True, False])
 @pytest.mark.parametrize(
     "project", ["missing_directory_dependency", "missing_file_dependency"]
@@ -186,11 +279,8 @@ def test_lock_path_dependency_does_not_exist(
     options = "--regenerate" if regenerate else ""
 
     tester = command_tester_factory("lock", poetry=poetry)
-    if regenerate or "directory" in project:
-        # directory dependencies are always updated
-        with pytest.raises(ValueError, match="does not exist"):
-            tester.execute(options)
-    else:
+    # directory and file dependencies are always updated
+    with pytest.raises(ValueError, match="does not exist"):
         tester.execute(options)
 
 
