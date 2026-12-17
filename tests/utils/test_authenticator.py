@@ -442,7 +442,7 @@ def test_authenticator_ignores_unusable_problem_details(
 
     authenticator = Authenticator(config, NullIO())
     with pytest.raises(requests.exceptions.HTTPError) as excinfo:
-        authenticator.get(url, stream=True)
+        authenticator.get(url)
 
     assert excinfo.value.response is not None
     assert excinfo.value.response.status_code == 451
@@ -470,23 +470,55 @@ def test_authenticator_ignores_problem_details_on_retry_and_success(
     assert not caplog.messages
 
 
-def test_authenticator_logs_repeated_problem_once_per_path(
-    config: Config, http: responses.RequestsMock, caplog: LogCaptureFixture
+@pytest.mark.parametrize(
+    "other_url",
+    [
+        "https://example.org/files/bar.whl",
+        "http://example.org/files/foo.whl",
+        "https://example.org:8443/files/foo.whl",
+    ],
+    ids=["path", "scheme", "port"],
+)
+def test_authenticator_logs_repeated_problem_once_per_source_and_path(
+    config: Config,
+    http: responses.RequestsMock,
+    caplog: LogCaptureFixture,
+    other_url: str,
 ) -> None:
     authenticator = Authenticator(config, NullIO())
-    for package in ("foo", "bar"):
-        url = f"https://example.org/files/{package}.whl"
+    url = "https://example.org/files/foo.whl"
+    for source in (url, other_url):
         http.get(
-            url,
+            source,
             status=403,
             content_type="application/problem+json",
             json={"title": "Access denied"},
         )
-        for _ in range(2):
-            with pytest.raises(requests.exceptions.HTTPError):
-                authenticator.get(url, stream=True)
+
+    for source in (url, other_url, url):
+        with pytest.raises(requests.exceptions.HTTPError):
+            authenticator.get(source)
 
     assert caplog.messages == ["example.org returned HTTP 403: Access denied"] * 2
+
+
+@pytest.mark.parametrize("size", [10, 65537])
+def test_authenticator_preserves_streamed_http_error(
+    config: Config, http: responses.RequestsMock, caplog: LogCaptureFixture, size: int
+) -> None:
+    url = "https://example.org/files/foo.whl"
+    body = {"detail": "x" * size}
+    http.get(url, status=451, content_type="application/problem+json", json=body)
+
+    authenticator = Authenticator(config, NullIO())
+    with pytest.raises(requests.exceptions.HTTPError) as excinfo:
+        authenticator.get(url, stream=True)
+
+    response = excinfo.value.response
+    assert response is not None
+    with response:
+        assert response.json() == body
+    assert not caplog.messages
 
 
 def test_authenticator_preserves_streamed_problem_details(

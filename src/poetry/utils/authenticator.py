@@ -4,6 +4,7 @@ import dataclasses
 import functools
 import json
 import logging
+import threading
 import time
 import urllib.parse
 
@@ -133,7 +134,10 @@ class Authenticator:
     ) -> None:
         self._config = config or Config.create()
         self._io = io
-        self._last_problem: tuple[str | None, str, int, str] | None = None
+        self._logged_problems: set[
+            tuple[str, str | None, int | None, str, int, str]
+        ] = set()
+        self._problem_lock = threading.Lock()
         self._sessions_for_netloc: dict[str, requests.Session] = {}
         self._credentials: dict[str, HTTPAuthCredential] = {}
         self._certs: dict[str, RepositoryCertificateConfig] = {}
@@ -288,8 +292,8 @@ class Authenticator:
                     raise exc
             else:
                 if resp.status_code not in STATUS_FORCELIST or is_last_attempt:
-                    if raise_for_status or not settings["stream"]:
-                        self._log_problem_details(resp)
+                    if not settings["stream"]:
+                        self.log_problem_details(resp)
                     if raise_for_status:
                         resp.raise_for_status()
                     return resp
@@ -304,22 +308,31 @@ class Authenticator:
         # this should never really be hit under any sane circumstance
         raise PoetryError(f"Failed HTTP request: {method.upper()} {url}")
 
-    def _log_problem_details(self, response: requests.Response) -> None:
+    def log_problem_details(self, response: requests.Response) -> None:
         message = _get_problem_details(response)
         if not message:
-            self._last_problem = None
             return
 
         url = urllib.parse.urlsplit(response.url)
-        problem = (url.hostname, url.path, response.status_code, message)
-        if problem != self._last_problem:
-            logger.warning(
-                "%s returned HTTP %s: %s",
-                url.hostname,
-                response.status_code,
-                Formatter.escape(message),
-            )
-            self._last_problem = problem
+        problem = (
+            url.scheme,
+            url.hostname,
+            url.port,
+            url.path,
+            response.status_code,
+            message,
+        )
+        with self._problem_lock:
+            if problem in self._logged_problems:
+                return
+            self._logged_problems.add(problem)
+
+        logger.warning(
+            "%s returned HTTP %s: %s",
+            url.hostname,
+            response.status_code,
+            Formatter.escape(message),
+        )
 
     def _get_backoff(self, response: requests.Response | None, attempt: int) -> float:
         if response is not None:
@@ -526,7 +539,6 @@ def _get_problem_details(response: requests.Response) -> str | None:
         for chunk in response.iter_content(CONTENT_CHUNK_SIZE):
             body.extend(chunk)
             if len(body) > 64 * 1024:
-                response.close()
                 return None
         problem = json.loads(body)
     except (ValueError, RecursionError, requests.RequestException):
