@@ -409,6 +409,10 @@ inspecting it locally is the only remaining option.
 
 {{% /note %}}
 
+When a package source returns an `application/problem+json` error response as described in
+[PEP 847](https://peps.python.org/pep-0847/), Poetry displays the `title` and `detail` if provided.
+For example, a private repository can explain why a particular release is unavailable.
+
 #### Single Page Link Source
 
 *Introduced in 1.2.0*
