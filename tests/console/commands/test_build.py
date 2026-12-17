@@ -99,10 +99,13 @@ def test_build_with_clean(
     tmp_tester: CommandTester, tmp_project_path: Path, tmp_poetry: Poetry, clean: bool
 ) -> None:
     dist_dir = tmp_project_path.joinpath("dist")
+    # The project fixture already contains a wheel and a source archive.
+    shutil.rmtree(dist_dir)
+    dist_dir.mkdir()
     marker = dist_dir / "hello"
-    marker.touch(exist_ok=True)
+    marker.touch()
 
-    tmp_tester.execute("--clean" if clean else "")
+    assert tmp_tester.execute("--clean" if clean else "") == 0
 
     package = get_package_glob(tmp_poetry)
     (wheel,) = dist_dir.glob(f"{package}.whl")
