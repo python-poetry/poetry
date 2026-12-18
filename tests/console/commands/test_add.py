@@ -1490,6 +1490,35 @@ def test_add_latest_should_strip_out_invalid_pep508_path(
     assert spy.call_args_list[0].args[1] == "foo"
 
 
+@pytest.mark.parametrize(
+    "requirement",
+    [
+        "foo@latest ; platform_machine != 'aarch64'",
+        "foo@latest; platform_machine != 'aarch64'",
+    ],
+)
+def test_add_latest_with_markers(
+    app: PoetryTestApplication,
+    tester: CommandTester,
+    repo: DummyRepository,
+    requirement: str,
+) -> None:
+    repo.add_package(get_package("foo", "1.1.1"))
+    repo.add_package(get_package("foo", "1.1.2"))
+
+    tester.execute(f'"{requirement}"')
+
+    assert tester.status_code == 0
+    assert "Using version ^1.1.2 for foo" in tester.io.fetch_output()
+
+    pyproject = app.poetry.file.read()
+    content = pyproject["tool"]["poetry"]
+    assert content["dependencies"]["foo"] == {
+        "version": "^1.1.2",
+        "markers": 'platform_machine != "aarch64"',
+    }
+
+
 @pytest.mark.parametrize("project_dependencies", [True, False])
 def test_add_latest_should_not_create_duplicate_keys(
     project_factory: ProjectFactory,
