@@ -886,6 +886,25 @@ def test_config_installer_build_config_settings_dotted_package_name(
         )
 
 
+def test_build_config_settings_preserve_existing_prefix(
+    tester: CommandTester, config: Config
+) -> None:
+    # A key written by older Poetry is indistinguishable from an intentional one.
+    prefix = "installer.build-config-settings.zope"
+    value = {"CC": "clang"}
+    tester.execute(f"{prefix} '{json.dumps(value)}'")
+
+    tester.execute(f"{prefix}.interface")
+    assert tester.io.fetch_output().strip() == (
+        "No build config settings configured for zope-interface."
+    )
+    dotted_value = {"CC": "gcc"}
+    tester.execute(f"{prefix}.interface '{json.dumps(dotted_value)}'")
+    assert config.config_source.get_property(prefix) == value
+    tester.execute(f"{prefix}.interface --unset")
+    assert config.config_source.get_property(prefix) == value
+
+
 @pytest.mark.parametrize(
     "value",
     [
