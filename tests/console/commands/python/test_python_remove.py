@@ -144,3 +144,22 @@ def test_remove_multiple_versions(
     assert not cpython_path_1.exists()
     assert cpython_path_2.exists()
     assert not cpython_path_3.exists()
+
+
+def test_remove_continues_after_failure(
+    tester: CommandTester,
+    config: Config,
+    mocked_poetry_managed_python_register: MockedPoetryPythonRegister,
+) -> None:
+    invalid_path = config.python_installation_dir / "cpython@3.9.1"
+    invalid_path.touch()
+    other_path = mocked_poetry_managed_python_register("3.9.2", "cpython")
+
+    assert tester.execute("3.9.1 3.9.2") == 1
+
+    assert tester.io.fetch_output() == (
+        "Removing installation 3.9.1 (cpython) ... Failed\n"
+        "Removing installation 3.9.2 (cpython) ... Done\n"
+    )
+    assert invalid_path.is_file()
+    assert not other_path.exists()

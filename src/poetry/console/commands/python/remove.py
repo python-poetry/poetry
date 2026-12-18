@@ -89,6 +89,7 @@ class PythonRemoveCommand(Command):
 
                 if io.is_verbose():
                     io.write_line(f"Failed to remove directory: {e}")
+                return 1
 
             io.write("<fg=green>Done</>\n")
         else:
