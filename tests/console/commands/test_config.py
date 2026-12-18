@@ -859,6 +859,33 @@ def test_config_installer_build_config_settings(
         config.config_source.get_property(config_key)
 
 
+def test_config_installer_build_config_settings_dotted_package_name(
+    tester: CommandTester, config: Config
+) -> None:
+    value = {"CC": "gcc"}
+
+    tester.execute(
+        f"installer.build-config-settings.zope.interface '{json.dumps(value)}'"
+    )
+    assert (
+        config.config_source.get_property(
+            "installer.build-config-settings.zope-interface"
+        )
+        == value
+    )
+    with pytest.raises(PropertyNotFoundError):
+        config.config_source.get_property("installer.build-config-settings.zope")
+
+    tester.execute("installer.build-config-settings.zope.interface")
+    assert tester.io.fetch_output().strip() == json.dumps(value)
+
+    tester.execute("installer.build-config-settings.zope.interface --unset")
+    with pytest.raises(PropertyNotFoundError):
+        config.config_source.get_property(
+            "installer.build-config-settings.zope-interface"
+        )
+
+
 @pytest.mark.parametrize(
     "value",
     [
