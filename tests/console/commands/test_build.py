@@ -82,7 +82,7 @@ def test_build_with_local_version_label(
     tmp_tester: CommandTester, tmp_project_path: Path, tmp_poetry: Poetry
 ) -> None:
     shutil.rmtree(tmp_project_path / "dist")
-    local_version_label = "local-version"
+    local_version_label = "local.version"
     tmp_tester.execute(f"--local-version {local_version_label}")
     build_artifacts = tuple(
         (tmp_project_path / "dist").glob(
