@@ -1992,6 +1992,13 @@ def variant_tester(tester: CommandTester, poetry: Poetry) -> CommandTester:
         Factory.create_dependency("shared", {"version": "<2", "platform": "linux"})
     )
 
+    poetry.package.add_dependency(
+        Factory.create_dependency("helper", {"version": "1.0", "platform": "darwin"})
+    )
+    poetry.package.add_dependency(
+        Factory.create_dependency("helper", {"version": "2.0", "platform": "win32"})
+    )
+
     # The mock environment is darwin. Both versions of shared are locked,
     # but only shared 2 and its child are required on this platform.
     common = {"optional": False, "python-versions": "*", "files": []}
@@ -2034,6 +2041,23 @@ def variant_tester(tester: CommandTester, poetry: Poetry) -> CommandTester:
                     "version": "2.0",
                     "dependencies": {"new-child": "*"},
                 },
+                {
+                    **common,
+                    "name": "helper",
+                    "version": "1.0",
+                    "dependencies": {
+                        "shared": [
+                            {"version": ">=1", "markers": 'sys_platform == "darwin"'},
+                            {"version": "<3", "markers": 'sys_platform == "linux"'},
+                        ]
+                    },
+                },
+                {
+                    **common,
+                    "name": "helper",
+                    "version": "2.0",
+                    "dependencies": {"shared": ">=0.5"},
+                },
                 {**common, "name": "old-child", "version": "1.0"},
                 {**common, "name": "new-child", "version": "1.0"},
             ],
@@ -2058,20 +2082,26 @@ def test_show_tree_why_follows_matching_locked_version(
     variant_tester: CommandTester,
 ) -> None:
     variant_tester.execute("shared --tree --why")
-    assert (
-        variant_tester.io.fetch_output()
-        == """\
-app 2.0
-└── shared >=2
-    └── new-child * \n"""
-    )
+    output = variant_tester.io.fetch_output()
+    assert "app 1.0" not in output
+    assert "app 2.0\n└── shared >=2\n    └── new-child *" in output
+    assert "old-child" not in output
+
+
+@pytest.mark.parametrize("command", ["--tree", "helper --tree"])
+def test_show_tree_prefers_active_locked_version(
+    command: str, variant_tester: CommandTester
+) -> None:
+    # Both versions satisfy >=1. Only the second is active on darwin.
+    variant_tester.execute(command)
+    assert "├── shared >=1\n│   └── new-child *" in variant_tester.io.fetch_output()
 
 
 def test_show_required_by_matches_locked_version(variant_tester: CommandTester) -> None:
     variant_tester.execute("shared --format json")
     result = json.loads(variant_tester.io.fetch_output())
     assert result["version"] == "2.0"
-    assert result["required_by"] == {"app": ">=2"}
+    assert result["required_by"] == {"app": ">=2", "helper": ">=1"}
 
 
 def test_show_all_why_matches_locked_version(variant_tester: CommandTester) -> None:
@@ -2079,7 +2109,7 @@ def test_show_all_why_matches_locked_version(variant_tester: CommandTester) -> N
     packages = json.loads(variant_tester.io.fetch_output())
     assert {
         p["version"]: p["required_by"] for p in packages if p["name"] == "shared"
-    } == {"1.0": ["app", "legacy"], "2.0": ["app"]}
+    } == {"1.0": ["app", "legacy", "helper"], "2.0": ["app", "helper"]}
 
 
 def test_show_tree(
