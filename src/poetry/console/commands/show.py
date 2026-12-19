@@ -29,15 +29,20 @@ if TYPE_CHECKING:
     from poetry.repositories.repository import Repository
 
 
+def _reverse_deps_by_package(pkg: Package, repo: Repository) -> dict[Package, str]:
+    return {
+        parent: dependency.pretty_constraint
+        for parent in repo.packages
+        for dependency in parent.requires
+        if pkg.satisfies(dependency)
+    }
+
+
 def reverse_deps(pkg: Package, repo: Repository) -> dict[str, str]:
-    required_by = {}
-    for locked in repo.packages:
-        dependencies = {d.name: d.pretty_constraint for d in locked.requires}
-
-        if pkg.name in dependencies:
-            required_by[locked.pretty_name] = dependencies[pkg.name]
-
-    return required_by
+    return {
+        parent.pretty_name: constraint
+        for parent, constraint in _reverse_deps_by_package(pkg, repo).items()
+    }
 
 
 class OutputFormats(StrEnum):
@@ -195,19 +200,13 @@ lists all packages available."""
             )
             pkg = next((p for p in matches if p in required_locked_packages), pkg)
 
-        required_by = reverse_deps(pkg, locked_repository)
-
         if self.option("tree"):
             if self.option("why"):
-                # The default case if there's no reverse dependencies is to query
-                # the subtree for pkg but if any rev-deps exist we'll query for each
-                # of them in turn
-                packages = [pkg]
-                if required_by:
-                    packages = [
-                        p for p in locked_packages for r in required_by if p.name == r
-                    ]
-                else:
+                # Keep the matching parent packages: a second lookup by name
+                # could include versions that don't require this variant.
+                packages = list(_reverse_deps_by_package(pkg, locked_repository))
+                if not packages:
+                    packages = [pkg]
                     # if no rev-deps exist we'll make this clear as it can otherwise
                     # look very odd for packages that also have no or few direct
                     # dependencies
@@ -223,6 +222,7 @@ lists all packages available."""
 
             return 0
 
+        required_by = reverse_deps(pkg, locked_repository)
         if self.option("format") == OutputFormats.JSON:
             package_info: dict[str, str | dict[str, str]] = {
                 "name": pkg.pretty_name,
@@ -525,7 +525,7 @@ lists all packages available."""
 
         for p in packages:
             for require in root.all_requires:
-                if p.name == require.name:
+                if p.satisfies(require):
                     self.display_package_tree(self.io, p, packages)
                     break
 
@@ -546,7 +546,7 @@ lists all packages available."""
         io.write_line(f" <b>{package.pretty_version}</b>{description}")
 
         if why_package is not None:
-            dependencies = [p for p in package.requires if p.name == why_package.name]
+            dependencies = [d for d in package.requires if why_package.satisfies(d)]
         else:
             dependencies = package.requires
             dependencies = sorted(
@@ -593,7 +593,7 @@ lists all packages available."""
 
         dependencies = []
         for package in installed_packages:
-            if package.name == dependency.name:
+            if package.satisfies(dependency):
                 dependencies = package.requires
 
                 break
