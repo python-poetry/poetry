@@ -491,6 +491,29 @@ def test_create_poetry_with_plugins(
 
 
 @pytest.mark.parametrize(
+    ("url", "expected_class"),
+    [
+        ("https://example.com/jax_releases.html", "SinglePageRepository"),
+        ("https://example.com/jax_releases.htm", "SinglePageRepository"),
+        ("https://example.com/jax_releases.HTML", "SinglePageRepository"),
+        ("https://example.com/jax_releases.html?token=abc", "SinglePageRepository"),
+        ("https://example.com/jax_releases.html#stable", "SinglePageRepository"),
+        ("https://example.com/simple", "LegacyRepository"),
+        ("https://example.com/simple/index.html", "SinglePageRepository"),
+    ],
+)
+def test_create_package_source_single_page(
+    url: str, expected_class: str, config: Config
+) -> None:
+    """A single page source is recognised by its path, not the raw URL string."""
+    source = Factory.create_package_source(
+        {"name": "single", "url": url}, config=config
+    )
+
+    assert type(source).__name__ == expected_class
+
+
+@pytest.mark.parametrize(
     ("source", "expected"),
     [
         ({}, "Missing [name] in source."),
