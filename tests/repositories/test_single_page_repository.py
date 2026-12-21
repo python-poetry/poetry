@@ -4,12 +4,17 @@ import re
 
 from pathlib import Path
 from typing import TYPE_CHECKING
+from typing import Any
 
 import pytest
 
+from packaging.utils import canonicalize_name
+from poetry.core.constraints.version import Version
 from poetry.core.packages.dependency import Dependency
 
+from poetry.repositories.cached_repository import CachedRepository
 from poetry.repositories.exceptions import PackageNotFoundError
+from poetry.repositories.legacy_repository import LegacyRepository
 from poetry.repositories.link_sources.html import HTMLPage
 from poetry.repositories.single_page_repository import SinglePageRepository
 
@@ -18,6 +23,8 @@ if TYPE_CHECKING:
     import responses
 
     from packaging.utils import NormalizedName
+
+    from poetry.config.config import Config
 
 
 class MockSinglePageRepository(SinglePageRepository):
@@ -102,3 +109,44 @@ def test_get_page_raises_if_repository_is_missing(
 
     with pytest.raises(PackageNotFoundError, match=r"Package \[demo\] not found\."):
         repo.get_page("demo")
+
+
+def test_cache_is_not_shared_with_legacy_repository(config: Config) -> None:
+    url = "https://single-page.example.org/packages.html"
+    legacy = LegacyRepository("demo", url=url, config=config)
+    single_page = SinglePageRepository("demo", url=url, config=config)
+
+    assert legacy._cache_dir != single_page._cache_dir
+
+    name = canonicalize_name("demo")
+    version = Version.parse("1.2.3")
+    legacy._release_cache.put(
+        f"{name}:{version}",
+        {
+            "_cache_version": str(CachedRepository.CACHE_VERSION),
+            "name": "demo",
+            "version": "1.2.3",
+            "summary": "cached by the legacy repository",
+            "requires_dist": [],
+            "requires_python": ">=3.9",
+            "files": [],
+        },
+    )
+
+    def _get_release_info(name: NormalizedName, version: Version) -> dict[str, Any]:
+        return {
+            "_cache_version": str(CachedRepository.CACHE_VERSION),
+            "name": "demo",
+            "version": "1.2.3",
+            "summary": "fetched by the single page repository",
+            "requires_dist": [],
+            "requires_python": ">=3.9",
+            "files": [],
+        }
+
+    single_page._get_release_info = _get_release_info  # type: ignore[method-assign]
+
+    assert (
+        single_page.get_release_info(name, version).summary
+        == "fetched by the single page repository"
+    )
