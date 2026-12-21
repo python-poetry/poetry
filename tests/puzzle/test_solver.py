@@ -5664,6 +5664,80 @@ def test_solver_resolves_conflicting_dependency_in_root_extra(
     )
 
 
+@pytest.mark.parametrize("with_shared_dependency", [False, True])
+def test_solver_locks_versions_selected_by_a_root_extra(
+    package: ProjectPackage,
+    pool: RepositoryPool,
+    repo: Repository,
+    io: NullIO,
+    with_shared_dependency: bool,
+) -> None:
+    package_a1 = get_package("A", "1.0")
+    package_a2 = get_package("A", "2.0")
+    foo = canonicalize_name("foo")
+    dep_extra = get_dependency("A", "1.0", optional=True)
+    dep_extra._in_extras = [foo]
+    package.extras = {foo: [dep_extra]}
+    package.add_dependency(get_dependency("A", ">=1.0"))
+    package.add_dependency(dep_extra)
+    repo.add_package(package_a1)
+    repo.add_package(package_a2)
+
+    package_b = get_package("B", "1.0")
+    package_c1 = get_package("C", "1.0")
+    package_c2 = get_package("C", "2.0")
+    if with_shared_dependency:
+        # B remains required in both branches, but which C satisfies it depends on A.
+        package.add_dependency(get_dependency("B", "*"))
+        package_a1.add_dependency(get_dependency("C", "1.0"))
+        package_b.add_dependency(get_dependency("C", ">=1.0"))
+        for candidate in (package_b, package_c1, package_c2):
+            repo.add_package(candidate)
+
+    solved = Solver(package, pool, [], [], io).solve().get_solved_packages()
+    assert solved[package_a1].markers[MAIN_GROUP] == parse_marker("extra == 'foo'")
+    assert solved[package_a2].markers[MAIN_GROUP] == parse_marker("extra != 'foo'")
+    if with_shared_dependency:
+        assert solved[package_b].markers[MAIN_GROUP].is_any()
+        assert solved[package_c1].markers[MAIN_GROUP] == parse_marker("extra == 'foo'")
+        assert solved[package_c2].markers[MAIN_GROUP] == parse_marker("extra != 'foo'")
+
+
+def test_solver_covers_unmatched_root_markers_with_different_child_extras(
+    package: ProjectPackage,
+    pool: RepositoryPool,
+    repo: Repository,
+    io: NullIO,
+) -> None:
+    package_a = get_package("A", "1.0")
+    package_a.extras = {canonicalize_name(extra): [] for extra in ("win", "linux")}
+    package_b = get_package("B", "1.0")
+    repo.add_package(package_a)
+    repo.add_package(package_b)
+
+    foo = canonicalize_name("foo")
+    root_extra = []
+    for extra, platform in (("win", "win32"), ("linux", "linux")):
+        dep = get_dependency(
+            "A",
+            {"extras": [extra], "markers": f"sys_platform == '{platform}'"},
+            optional=True,
+        )
+        dep._in_extras = [foo]
+        root_extra.append(dep)
+        package.add_dependency(dep)
+    package.extras = {foo: root_extra}
+    package.add_dependency(get_dependency("B", "*"))
+
+    solved = Solver(package, pool, [], [], io).solve().get_solved_packages()
+    assert solved[package_b].markers[MAIN_GROUP].is_any()
+    marker = solved[package_a].markers[MAIN_GROUP]
+    assert marker.validate({"extra": {foo}, "sys_platform": "linux"})
+    assert marker.validate({"extra": {foo}, "sys_platform": "win32"})
+    assert not marker.validate({"extra": set(), "sys_platform": "linux"})
+    assert not marker.validate({"extra": {foo}, "sys_platform": "darwin"})
+
+
 def test_solver_resolves_conflicting_dependency_in_root_extras(
     package: ProjectPackage,
     pool: RepositoryPool,
@@ -5707,10 +5781,10 @@ def test_solver_resolves_conflicting_dependency_in_root_extras(
     )
     solved_packages = transaction.get_solved_packages()
     assert solved_packages[package_a1].markers[MAIN_GROUP] == parse_marker(
-        "extra != 'bar' and extra == 'foo'"
+        "extra == 'foo' and extra != 'bar'"
     )
     assert solved_packages[package_a2].markers[MAIN_GROUP] == parse_marker(
-        "extra != 'foo' and extra == 'bar'"
+        "extra == 'bar' and extra != 'foo'"
     )
 
 
