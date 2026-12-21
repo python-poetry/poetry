@@ -406,7 +406,10 @@ If `virtualenvs.in-project` config is set to `true`, no argument or option is re
 
 ### env use
 
-The `env use` command activates or creates a new virtualenv for the current project.
+The `env use` command selects or creates a virtual environment for the current project.
+
+Run `poetry env use system` to clear the project's selection and restore Poetry's default
+environment detection. Any virtual environment active in your shell stays active.
 
 #### Arguments
 
