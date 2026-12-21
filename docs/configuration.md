@@ -192,6 +192,22 @@ Defaults to one of the following directories:
 - Windows: `C:\Users\<username>\AppData\Local\pypoetry\Cache`
 - Unix:    `~/.cache/pypoetry`
 
+#### Restoring a partial cache in CI
+
+The cache is a download cache, not a source of truth: everything in it can be
+fetched again, so partial restores are safe to use.
+
+- An entry that is **missing** — because your CI system restored an older cache
+  key, or none at all — is simply downloaded again.
+- An entry that is **damaged** is caught before it is used. Poetry validates
+  every archive against the hash recorded for that file in `poetry.lock` and
+  stops with a hash error rather than installing it; `--no-cache` skips the
+  cache entirely and `poetry cache clear` removes stale entries.
+
+So a CI job can restore with a fallback key (for example `actions/cache`'s
+`restore-keys`) without risking a wrong or corrupted install: a stale cache can
+cost bandwidth, never correctness.
+
 ### `data-dir`
 
 **Type**: `string`
