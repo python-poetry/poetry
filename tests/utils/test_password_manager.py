@@ -119,6 +119,19 @@ def test_delete_pypi_token(
     assert dummy_keyring.get_password("poetry-repository-foo", "__token__") is None
 
 
+def test_delete_pypi_token_stored_in_plaintext(
+    config: Config, with_simple_keyring: None, dummy_keyring: DummyBackend
+) -> None:
+    config.auth_config_source.add_property("pypi-token.foo", "baz")
+    manager = PasswordManager(config)
+
+    assert PoetryKeyring.is_available()
+    manager.delete_pypi_token("foo")
+
+    assert config.get("pypi-token.foo") is None
+    assert manager.get_pypi_token("foo") is None
+
+
 def test_set_http_password_with_unavailable_backend(
     config: Config, with_fail_keyring: None
 ) -> None:
