@@ -41,6 +41,17 @@ WINDOWS_CMD_TEMPLATE = """\
 @echo off\r\n"{python}" "%~dp0\\{script}" %*\r\n
 """
 
+WINDOWS_UTF8_CMD_TEMPLATE = """\
+@echo off\r\n\
+setlocal\r\n\
+for /f "tokens=2 delims=:." %%a in ('chcp 2^>nul') do set "_cp=%%a"\r\n\
+chcp 65001 >nul 2>&1\r\n\
+"{python}" "%~dp0\\{script}" %*\r\n\
+set "_ec=%ERRORLEVEL%"\r\n\
+if defined _cp chcp %_cp% >nul 2>&1\r\n\
+exit /b %_ec%\r\n
+"""
+
 
 class EditableBuilder(Builder):
     def __init__(self, poetry: Poetry, env: Env, io: IO) -> None:
@@ -208,13 +219,22 @@ class EditableBuilder(Builder):
                     if is_gui
                     else self._env.python
                 )
-                cmd = WINDOWS_CMD_TEMPLATE.format(python=python, script=name)
+                python_cmd = (
+                    f"%~dp0{python.name}"
+                    if python.parent == scripts_path
+                    else str(python)
+                )
+                cmd = WINDOWS_CMD_TEMPLATE.format(python=python_cmd, script=name)
+                if not cmd.isascii():
+                    cmd = WINDOWS_UTF8_CMD_TEMPLATE.format(
+                        python=python_cmd, script=name
+                    )
                 self._debug(
                     f"  - Adding the <c2>{cmd_script.name}</c2> script wrapper to"
                     f" <b>{scripts_path}</b>"
                 )
 
-                with cmd_script.open("w", encoding="utf-8") as f:
+                with cmd_script.open("w", encoding="utf-8", newline="") as f:
                     f.write(decode(cmd))
 
                 added.append(cmd_script)
