@@ -447,6 +447,7 @@ def test_merge_override_packages_restricted(package: ProjectPackage) -> None:
 
 
 def test_merge_override_packages_root_extras(package: ProjectPackage) -> None:
+    """Root extras from overrides must be kept in the resulting marker."""
     a = Package("a", "1")
 
     packages = merge_override_packages(
@@ -484,6 +485,49 @@ def test_merge_override_packages_root_extras(package: ProjectPackage) -> None:
         "main": (
             'extra == "foo" and python_version < "3.9" and sys_platform == "win32"'
             ' or extra == "foo" and sys_platform == "linux" and python_version >= "3.9"'
+        )
+    }
+
+
+def test_merge_override_packages_dependency_extras() -> None:
+    """
+    Extras from overrides of dependencies should not be visible in the resulting marker
+    because they would be mistaken for root extras.
+    """
+    a = Package("a", "1")
+    parent = Package("p", "1", features=["foo"])
+
+    packages = merge_override_packages(
+        [
+            (
+                {parent: {"a": dep("b", 'python_version < "3.9" and extra == "foo"')}},
+                {
+                    a: TransitivePackageInfo(
+                        0,
+                        {MAIN_GROUP},
+                        {MAIN_GROUP: parse_marker("sys_platform == 'win32'")},
+                    )
+                },
+            ),
+            (
+                {parent: {"a": dep("b", 'python_version >= "3.9" and extra == "foo"')}},
+                {
+                    a: TransitivePackageInfo(
+                        0,
+                        {MAIN_GROUP},
+                        {MAIN_GROUP: parse_marker("sys_platform == 'linux'")},
+                    )
+                },
+            ),
+        ],
+        parse_constraint("*"),
+    )
+    assert len(packages) == 1
+    assert packages[a].groups == {"main"}
+    assert tm(packages[a]) == {
+        "main": (
+            'python_version < "3.9" and sys_platform == "win32"'
+            ' or sys_platform == "linux" and python_version >= "3.9"'
         )
     }
 
@@ -663,6 +707,3 @@ def test_merge_override_packages_shortcut(package: ProjectPackage) -> None:
     assert tm(packages[a]) == {
         "main": f'({common_marker}) and python_version >= "3.12"'
     }
-
-
-# TODO: root extras
