@@ -14,10 +14,14 @@ if TYPE_CHECKING:
 
 class EnvUseCommand(Command):
     name = "env use"
-    description = "Activates or creates a new virtualenv for the current project."
+    description = "Selects or creates a virtualenv for the current project."
 
     arguments: ClassVar[list[Argument]] = [
-        argument("python", "The python executable to use.")
+        argument(
+            "python",
+            "The Python executable to use, or <comment>system</comment> to clear"
+            " the project's selection.",
+        )
     ]
 
     def handle(self) -> int:

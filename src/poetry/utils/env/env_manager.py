@@ -191,7 +191,7 @@ class EnvManager:
         ):
             venv = venv_path / f"{self.base_env_name}-py{minor}"
             self._io.write_error_line(
-                f"Deactivating virtualenv: <comment>{venv}</comment>"
+                f"Cleared the project's virtualenv selection: <comment>{venv}</comment>"
             )
 
     def get(self, reload: bool = False) -> Env:
