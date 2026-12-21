@@ -80,7 +80,10 @@ class RequirementsParser:
         extras_m = re.search(r"\[([\w\d,-_ ]+)\]$", requirement)
         if extras_m:
             extras = [e.strip() for e in extras_m.group(1).split(",")]
-            requirement, _ = requirement.split("[")
+            name, _, remainder = requirement.partition("[")
+            if "[" in remainder:
+                raise ValueError(f"Invalid dependency specification: {requirement}")
+            requirement = name
 
         specification = (
             self._parse_url(requirement)
