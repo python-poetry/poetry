@@ -1291,3 +1291,12 @@ def test_init_does_not_add_readme_key_when_readme_missing(
     # Assert
     pyproject = (tmp_path / "pyproject.toml").read_text(encoding="utf-8")
     assert "readme =" not in pyproject
+
+
+def test_python_option_invalid_constraint(
+    tester: CommandTester, source_dir: Path
+) -> None:
+    with pytest.raises(ValueError, match="Invalid version constraint: abc"):
+        tester.execute("--python abc --name my-package", interactive=False)
+
+    assert not (source_dir / "pyproject.toml").exists()
