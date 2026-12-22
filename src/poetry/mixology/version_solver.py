@@ -20,6 +20,7 @@ from poetry.mixology.partial_solution import PartialSolution
 from poetry.mixology.result import SolverResult
 from poetry.mixology.set_relation import SetRelation
 from poetry.mixology.term import Term
+from poetry.packages import DependencyPackage
 from poetry.packages import PackageCollection
 
 
@@ -27,7 +28,6 @@ if TYPE_CHECKING:
     from poetry.core.packages.package import Package
     from poetry.core.packages.project_package import ProjectPackage
 
-    from poetry.packages import DependencyPackage
     from poetry.puzzle.provider import Provider
 
 
@@ -659,7 +659,10 @@ class VersionSolver:
                 complete_name = dependency.complete_name
                 return complete_name
 
-            package.dependency.transitive_marker = dependency.transitive_marker
+            # The cached dependency may also be used by an incompatibility.
+            candidate_dependency = package.dependency.clone()
+            candidate_dependency.transitive_marker = dependency.transitive_marker
+            package = DependencyPackage(candidate_dependency, package.package)
         else:
             package = locked
 
