@@ -2793,6 +2793,138 @@ def test_solver_ignores_duplicate_overlap_outside_parent_marker(
     assert solved[unrelated].markers[MAIN_GROUP].is_any()
 
 
+def _platforms(marker: Any) -> set[str]:
+    return {
+        platform
+        for platform in ("linux", "darwin", "win32")
+        if marker.validate({"sys_platform": platform})
+    }
+
+
+def test_solver_splits_transitive_conflict_with_disjoint_root_markers(
+    solver: Solver, repo: Repository, package: ProjectPackage
+) -> None:
+    package.add_dependency(get_dependency("t", {"version": "1.0", "platform": "linux"}))
+    package.add_dependency(get_dependency("p1", {"version": "*", "platform": "win32"}))
+    p1 = get_package("p1", "1.0")
+    p1.add_dependency(get_dependency("t", "*"))
+    p1.add_dependency(get_dependency("q", "*"))
+    q = get_package("q", "1.0")
+    q.add_dependency(get_dependency("t", "2.0"))
+    t1 = get_package("t", "1.0")
+    t2 = get_package("t", "2.0")
+    for candidate in (p1, q, t1, t2):
+        repo.add_package(candidate)
+
+    solved = solver.solve().get_solved_packages()
+    assert _platforms(solved[t1].markers[MAIN_GROUP]) == {"linux"}
+    assert _platforms(solved[t2].markers[MAIN_GROUP]) == {"win32"}
+
+
+@pytest.mark.parametrize(
+    ("requirements", "expected"),
+    [
+        (
+            [(">=1.0", None), ("<2.0", "win32")],
+            {"1.0": {"win32"}, "3.0": {"linux"}},
+        ),
+        (
+            [("1.0", "linux"), ("3.0", "win32")],
+            {"1.0": {"linux"}, "3.0": {"win32"}},
+        ),
+    ],
+)
+def test_solver_keeps_duplicate_variant_when_parent_scope_widens_later(
+    solver: Solver,
+    repo: Repository,
+    package: ProjectPackage,
+    requirements: list[tuple[str, str | None]],
+    expected: dict[str, set[str]],
+) -> None:
+    package.add_dependency(get_dependency("a", {"version": "<2", "platform": "linux"}))
+    package.add_dependency(get_dependency("z", "*"))
+    z = get_package("z", "1.0")
+    z.add_dependency(get_dependency("m", "*"))
+    m = get_package("m", "1.0")
+    m.add_dependency(get_dependency("a", {"version": "*", "platform": "win32"}))
+    a = get_package("a", "1.0")
+    for constraint, platform in requirements:
+        spec: dict[str, Any] = {"version": constraint}
+        if platform is not None:
+            spec["platform"] = platform
+        a.add_dependency(get_dependency("t", spec))
+    targets = {version: get_package("t", version) for version in ("1.0", "3.0")}
+    for candidate in (z, m, a, *targets.values()):
+        repo.add_package(candidate)
+
+    solved = solver.solve().get_solved_packages()
+    assert _platforms(solved[a].markers[MAIN_GROUP]) == {"linux", "win32"}
+    assert {
+        version: _platforms(solved[target].markers[MAIN_GROUP])
+        for version, target in targets.items()
+        if target in solved
+    } == expected
+
+
+def test_solver_keeps_duplicate_variant_required_by_another_parent(
+    solver: Solver, repo: Repository, package: ProjectPackage
+) -> None:
+    package.add_dependency(
+        get_dependency(
+            "a", {"markers": "sys_platform == 'linux' or sys_platform == 'darwin'"}
+        )
+    )
+    package.add_dependency(get_dependency("z", "*"))
+    z = get_package("z", "1.0")
+    z.add_dependency(get_dependency("a", {"version": "*", "platform": "win32"}))
+    a = get_package("a", "1.0")
+    targets = {}
+    for version, platform in (("1.0", "linux"), ("2.0", "darwin"), ("3.0", "win32")):
+        a.add_dependency(
+            get_dependency("t", {"version": version, "platform": platform})
+        )
+        targets[platform] = get_package("t", version)
+    for candidate in (z, a, *targets.values()):
+        repo.add_package(candidate)
+
+    solved = solver.solve().get_solved_packages()
+    assert _platforms(solved[a].markers[MAIN_GROUP]) == {"linux", "darwin", "win32"}
+    for platform, target in targets.items():
+        assert target in solved, f"t {target.version} missing"
+        assert _platforms(solved[target].markers[MAIN_GROUP]) == {platform}
+
+
+def test_solver_reports_duplicate_overlap_brought_into_scope_later(
+    solver: Solver, repo: Repository, package: ProjectPackage
+) -> None:
+    package.add_dependency(
+        get_dependency(
+            "a",
+            {
+                "version": "<2",
+                "markers": "sys_platform == 'linux' or sys_platform == 'darwin'",
+            },
+        )
+    )
+    package.add_dependency(get_dependency("z", "*"))
+    z = get_package("z", "1.0")
+    z.add_dependency(get_dependency("m", "*"))
+    m = get_package("m", "1.0")
+    m.add_dependency(get_dependency("a", {"version": "*", "platform": "win32"}))
+    a = get_package("a", "1.0")
+    a.add_dependency(
+        get_dependency("t", {"version": "1.0", "markers": "sys_platform != 'darwin'"})
+    )
+    a.add_dependency(
+        get_dependency("t", {"version": "2.0", "markers": "sys_platform != 'linux'"})
+    )
+    for candidate in (z, m, a, get_package("t", "1.0"), get_package("t", "2.0")):
+        repo.add_package(candidate)
+
+    with pytest.raises(IncompatibleConstraintsError):
+        solver.solve()
+
+
 def test_solver_duplicate_dependencies_with_overlapping_markers_simple(
     solver: Solver, repo: Repository, package: ProjectPackage
 ) -> None:
