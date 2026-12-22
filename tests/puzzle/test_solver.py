@@ -1261,6 +1261,38 @@ def test_solver_merge_extras_into_base_package_multiple_repos_fixes_5727(
     assert len(ops[0].package.requires) == 0, "a should not require itself"
 
 
+@pytest.mark.parametrize("extras_first", [True, False])
+@pytest.mark.parametrize("other_extras", [[], ["bar"]])
+def test_solver_does_not_restrict_base_package_of_package_with_extras(
+    solver: Solver,
+    repo: Repository,
+    package: ProjectPackage,
+    extras_first: bool,
+    other_extras: list[str],
+) -> None:
+    """A[foo] always requires A, even if another requirement of A has a marker."""
+    package_a = get_package("A", "1.0")
+    package_a.extras = {canonicalize_name("foo"): [], canonicalize_name("bar"): []}
+    repo.add_package(package_a)
+    dependencies = [
+        get_dependency("A", {"version": "*", "extras": ["foo"]}),
+        get_dependency(
+            "A",
+            {
+                "version": "*",
+                "extras": other_extras,
+                "markers": "sys_platform == 'win32'",
+            },
+        ),
+    ]
+    for dep in dependencies if extras_first else reversed(dependencies):
+        package.add_dependency(dep)
+
+    solved = solver.solve().get_solved_packages()
+
+    assert solved[package_a].markers[MAIN_GROUP].is_any()
+
+
 def test_solver_returns_extras_if_excluded_by_markers_without_extras(
     solver: Solver, repo: Repository, package: ProjectPackage
 ) -> None:
