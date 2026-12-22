@@ -16,7 +16,6 @@ from poetry.core.version.markers import parse_marker
 
 from poetry.factory import Factory
 from poetry.packages.transitive_package_info import TransitivePackageInfo
-from poetry.puzzle.solver import PackageNode
 from poetry.puzzle.solver import Solver
 from poetry.puzzle.solver import depth_first_search
 from poetry.puzzle.solver import merge_override_packages
@@ -61,7 +60,7 @@ def test_dfs_depth(package: ProjectPackage) -> None:
     a.add_dependency(dep("b"))
     b.add_dependency(dep("c"))
 
-    result, __ = depth_first_search(PackageNode(package, packages))
+    result, __ = depth_first_search(package, packages)
     depths = {
         nodes[0].package.complete_name: [node.depth for node in nodes]
         for nodes in result
@@ -81,7 +80,7 @@ def test_dfs_depth_with_cycle(package: ProjectPackage) -> None:
     b.add_dependency(dep("a"))
     a.add_dependency(dep("c"))
 
-    result, __ = depth_first_search(PackageNode(package, packages))
+    result, __ = depth_first_search(package, packages)
     depths = {
         nodes[0].package.complete_name: [node.depth for node in nodes]
         for nodes in result
@@ -102,7 +101,7 @@ def test_dfs_depth_with_extra(package: ProjectPackage) -> None:
     a_foo.add_dependency(dep("c", 'extra == "foo"'))
     a.add_dependency(dep("b"))
 
-    result, __ = depth_first_search(PackageNode(package, packages))
+    result, __ = depth_first_search(package, packages)
     depths = {
         nodes[0].package.complete_name: [node.depth for node in nodes]
         for nodes in result
@@ -198,6 +197,27 @@ def test_propagate_markers_with_extra(package: ProjectPackage, solver: Solver) -
         "main": 'sys_platform == "win32" and python_version == "3.8"'
     }
     assert tm(result[d]) == {"main": 'sys_platform == "win32"'}
+
+
+def test_propagate_markers_with_alternative_extras(
+    package: ProjectPackage, solver: Solver
+) -> None:
+    a_foo = Package("a", "1", features=["foo"])
+    a = Package("a", "1")
+    b = Package("b", "1")
+    package.add_dependency(dep("a", extras=["foo"]))
+    a_foo.add_dependency(dep("a"))
+    a_foo.add_dependency(
+        dep(
+            "b",
+            '(extra == "foo" and sys_platform == "linux")'
+            ' or (extra == "bar" and sys_platform == "win32")',
+        )
+    )
+
+    result = solver._aggregate_solved_packages([a_foo, a, b])
+
+    assert tm(result[b]) == {"main": 'sys_platform == "linux"'}
 
 
 def test_propagate_markers_with_root_extra(

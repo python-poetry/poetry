@@ -7,7 +7,6 @@ from collections import defaultdict
 from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
-from poetry.core.version.markers import AnyMarker
 from poetry.core.version.markers import EmptyMarker
 from poetry.core.version.markers import MultiMarker
 from poetry.core.version.markers import SingleMarker
@@ -28,8 +27,6 @@ if TYPE_CHECKING:
     from collections.abc import Collection
     from collections.abc import Generator
     from collections.abc import Iterator
-    from collections.abc import Sequence
-    from typing import Self
 
     from cleo.io.io import IO
     from packaging.utils import NormalizedName
@@ -43,11 +40,9 @@ if TYPE_CHECKING:
     from poetry.repositories import RepositoryPool
     from poetry.utils.env import Env
 
-    # markers[child_package][parent_package][groups] -> BaseMarker
-    MarkerOriginDict = defaultdict[
-        Package,
-        defaultdict[Package, defaultdict[frozenset[NormalizedName], BaseMarker]],
-    ]
+    MarkerNode = tuple[Package, NormalizedName]
+    MarkerOriginDict = defaultdict[MarkerNode, defaultdict[Package, BaseMarker]]
+    DFSNodeID = tuple[Package, frozenset[NormalizedName], bool]
 
 
 class Solver:
@@ -197,9 +192,7 @@ class Solver:
     def _aggregate_solved_packages(
         self, packages: list[Package]
     ) -> dict[Package, TransitivePackageInfo]:
-        combined_nodes, markers = depth_first_search(
-            PackageNode(self._package, packages)
-        )
+        combined_nodes, markers = depth_first_search(self._package, packages)
         results = dict(aggregate_package_nodes(nodes) for nodes in combined_nodes)
         calculate_markers(results, markers)
 
@@ -252,148 +245,82 @@ class Solver:
         return solved_packages
 
 
-DFSNodeID = tuple[str, frozenset[str], bool]
-
-
-class DFSNode:
-    def __init__(self, id: DFSNodeID, name: str, base_name: str) -> None:
-        self.id = id
-        self.name = name
-        self.base_name = base_name
-
-    def reachable(self) -> Sequence[Self]:
-        return []
-
-    def visit(self, parents: list[PackageNode]) -> None:
-        pass
-
-    def __str__(self) -> str:
-        return str(self.id)
-
-
 def depth_first_search(
-    source: PackageNode,
+    root: Package,
+    packages: list[Package],
 ) -> tuple[list[list[PackageNode]], MarkerOriginDict]:
+    by_name: dict[str, list[Package]] = defaultdict(list)
+    for package in packages:
+        by_name[package.complete_name].append(package)
+
     back_edges: dict[DFSNodeID, list[PackageNode]] = defaultdict(list)
-    markers: MarkerOriginDict = defaultdict(
-        lambda: defaultdict(lambda: defaultdict(EmptyMarker))
-    )
+    markers: MarkerOriginDict = defaultdict(lambda: defaultdict(EmptyMarker))
     visited: set[DFSNodeID] = set()
     topo_sorted_nodes: list[PackageNode] = []
 
-    dfs_visit(source, back_edges, visited, topo_sorted_nodes, markers)
+    def visit(node: PackageNode) -> None:
+        if node.id in visited:
+            return
+        visited.add(node.id)
 
-    # Combine the nodes by name
-    combined_nodes: dict[str, list[PackageNode]] = defaultdict(list)
-    for node in topo_sorted_nodes:
-        node.visit(back_edges[node.id])
-        combined_nodes[node.name].append(node)
+        for child, marker in node.reachable(by_name):
+            back_edges[child.id].append(node)
+            for group in child.groups:
+                parents = markers[child.package, group]
+                parents[node.package] = parents[node.package].union(marker)
+            visit(child)
+        topo_sorted_nodes.append(node)
 
-    combined_topo_sorted_nodes: list[list[PackageNode]] = [
-        combined_nodes.pop(node.name)
-        for node in topo_sorted_nodes
-        if node.name in combined_nodes
-    ]
+    visit(PackageNode(root))
 
-    return combined_topo_sorted_nodes, markers
+    combined_nodes: dict[Package, list[PackageNode]] = defaultdict(list)
+    for node in reversed(topo_sorted_nodes):
+        node.calculate_depth(back_edges[node.id])
+        combined_nodes[node.package].append(node)
 
-
-def dfs_visit(
-    node: PackageNode,
-    back_edges: dict[DFSNodeID, list[PackageNode]],
-    visited: set[DFSNodeID],
-    sorted_nodes: list[PackageNode],
-    markers: MarkerOriginDict,
-) -> None:
-    if node.id in visited:
-        return
-    visited.add(node.id)
-
-    extras = expand_package_extras(node.package, node.package.features).keys()
-    for out_neighbor in node.reachable():
-        back_edges[out_neighbor.id].append(node)
-        groups = out_neighbor.groups
-        prev_marker = markers[out_neighbor.package][node.package][groups]
-        new_marker = (
-            out_neighbor.marker
-            if node.package.is_root()
-            else out_neighbor.marker.apply({"extra": extras})
-        )
-        markers[out_neighbor.package][node.package][groups] = prev_marker.union(
-            new_marker
-        )
-        dfs_visit(out_neighbor, back_edges, visited, sorted_nodes, markers)
-    sorted_nodes.insert(0, node)
+    return list(combined_nodes.values()), markers
 
 
-class PackageNode(DFSNode):
+class PackageNode:
     def __init__(
-        self,
-        package: Package,
-        packages: list[Package],
-        previous: PackageNode | None = None,
-        dep: Dependency | None = None,
-        marker: BaseMarker | None = None,
+        self, package: Package, root_dependency: Dependency | None = None
     ) -> None:
         self.package = package
-        self.packages = packages
-
-        self.dep = dep
-        self.marker = marker or AnyMarker()
+        self.root_dependency = root_dependency
+        self.groups = root_dependency.groups if root_dependency else frozenset()
+        self.optional = root_dependency is None or root_dependency.is_optional()
+        self.id = (package, self.groups, self.optional)
         self.depth = -1
 
-        if not previous:
-            self.groups: frozenset[NormalizedName] = frozenset()
-            self.optional = True
-        elif dep:
-            self.groups = dep.groups
-            self.optional = dep.is_optional()
-        else:
-            raise ValueError("Both previous and dep must be passed")
-
-        package_repr = repr(package)
-        super().__init__(
-            (package_repr, self.groups, self.optional),
-            package_repr,
-            package.name,
-        )
-
-    def reachable(self) -> Sequence[PackageNode]:
-        children: list[PackageNode] = []
-
+    def reachable(
+        self, by_name: dict[str, list[Package]]
+    ) -> Iterator[tuple[PackageNode, BaseMarker]]:
+        extras = expand_package_extras(self.package, self.package.features).keys()
         for dependency in self.package.all_requires:
-            for pkg in self.packages:
-                if pkg.complete_name == dependency.complete_name and pkg.satisfies(
-                    dependency
-                ):
-                    marker = dependency.marker
-                    if self.package.is_root() and dependency.in_extras:
-                        marker = marker.intersect(
-                            parse_marker(
-                                " or ".join(
-                                    f'extra == "{extra}"'
-                                    for extra in dependency.in_extras
-                                )
+            for pkg in by_name.get(dependency.complete_name, ()):
+                if not pkg.satisfies(dependency):
+                    continue
+                marker = dependency.marker
+                if not self.package.is_root():
+                    marker = marker.apply({"extra": extras})
+                elif dependency.in_extras:
+                    marker = marker.intersect(
+                        parse_marker(
+                            " or ".join(
+                                f'extra == "{extra}"' for extra in dependency.in_extras
                             )
                         )
-                    children.append(
-                        PackageNode(
-                            pkg,
-                            self.packages,
-                            self,
-                            self.dep or dependency,
-                            marker,
-                        )
                     )
+                yield PackageNode(pkg, self.root_dependency or dependency), marker
 
-        return children
-
-    def visit(self, parents: list[PackageNode]) -> None:
+    def calculate_depth(self, parents: list[PackageNode]) -> None:
         # The root package, which has no parents, is defined as having depth -1
         # So that the root package's top-level dependencies have depth 0.
         self.depth = 1 + max(
             [
-                parent.depth if parent.base_name != self.base_name else parent.depth - 1
+                parent.depth
+                if parent.package.name != self.package.name
+                else parent.depth - 1
                 for parent in parents
             ]
             + [-2]
@@ -416,49 +343,50 @@ def aggregate_package_nodes(
 
     package.optional = optional
 
-    # TransitivePackageInfo.markers is updated later,
-    # because the nodes of all packages have to be aggregated first.
-    return package, TransitivePackageInfo(depth, groups, {})
+    return package, TransitivePackageInfo(
+        depth, groups, {group: EmptyMarker() for group in groups}
+    )
 
 
 def _strongly_connected_components(
     markers: MarkerOriginDict,
-) -> Iterator[list[Package]]:
+) -> Iterator[list[MarkerNode]]:
     # Tarjan's algorithm follows child-to-parent edges here, so it yields
     # each component before any other component that needs its markers.
-    indices: dict[Package, int] = {}
-    lowlinks: dict[Package, int] = {}
-    stack: list[Package] = []
-    on_stack: set[Package] = set()
-    pending: list[tuple[Package, Iterator[Package]]] = []
+    indices: dict[MarkerNode, int] = {}
+    lowlinks: dict[MarkerNode, int] = {}
+    stack: list[MarkerNode] = []
+    on_stack: set[MarkerNode] = set()
+    pending: list[tuple[MarkerNode, Iterator[Package]]] = []
 
-    def visit(package: Package) -> None:
-        indices[package] = lowlinks[package] = len(indices)
-        stack.append(package)
-        on_stack.add(package)
-        pending.append((package, iter(markers[package])))
+    def visit(node: MarkerNode) -> None:
+        indices[node] = lowlinks[node] = len(indices)
+        stack.append(node)
+        on_stack.add(node)
+        pending.append((node, iter(markers[node])))
 
     for start in markers:
         if start in indices:
             continue
         visit(start)
         while pending:
-            package, parents = pending[-1]
+            node, parents = pending[-1]
             parent = next(parents, None)
             if parent is not None:
                 if parent.is_root():
                     continue
-                if parent not in indices:
-                    visit(parent)
-                elif parent in on_stack:
-                    lowlinks[package] = min(lowlinks[package], indices[parent])
+                parent_node = (parent, node[1])
+                if parent_node not in indices:
+                    visit(parent_node)
+                elif parent_node in on_stack:
+                    lowlinks[node] = min(lowlinks[node], indices[parent_node])
                 continue
 
             pending.pop()
             if pending:
                 child, _ = pending[-1]
-                lowlinks[child] = min(lowlinks[child], lowlinks[package])
-            if lowlinks[package] != indices[package]:
+                lowlinks[child] = min(lowlinks[child], lowlinks[node])
+            if lowlinks[node] != indices[node]:
                 continue
 
             component = []
@@ -466,7 +394,7 @@ def _strongly_connected_components(
                 member = stack.pop()
                 on_stack.remove(member)
                 component.append(member)
-                if member == package:
+                if member == node:
                     break
             yield component
 
@@ -474,49 +402,47 @@ def _strongly_connected_components(
 def calculate_markers(
     packages: dict[Package, TransitivePackageInfo], markers: MarkerOriginDict
 ) -> None:
+    def marker_for(node: MarkerNode) -> BaseMarker:
+        group = node[1]
+        marker: BaseMarker = EmptyMarker()
+        for parent, edge in markers[node].items():
+            if not parent.is_root():
+                edge = packages[parent].markers[group].intersect(edge)
+            marker = marker.union(edge)
+        return marker
+
     order = {package: i for i, package in enumerate(packages)}
     for component in _strongly_connected_components(markers):
-        if len(component) > 1:
-            # Marker simplification depends on operand order, so use a stable
-            # order within each cycle.
-            component.sort(key=lambda p: (packages[p].depth, order[p]))
+        if len(component) == 1:
+            package, group = component[0]
+            packages[package].markers[group] = marker_for(component[0])
+            continue
+
+        # Marker simplification depends on operand order, so use a stable
+        # order within each cycle.
+        component.sort(key=lambda node: (packages[node[0]].depth, order[node[0]]))
+        pending = set(component)
+        children: dict[MarkerNode, list[MarkerNode]] = defaultdict(list)
+        for node in component:
+            for parent in markers[node]:
+                parent_node = (parent, node[1])
+                if parent_node in pending:
+                    children[parent_node].append(node)
+
         # One pass for incoming markers, then at most n - 1 edges on a simple
         # path. Equivalent markers can alternate, so equality alone isn't enough.
-        for _ in range(len(component)):
-            changed = False
-            for package in component:
-                transitive_info = packages[package]
-                transitive_marker: dict[NormalizedName, BaseMarker] = {
-                    group: EmptyMarker() for group in transitive_info.groups
-                }
-                for parent, group_markers in markers[package].items():
-                    parent_info = packages[parent]
-                    if parent_info.groups:
-                        # If parent has groups, we need to intersect its per-group
-                        # markers with each edge marker and union into child's groups.
-                        for group, marker in parent_info.markers.items():
-                            for edge_marker in group_markers.values():
-                                transitive_marker[group] = transitive_marker[
-                                    group
-                                ].union(marker.intersect(edge_marker))
-                    else:
-                        # Parent is the root (no groups). Edge markers specify which
-                        # dependency groups the edge belongs to. We should only add
-                        # the edge marker to the corresponding child groups.
-                        for groups, edge_marker in group_markers.items():
-                            assert groups, (
-                                f"Package {package.name} at depth {transitive_info.depth} has no groups."
-                                f" All dependencies except for the root package at depth -1 must have groups"
-                            )
-                            for group in transitive_info.groups:
-                                if group in groups:
-                                    transitive_marker[group] = transitive_marker[
-                                        group
-                                    ].union(edge_marker)
-                if transitive_info.markers != transitive_marker:
-                    transitive_info.markers = transitive_marker
-                    changed = True
-            if not changed:
+        for _ in component:
+            for node in component:
+                if node not in pending:
+                    continue
+                pending.remove(node)
+                package, group = node
+                info = packages[package]
+                marker = marker_for(node)
+                if marker != info.markers[group]:
+                    info.markers[group] = marker
+                    pending.update(children[node])
+            if not pending:
                 break
 
 
