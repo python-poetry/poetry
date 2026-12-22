@@ -45,19 +45,12 @@ class PartialSolution:
         # The decisions made for each package.
         self._decisions: dict[str, Package] = {}
 
-        # The intersection of all positive Assignments for each package, minus any
-        # negative Assignments that refer to that package.
-        #
-        # This is derived from self._assignments.
-        self._positive: dict[str, Term] = {}
+        # The intersection of all assignments for each package.
+        self._terms: dict[str, Term] = {}
 
-        # The union of all negative Assignments for each package.
-        #
-        # If a package has any positive Assignments, it doesn't appear in this
-        # map.
-        #
-        # This is derived from self._assignments.
-        self._negative: dict[str, Term] = {}
+        # Required packages awaiting a decision, in the order they became
+        # required. The solver uses this order to break ties.
+        self._unsatisfied: dict[str, Dependency] = {}
 
         # The number of distinct solutions that have been attempted so far.
         self._attempted_solutions = 1
@@ -79,12 +72,7 @@ class PartialSolution:
 
     @property
     def unsatisfied(self) -> list[Dependency]:
-        return [
-            term.dependency
-            for term in self._positive.values()
-            if term.dependency.complete_name not in self._decisions
-            and not isinstance(term.dependency, Reachability)
-        ]
+        return list(self._unsatisfied.values())
 
     def decide(self, package: Package) -> None:
         """
@@ -122,9 +110,6 @@ class PartialSolution:
         )
 
     def _assign(self, assignment: Assignment) -> None:
-        """
-        Adds an Assignment to _assignments and _positive or _negative.
-        """
         self._assignments.append(assignment)
         self._register(assignment)
 
@@ -142,44 +127,38 @@ class PartialSolution:
             if removed.is_decision():
                 del self._decisions[removed.dependency.complete_name]
 
-        # Re-compute _positive and _negative for the packages that were removed.
+        # Remove the accumulated constraints for affected packages.
         for package in packages:
-            if package in self._positive:
-                del self._positive[package]
+            del self._terms[package]
+            self._unsatisfied.pop(package, None)
 
-            if package in self._negative:
-                del self._negative[package]
-
+        # Rebuild them in assignment order to preserve solver tie-breaking.
         for assignment in self._assignments:
             if assignment.dependency.complete_name in packages:
                 self._register(assignment)
 
     def _register(self, assignment: Assignment) -> None:
-        """
-        Registers an Assignment in _positive or _negative.
-        """
         name = assignment.dependency.complete_name
-        old_positive = self._positive.get(name)
-        if old_positive is not None:
-            value = old_positive.intersect(assignment)
-            assert value is not None
-            self._positive[name] = value
-
-            return
-
-        old_negative = self._negative.get(name)
-        term = (
-            assignment if old_negative is None else assignment.intersect(old_negative)
-        )
-        assert term is not None
-
-        if term.is_positive():
-            if name in self._negative:
-                del self._negative[name]
-
-            self._positive[name] = term
+        previous = self._terms.get(name)
+        # When excluding versions, retain the metadata of the requirement
+        # rather than that of the exclusion.
+        if previous is None:
+            term: Term | None = assignment
+        elif previous.is_positive():
+            term = previous.intersect(assignment)
         else:
-            self._negative[name] = term
+            term = assignment.intersect(previous)
+        assert term is not None
+        self._terms[name] = term
+
+        if (
+            term.is_positive()
+            and name not in self._decisions
+            and not isinstance(term.dependency, Reachability)
+        ):
+            self._unsatisfied[name] = term.dependency
+        else:
+            self._unsatisfied.pop(name, None)
 
     def satisfier(self, term: Term) -> Assignment:
         """
@@ -216,12 +195,8 @@ class PartialSolution:
         return self.relation(term) == SetRelation.SUBSET
 
     def relation(self, term: Term) -> str:
-        positive = self._positive.get(term.dependency.complete_name)
-        if positive is not None:
-            return positive.relation(term)
-
-        negative = self._negative.get(term.dependency.complete_name)
-        if negative is None:
+        current = self._terms.get(term.dependency.complete_name)
+        if current is None:
             return SetRelation.OVERLAPPING
 
-        return negative.relation(term)
+        return current.relation(term)
