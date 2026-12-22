@@ -187,6 +187,14 @@ class RequirementsParser:
         requirement: str,
     ) -> DependencySpec | None:
         extras: list[str] = []
+        # Drop the spaces in and before the extras, like in `demo [a, b]@1.0`, so
+        # they are not taken for the separator between the name and the version.
+        requirement = re.sub(
+            r"\s*\[[^\]]*\]",
+            lambda m: re.sub(r"\s+", "", m.group(0)),
+            requirement,
+            count=1,
+        )
         pair = re.sub(
             "^([^@=: ]+)(?:@|==|(?<![<>~!])=|:| )(.*)$", "\\1 \\2", requirement
         )
