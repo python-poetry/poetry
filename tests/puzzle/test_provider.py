@@ -95,9 +95,7 @@ def test_many_mutually_exclusive_markers(
         for i in range(20)
     ]
     expected = [dep.to_pep_508() for dep in dependencies]
-    resolved = provider._resolve_overlapping_markers(
-        root, dependencies, provider.branch.marker, None
-    )
+    resolved = provider._resolve_overlapping_markers(root, dependencies, None)
     assert [dep.to_pep_508() for dep in resolved] == expected
 
 

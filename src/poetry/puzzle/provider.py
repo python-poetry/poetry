@@ -711,33 +711,24 @@ class Provider:
     ) -> DependencyPackage:
         package = dependency_package.package
         dependency = dependency_package.dependency
+        is_root = package.is_root()
         is_direct_origin = package.is_direct_origin()
 
-        if package.is_root():
-            dependency_package = dependency_package.clone()
-            package = dependency_package.package
-            dependency = dependency_package.dependency
-            requires = package.all_requires
-        elif is_direct_origin:
-            requires = package.requires
-        else:
-            if (
+        if is_root:
+            package = package.clone()
+        elif not is_direct_origin:
+            key = (package.pretty_name, package.version, dependency.source_name)
+            # Bypass the cache if we already refreshed this package.
+            get_package = (
+                self.pool.package
+                if key in self._refreshed
+                else self.get_package_from_pool
+            )
+            pool_package = get_package(
                 package.pretty_name,
                 package.version,
-                dependency.source_name,
-            ) in self._refreshed:
-                # circumvent lru_cache to avoid unnecessary refresh
-                pool_package = self.pool.package(
-                    package.pretty_name,
-                    package.version,
-                    repository_name=dependency.source_name,
-                )
-            else:
-                pool_package = self.get_package_from_pool(
-                    package.pretty_name,
-                    package.version,
-                    repository_name=dependency.source_name,
-                )
+                repository_name=dependency.source_name,
+            )
             if package.files and self._files_list_for_cmp(
                 package.files
             ) != self._files_list_for_cmp(pool_package.files):
@@ -745,29 +736,23 @@ class Provider:
                 # is outdated or the lockfile has been created with an outdated cache.
                 # Refresh to cover the first case. (It does not hurt much in the second case.)
                 pool_package = self.pool.refresh(pool_package)
-                self._refreshed.add(
-                    (package.pretty_name, package.version, dependency.source_name)
-                )
-            dependency_package = DependencyPackage(dependency, pool_package)
+                self._refreshed.add(key)
+            package = pool_package
 
-            package = dependency_package.package
-            dependency = dependency_package.dependency
-            requires = package.requires
-
+        requires = package.all_requires if is_root else package.requires
         expanded_extras = (
             expand_package_extras(package, dependency.extras)
             if dependency.extras
             else {}
         )
         found_extras = expanded_extras.keys()
-        is_root = package.is_root()
         active_extras = self._active_root_extras if is_root else found_extras
         solve_marker = self.branch.marker
 
         optional_dependencies = {
             dep.name for deps in expanded_extras.values() for dep in deps
         }
-        _dependencies = []
+        dependencies = []
 
         if expanded_extras:
             if is_direct_origin:
@@ -787,10 +772,7 @@ class Provider:
                         if (extra, dep, dep.marker.without_extras()) not in present
                     )
 
-            # Add a dependency from the featured package to the base package.
-            dependency_package = dependency_package.with_features(dependency.extras)
-            package = dependency_package.package
-            dependency = dependency_package.dependency
+            package = package.with_features(dependency.extras)
             # The featured package always requires its base package.
             new_dependency = package.without_features().to_dependency()
             new_dependency.marker = AnyMarker()
@@ -801,7 +783,7 @@ class Provider:
             if not new_dependency.source_name and dependency.source_name:
                 new_dependency.source_name = dependency.source_name
 
-            _dependencies.append(new_dependency)
+            dependencies.append(new_dependency)
 
         reached = dependency.transitive_marker
         incoming_marker = solve_marker.intersect(reached)
@@ -842,11 +824,11 @@ class Provider:
             if not self._is_relevant_marker(solve_marker.intersect(marker)):
                 continue
 
-            _dependencies.append(dep)
+            dependencies.append(dep)
 
         if self._load_deferred:
             # Retrieving constraints for deferred dependencies
-            for index, dep in enumerate(_dependencies):
+            for index, dep in enumerate(dependencies):
                 if not dep.is_direct_origin():
                     continue
                 marker = _apply_active_extras(dep.marker, active_extras)
@@ -857,140 +839,10 @@ class Provider:
                 origin = self.search_for_direct_origin_dependency(dep)
                 # Otherwise, keep the request so that the solver reports it.
                 if dep.constraint.allows(origin.version):
-                    _dependencies[index] = self._resolved_dependency(dep, origin)
+                    dependencies[index] = self._resolved_dependency(dep, origin)
 
-        dependencies = self.branch.apply_overrides(package, _dependencies)
-
-        # Searching for duplicate dependencies
-        #
-        # If the duplicate dependencies have the same constraint,
-        # the requirements will be merged.
-        #
-        # For instance:
-        #   • enum34; python_version=="2.7"
-        #   • enum34; python_version=="3.3"
-        #
-        # will become:
-        #   • enum34; python_version=="2.7" or python_version=="3.3"
-        #
-        # If the duplicate dependencies have different constraints
-        # we have to split the dependency graph.
-        #
-        # An example of this is:
-        #   • pypiwin32 (220); sys_platform == "win32" and python_version >= "3.6"
-        #   • pypiwin32 (219); sys_platform == "win32" and python_version < "3.6"
-        duplicates: dict[str, list[Dependency]] = defaultdict(list)
-        for dep in dependencies:
-            duplicates[dep.name].append(dep)
-
-        dependencies = []
-        for dep_name, deps in duplicates.items():
-            if len(deps) == 1:
-                dependencies.append(deps[0])
-                continue
-
-            self.debug(f"<debug>Duplicate dependencies for {dep_name}</debug>")
-
-            # For dependency resolution, markers of duplicate dependencies must be
-            # mutually exclusive. However, we have to take care about duplicates
-            # with differing extras.
-            duplicates_by_extras: dict[str, list[Dependency]] = defaultdict(list)
-            for dep in deps:
-                duplicates_by_extras[dep.complete_name].append(dep)
-
-            same_child_extras = len(duplicates_by_extras) == 1
-            if same_child_extras:
-                deps = self._resolve_overlapping_markers(
-                    package, deps, solve_marker, active_extras
-                )
-            else:
-                # Resolve overlaps within each subgroup of duplicates that share
-                # the same extras. A sibling subgroup can cover environments a
-                # subgroup leaves out (#10447).
-                for complete_dep_name, deps_by_extra in duplicates_by_extras.items():
-                    if len(deps_by_extra) > 1:
-                        duplicates_by_extras[complete_dep_name] = (
-                            self._resolve_overlapping_markers(
-                                package, deps_by_extra, solve_marker, active_extras
-                            )
-                        )
-                if all(len(d) == 1 for d in duplicates_by_extras.values()) and all(
-                    d1[0].marker.intersect(d2[0].marker).is_empty()
-                    for d1, d2 in itertools.combinations(
-                        duplicates_by_extras.values(), 2
-                    )
-                ):
-                    # Since all markers are mutually exclusive,
-                    # we can trigger overrides.
-                    deps = list(itertools.chain(*duplicates_by_extras.values()))
-                else:
-                    # Too complicated to handle with overrides,
-                    # fallback to basic handling without overrides.
-                    for d in duplicates_by_extras.values():
-                        dependencies.extend(d)
-                    continue
-
-            covered: BaseMarker = EmptyMarker()
-            relevant = []
-
-            for dep in deps:
-                marker = _apply_active_extras(dep.marker, active_extras)
-                if solve_marker.intersect(marker).is_empty():
-                    continue
-
-                relevant.append(dep)
-                covered = covered.union(marker)
-
-            deps = relevant
-
-            # A single requirement is handled like a non-duplicate one.
-            # Splitting would only multiply the number of solves.
-            if len(deps) > 1:
-                # The overrides split the whole solve, so keep packages needed
-                # where none of these dependency variants apply.
-                leftover = covered.invert()
-                if self._is_relevant_marker(solve_marker.intersect(leftover)):
-                    unused = deps[0].with_constraint(EmptyConstraint())
-                    unused.marker = leftover
-                    deps.append(unused)
-
-            if len(deps) < 2:
-                if not deps or (len(deps) == 1 and deps[0].constraint.is_empty()):
-                    msg = f"<debug>No relevant requirements for {dep_name}</debug>"
-                else:
-                    msg = f"<debug>Only one relevant requirement for {dep_name}</debug>"
-                    dependencies.append(deps[0])
-                self.debug(msg)
-                continue
-
-            # At this point, we raise an exception that will
-            # tell the solver to make new resolutions with specific overrides.
-            #
-            # For instance, if the foo (1.2.3) package has the following dependencies:
-            #   • bar (>=2.0) ; python_version >= "3.6"
-            #   • bar (<2.0) ; python_version < "3.6"
-            #
-            # then the solver will need to make two new resolutions
-            # with the following overrides:
-            #   • {<Package foo (1.2.3): {"bar": <Dependency bar (>=2.0)>}
-            #   • {<Package foo (1.2.3): {"bar": <Dependency bar (<2.0)>}
-
-            def fmt_warning(d: Dependency) -> str:
-                dependency_marker = d.marker if not d.marker.is_any() else "*"
-                return (
-                    f"<c1>{d.name}</c1> <fg=default>(<c2>{d.pretty_constraint}</c2>)</>"
-                    f" with markers <b>{dependency_marker}</b>"
-                )
-
-            warnings = ", ".join(fmt_warning(d) for d in deps[:-1])
-            warnings += f" and {fmt_warning(deps[-1])}"
-            self.debug(
-                f"<warning>Different requirements found for {warnings}.</warning>"
-            )
-
-            raise OverrideNeededError(
-                *(self.branch.with_override(package, dep) for dep in deps)
-            )
+        dependencies = self.branch.apply_overrides(package, dependencies)
+        dependencies = self._resolve_duplicates(package, dependencies, active_extras)
 
         # Modifying dependencies as needed
         clean_dependencies = []
@@ -1006,12 +858,10 @@ class Provider:
             clean_dependencies.append(dep)
 
         package = package.with_dependency_groups([], only=True)
-        dependency_package = DependencyPackage(dependency, package)
-
         for dep in clean_dependencies:
             package.add_dependency(dep)
 
-        if self._locked and package.is_root():
+        if self._locked and is_root:
             # At this point all duplicates have been eliminated via overrides
             # so that explicit sources are unambiguous.
             # Clear _explicit_sources because it might be filled
@@ -1021,7 +871,116 @@ class Provider:
                 if dep.source_name:
                     self._explicit_sources[dep.name] = dep.source_name
 
-        return dependency_package
+        return DependencyPackage(dependency, package)
+
+    def _resolve_duplicates(
+        self,
+        package: Package,
+        dependencies: list[Dependency],
+        active_extras: Collection[NormalizedName] | None,
+    ) -> list[Dependency]:
+        """Merge compatible requirements and split the solve for alternatives.
+
+        For example, these requirements cannot be merged into a single constraint:
+
+            pypiwin32 (220); sys_platform == "win32" and python_version >= "3.6"
+            pypiwin32 (219); sys_platform == "win32" and python_version < "3.6"
+
+        Solve once for each Windows requirement and once without pypiwin32
+        on other platforms.
+        """
+        by_name: dict[str, list[Dependency]] = defaultdict(list)
+        for dep in dependencies:
+            by_name[dep.name].append(dep)
+
+        resolved = []
+        for name, deps in by_name.items():
+            if len(deps) == 1:
+                resolved.append(deps[0])
+                continue
+
+            self.debug(f"<debug>Duplicate dependencies for {name}</debug>")
+            by_extras: dict[str, list[Dependency]] = defaultdict(list)
+            for dep in deps:
+                by_extras[dep.complete_name].append(dep)
+
+            # Resolve overlaps separately for each set of extras, but check for
+            # uncovered environments across all sets: foo[a] may be required
+            # precisely where foo[b] is not (#10447).
+            groups = [
+                self._resolve_overlapping_markers(package, group, active_extras)
+                for group in by_extras.values()
+            ]
+            choices = list(itertools.chain.from_iterable(groups))
+            # Different extras can be alternatives only if each has one
+            # requirement and their markers are mutually exclusive.
+            if len(groups) > 1 and (
+                any(len(group) != 1 for group in groups)
+                or any(
+                    not a.marker.intersect(b.marker).is_empty()
+                    for a, b in itertools.combinations(choices, 2)
+                )
+            ):
+                resolved.extend(choices)
+                continue
+
+            choice = self._select_dependency_or_split(package, choices, active_extras)
+            if choice is None:
+                self.debug(f"<debug>No relevant requirements for {name}</debug>")
+            else:
+                self.debug(f"<debug>Only one relevant requirement for {name}</debug>")
+                resolved.append(choice)
+        return resolved
+
+    def _select_dependency_or_split(
+        self,
+        package: Package,
+        choices: list[Dependency],
+        active_extras: Collection[NormalizedName] | None,
+    ) -> Dependency | None:
+        """Split the solve if the choice varies across environments.
+
+        Return None if no requirement is relevant. When there are alternatives,
+        not requiring the dependency is one of them.
+        """
+        solve_marker = self.branch.marker
+        covered: BaseMarker = EmptyMarker()
+        relevant = []
+        for dep in choices:
+            marker = _apply_active_extras(dep.marker, active_extras)
+            if not solve_marker.intersect(marker).is_empty():
+                relevant.append(dep)
+                covered = covered.union(marker)
+
+        if not relevant:
+            return None
+
+        # A single requirement is handled like a non-duplicate one.
+        # Splitting would only multiply the number of solves.
+        if len(relevant) == 1:
+            return None if relevant[0].constraint.is_empty() else relevant[0]
+
+        # Overrides split the whole solve, so we also need a branch where
+        # none of these requirements apply.
+        leftover = covered.invert()
+        if self._is_relevant_marker(solve_marker.intersect(leftover)):
+            unused = relevant[0].with_constraint(EmptyConstraint())
+            unused.marker = leftover
+            relevant.append(unused)
+
+        def fmt_warning(d: Dependency) -> str:
+            dependency_marker = d.marker if not d.marker.is_any() else "*"
+            return (
+                f"<c1>{d.name}</c1> <fg=default>(<c2>{d.pretty_constraint}</c2>)</>"
+                f" with markers <b>{dependency_marker}</b>"
+            )
+
+        warnings = ", ".join(fmt_warning(d) for d in relevant[:-1])
+        warnings += f" and {fmt_warning(relevant[-1])}"
+        self.debug(f"<warning>Different requirements found for {warnings}.</warning>")
+        raise OverrideNeededError(
+            *(self.branch.with_override(package, dep) for dep in relevant)
+        )
 
     def _can_use(self, package: Package, dependency: Dependency) -> bool:
         """Check whether a known package can be used without looking for others."""
@@ -1209,7 +1168,6 @@ class Provider:
         self,
         package: Package,
         dependencies: list[Dependency],
-        solve_marker: BaseMarker,
         active_extras: Collection[NormalizedName] | None,
     ) -> list[Dependency]:
         """
@@ -1219,6 +1177,10 @@ class Provider:
         In each relevant region, intersect the constraints of all dependencies
         that apply there.
         """
+        if len(dependencies) == 1:
+            return dependencies
+
+        solve_marker = self.branch.marker
         # In order to reduce the number of intersections,
         # we merge duplicate dependencies by constraint.
         dependencies = self._merge_dependencies_by_constraint(dependencies)
