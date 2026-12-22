@@ -2894,6 +2894,30 @@ def test_solver_keeps_duplicate_variant_required_by_another_parent(
         assert _platforms(solved[target].markers[MAIN_GROUP]) == {platform}
 
 
+def test_solver_reresolves_dependencies_kept_under_different_markers(
+    solver: Solver, repo: Repository, package: ProjectPackage, io: NullIO
+) -> None:
+    package.add_dependency(get_dependency("a", {"version": "<2", "platform": "linux"}))
+    package.add_dependency(get_dependency("z", "*"))
+    z = get_package("z", "1.0")
+    z.add_dependency(get_dependency("m", "*"))
+    m = get_package("m", "1.0")
+    m.add_dependency(get_dependency("a", {"platform": "win32"}))
+    a = get_package("a", "1.0")
+    for platform in ("linux", "win32"):
+        a.add_dependency(get_dependency("t", {"version": "1.0", "platform": platform}))
+    target = get_package("t", "1.0")
+    for candidate in (z, m, a, target):
+        repo.add_package(candidate)
+
+    locked = list(solver.solve().get_solved_packages())
+    locked_pool = RepositoryPool([Repository("locked", locked)])
+    for platform in ("linux", "win32"):
+        resolver = Solver(package, locked_pool, [], locked, io)
+        with resolver.use_environment(MockEnv(platform=platform)):
+            assert target in resolver.solve().get_solved_packages()
+
+
 def test_solver_reports_duplicate_overlap_brought_into_scope_later(
     solver: Solver, repo: Repository, package: ProjectPackage
 ) -> None:
@@ -2923,6 +2947,46 @@ def test_solver_reports_duplicate_overlap_brought_into_scope_later(
 
     with pytest.raises(IncompatibleConstraintsError):
         solver.solve()
+
+
+def test_solver_does_not_fetch_a_dependency_outside_the_current_solve(
+    solver: Solver, repo: Repository, package: ProjectPackage, mocker: MockerFixture
+) -> None:
+    package.add_dependency(
+        get_dependency(
+            "a", {"markers": "sys_platform == 'linux' or sys_platform == 'win32'"}
+        )
+    )
+    package.add_dependency(
+        get_dependency("gate", {"version": "1.0", "markers": "sys_platform != 'win32'"})
+    )
+    package.add_dependency(
+        get_dependency("gate", {"version": "2.0", "platform": "win32"})
+    )
+    gate1 = get_package("gate", "1.0")
+    gate1.add_dependency(get_dependency("a", {"version": "2.0", "platform": "linux"}))
+    gate2 = get_package("gate", "2.0")
+    gate2.add_dependency(get_dependency("a", "1.0"))
+
+    a1 = get_package("a", "1.0")
+    a2 = get_package("a", "2.0")
+    a2.add_dependency(
+        get_dependency(
+            "missing",
+            {
+                "url": "https://example.invalid/missing.whl",
+                "markers": "sys_platform == 'win32' or sys_platform == 'darwin'",
+            },
+        )
+    )
+    for candidate in (gate1, gate2, a1, a2):
+        repo.add_package(candidate)
+    fetch = mocker.patch.object(solver.provider, "_search_for_url")
+
+    solved = solver.solve().get_solved_packages()
+    fetch.assert_not_called()
+    assert _platforms(solved[a1].markers[MAIN_GROUP]) == {"win32"}
+    assert _platforms(solved[a2].markers[MAIN_GROUP]) == {"linux"}
 
 
 def test_solver_duplicate_dependencies_with_overlapping_markers_simple(
@@ -4752,10 +4816,8 @@ def test_solver_discards_packages_with_empty_markers(
         )
     )
     package_a.add_dependency(Factory.create_dependency("c", "^0.2.0"))
-    package_b = get_package("b", "0.1.0")
     package_c = get_package("c", "0.2.0")
     repo.add_package(package_a)
-    repo.add_package(package_b)
     repo.add_package(package_c)
 
     solver = Solver(package, pool, [], [], io)

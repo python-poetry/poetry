@@ -611,7 +611,6 @@ class Provider:
         is_root = package.is_root()
         active_extras = self._active_root_extras if is_root else found_extras
         solve_marker = self._overrides_marker_intersection
-        package_marker = solve_marker.intersect(dependency.transitive_marker)
 
         optional_dependencies: set[NormalizedName] = set()
         _dependencies = []
@@ -676,9 +675,7 @@ class Provider:
                 )
 
             marker = _apply_active_extras(dep.marker, active_extras)
-            if package_marker.intersect(marker).is_empty():
-                continue
-            if self._env and not marker.validate(self._env.marker_env):
+            if not self._is_relevant_dependency(marker, dependency.transitive_marker):
                 continue
 
             _dependencies.append(dep)
@@ -737,7 +734,7 @@ class Provider:
             same_child_extras = len(duplicates_by_extras) == 1
             if same_child_extras:
                 deps = self._resolve_overlapping_markers(
-                    package, deps, package_marker, active_extras
+                    package, deps, solve_marker, active_extras
                 )
             else:
                 # Resolve overlaps within each subgroup of duplicates that share
@@ -747,7 +744,7 @@ class Provider:
                     if len(deps_by_extra) > 1:
                         duplicates_by_extras[complete_dep_name] = (
                             self._resolve_overlapping_markers(
-                                package, deps_by_extra, package_marker, active_extras
+                                package, deps_by_extra, solve_marker, active_extras
                             )
                         )
                 if all(len(d) == 1 for d in duplicates_by_extras.values()) and all(
@@ -771,7 +768,7 @@ class Provider:
 
             for dep in deps:
                 marker = _apply_active_extras(dep.marker, active_extras)
-                if package_marker.intersect(marker).is_empty():
+                if solve_marker.intersect(marker).is_empty():
                     continue
 
                 relevant.append(dep)
@@ -834,23 +831,13 @@ class Provider:
         # Modifying dependencies as needed
         clean_dependencies = []
         for dep in dependencies:
-            # A dependency inherits its parent's marker and adds its own.
-            transitive_marker = dependency.transitive_marker.intersect(
-                _apply_active_extras(dep.marker, active_extras)
-            )
-            if transitive_marker.is_empty():
+            marker = _apply_active_extras(dep.marker, active_extras)
+            if not self._is_relevant_dependency(marker, dependency.transitive_marker):
                 continue
+            transitive_marker = dependency.transitive_marker.intersect(marker)
             if transitive_marker != dep.transitive_marker:
                 dep = dep.clone()
                 dep.transitive_marker = transitive_marker
-
-            if not dependency.python_constraint.is_any():
-                python_constraint_intersection = dep.python_constraint.intersect(
-                    dependency.python_constraint
-                )
-                if python_constraint_intersection.is_empty():
-                    # This dependency is not needed under current python constraint.
-                    continue
 
             clean_dependencies.append(dep)
 
@@ -1036,11 +1023,27 @@ class Provider:
             and (not self._env or marker.validate(self._env.marker_env))
         )
 
+    def _is_relevant_dependency(
+        self, marker: BaseMarker, incoming_marker: BaseMarker
+    ) -> bool:
+        solve_marker = self._overrides_marker_intersection
+        dependency_marker = solve_marker.intersect(marker)
+        if not self._is_relevant_marker(dependency_marker):
+            return False
+
+        # Another requirement can widen the incoming marker. Split the solve
+        # instead of dropping a dependency based on one path.
+        if dependency_marker.intersect(incoming_marker).is_empty() and (
+            self._is_relevant_marker(solve_marker.intersect(marker.invert()))
+        ):
+            raise OverrideNeededError(*self.marker_split_overrides(marker))
+        return True
+
     def _resolve_overlapping_markers(
         self,
         package: Package,
         dependencies: list[Dependency],
-        package_marker: BaseMarker,
+        solve_marker: BaseMarker,
         active_extras: Collection[NormalizedName] | None,
     ) -> list[Dependency]:
         """
@@ -1079,15 +1082,15 @@ class Provider:
             for m in markers:
                 used_marker_intersection = used_marker_intersection.intersect(m)
 
-            # Check relevance in the package's scope without changing the override.
             marker = _apply_active_extras(used_marker_intersection, active_extras)
-            if not self._is_relevant_marker(package_marker.intersect(marker)):
+            if not self._is_relevant_marker(solve_marker.intersect(marker)):
                 continue
 
             # intersection of constraints
             constraint: VersionConstraint = VersionRange()
             specific_source_dependency = None
             used_dependencies = list(itertools.compress(dependencies, uses))
+            conflict = None
             for dep in used_dependencies:
                 if dep.is_direct_origin() or dep.source_name:
                     # if direct origin or specific source:
@@ -1096,14 +1099,20 @@ class Provider:
                         not dep.is_same_source_as(specific_source_dependency)
                         or dep.source_name != specific_source_dependency.source_name
                     ):
-                        raise IncompatibleConstraintsError(
+                        conflict = IncompatibleConstraintsError(
                             package, dep, specific_source_dependency, with_sources=True
                         )
+                        break
                     specific_source_dependency = dep
                 constraint = constraint.intersect(dep.constraint)
-            if constraint.is_empty():
-                # conflict in overlapping area
-                raise IncompatibleConstraintsError(package, *used_dependencies)
+            if conflict is None and constraint.is_empty():
+                conflict = IncompatibleConstraintsError(package, *used_dependencies)
+            if conflict is not None:
+                # Check whether the package is needed in the conflicting region
+                # by solving that region separately.
+                if self._is_relevant_marker(solve_marker.intersect(marker.invert())):
+                    raise OverrideNeededError(*self.marker_split_overrides(marker))
+                raise conflict
 
             # build new dependency with intersected constraint and marker
             # (and correct source)
