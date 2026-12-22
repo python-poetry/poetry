@@ -1009,9 +1009,9 @@ def test_run_with_optional_and_platform_restricted_dependencies(
     locker: Locker,
     repo: Repository,
     package: ProjectPackage,
-    mocker: MockerFixture,
+    env: NullEnv,
 ) -> None:
-    mocker.patch("sys.platform", "darwin")
+    env.marker_env["sys_platform"] = "darwin"
 
     package_a = get_package("A", "1.0")
     package_b = get_package("B", "1.1")
@@ -2453,11 +2453,10 @@ def test_installer_required_extras_should_not_be_removed_when_updating_single_de
     package: ProjectPackage,
     installed: CustomInstalledRepository,
     env: NullEnv,
-    mocker: MockerFixture,
     config: Config,
     pypi_repository: PyPiRepository,
 ) -> None:
-    mocker.patch("sys.platform", "darwin")
+    env.marker_env["sys_platform"] = "darwin"
 
     pool = RepositoryPool()
     pool.add_repository(pypi_repository)
