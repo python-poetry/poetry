@@ -242,16 +242,17 @@ def isolated_environment(
 ) -> Iterator[None]:
     original_environ = dict(os.environ)
 
-    if clear:
+    try:
+        if clear:
+            os.environ.clear()
+
+        if environ:
+            os.environ.update(environ)
+
+        yield
+    finally:
         os.environ.clear()
-
-    if environ:
-        os.environ.update(environ)
-
-    yield
-
-    os.environ.clear()
-    os.environ.update(original_environ)
+        os.environ.update(original_environ)
 
 
 def make_entry_point_from_plugin(

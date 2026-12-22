@@ -287,6 +287,32 @@ class TestIsolatedEnvironment:
             os.environ["TEST_VAR"] = "test"
         assert os.environ == original_environ
 
+    def test_restores_environ_on_error(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("TEST_VAR", "original")
+        with (
+            pytest.raises(RuntimeError, match="boom"),
+            isolated_environment({"TEST_VAR": "temporary"}),
+        ):
+            raise RuntimeError("boom")
+
+        assert os.environ["TEST_VAR"] == "original"
+
+    @pytest.mark.parametrize("clear", [False, True])
+    def test_restores_environ_on_setup_error(
+        self, mocker: MockerFixture, clear: bool
+    ) -> None:
+        mocker.patch.dict(os.environ)
+        original_environ = dict(os.environ)
+        environ = {"TEST_VAR": "temporary", "INVALID_VAR": "\0"}
+
+        with (
+            pytest.raises(ValueError, match="embedded null"),
+            isolated_environment(environ, clear=clear),
+        ):
+            pytest.fail("The context body should not run")
+
+        assert os.environ == original_environ
+
     def test_clears_environ(self) -> None:
         os.environ["TEST_VAR"] = "test"
         with isolated_environment(clear=True):
