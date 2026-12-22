@@ -45,6 +45,7 @@ if TYPE_CHECKING:
     from collections.abc import Collection
     from collections.abc import Generator
     from collections.abc import Iterable
+    from collections.abc import Iterator
     from collections.abc import Sequence
     from pathlib import Path
 
@@ -76,6 +77,31 @@ def _apply_active_extras(
     if active_extras is None:
         return marker
     return marker.apply({"extra": active_extras})
+
+
+def _partition_markers(
+    dependencies: list[Dependency],
+) -> Iterator[tuple[BaseMarker, list[Dependency]]]:
+    """Yield each non-empty region and the dependencies that apply there."""
+    inverted = [dep.marker.invert() for dep in dependencies]
+
+    pending: list[tuple[int, BaseMarker, list[Dependency]]] = [(0, AnyMarker(), [])]
+    while pending:
+        index, marker, used = pending.pop()
+        if index == len(dependencies):
+            if used:
+                yield marker, used
+            continue
+
+        # Push the inclusion last so conflicts involving this requirement
+        # are considered before conflicts that exclude it.
+        dep = dependencies[index]
+        excluded = marker.intersect(inverted[index])
+        if not excluded.is_empty():
+            pending.append((index + 1, excluded, used))
+        included = marker.intersect(dep.marker)
+        if not included.is_empty():
+            pending.append((index + 1, included, [*used, dep]))
 
 
 def expand_package_extras(
@@ -1190,46 +1216,22 @@ class Provider:
         Convert duplicate dependencies with potentially overlapping markers
         into duplicate dependencies with mutually exclusive markers.
 
-        Therefore, the intersections of all combinations of markers and inverted markers
-        have to be calculated. If such an intersection is relevant (not empty, etc.),
-        the intersection of all constraints, whose markers were not inverted is built
-        and a new dependency with the calculated version constraint and marker is added.
-        (The marker of such a dependency does not overlap with the marker
-        of any other new dependency.)
+        In each relevant region, intersect the constraints of all dependencies
+        that apply there.
         """
         # In order to reduce the number of intersections,
         # we merge duplicate dependencies by constraint.
         dependencies = self._merge_dependencies_by_constraint(dependencies)
 
         new_dependencies = []
-        for uses in itertools.product([True, False], repeat=len(dependencies)):
-            # The caller finds uncovered environments across all child extras.
-            if not any(uses):
-                continue
-
-            # intersection of markers
-            # For performance optimization, we don't just intersect all markers at once,
-            # but intersect them one after the other to get empty markers early.
-            # Further, we intersect the inverted markers at last because
-            # they are more likely to overlap than the non-inverted ones.
-            markers = (
-                dep.marker if use else dep.marker.invert()
-                for use, dep in sorted(
-                    zip(uses, dependencies), key=lambda ud: ud[0], reverse=True
-                )
-            )
-            used_marker_intersection: BaseMarker = AnyMarker()
-            for m in markers:
-                used_marker_intersection = used_marker_intersection.intersect(m)
-
-            marker = _apply_active_extras(used_marker_intersection, active_extras)
+        for region, used_dependencies in _partition_markers(dependencies):
+            marker = _apply_active_extras(region, active_extras)
             if not self._is_relevant_marker(solve_marker.intersect(marker)):
                 continue
 
             # intersection of constraints
             constraint: VersionConstraint = VersionRange()
             specific_source_dependency = None
-            used_dependencies = list(itertools.compress(dependencies, uses))
             conflict = None
             for dep in used_dependencies:
                 if dep.is_direct_origin() or dep.source_name:
@@ -1261,7 +1263,7 @@ class Provider:
                 if specific_source_dependency
                 else used_dependencies[0]
             ).with_constraint(constraint)
-            new_dep.marker = used_marker_intersection
+            new_dep.marker = region
             new_dependencies.append(new_dep)
 
         # In order to reduce the number of overrides we merge duplicate

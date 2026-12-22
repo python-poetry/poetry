@@ -87,6 +87,20 @@ def provider(root: ProjectPackage, pool: RepositoryPool) -> Provider:
     return Provider(root, pool, NullIO())
 
 
+def test_many_mutually_exclusive_markers(
+    provider: Provider, root: ProjectPackage
+) -> None:
+    dependencies = [
+        Dependency.create_from_pep_508(f'foo=={i}; sys_platform == "platform{i}"')
+        for i in range(20)
+    ]
+    expected = [dep.to_pep_508() for dep in dependencies]
+    resolved = provider._resolve_overlapping_markers(
+        root, dependencies, provider.branch.marker, None
+    )
+    assert [dep.to_pep_508() for dep in resolved] == expected
+
+
 @pytest.fixture
 def release_info() -> PackageInfo:
     return PackageInfo(
