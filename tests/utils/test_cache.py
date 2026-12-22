@@ -367,3 +367,44 @@ def test_get_cached_archive_for_git() -> None:
     cache = ArtifactCache(cache_dir=Path())
     archive = cache.get_cached_archive_for_git("url", "ref", "subdirectory", MockEnv())
     assert archive is None
+
+
+@pytest.mark.parametrize("failure", [OSError, KeyboardInterrupt])
+def test_failed_download_cleans_cache(
+    tmp_path: Path, mocker: MockerFixture, failure: type[BaseException]
+) -> None:
+    cache = ArtifactCache(cache_dir=tmp_path)
+    link = Link("https://example.com/demo-1.0.tar.gz")
+    archive = cache.get_cache_directory_for_link(link) / link.filename
+
+    def failed_download(_: str, dest: Path) -> None:
+        dest.write_bytes(b"partial download")
+        raise failure("download interrupted")
+
+    with pytest.raises(failure, match="download interrupted"):
+        cache.get_cached_archive_for_link(
+            link, strict=True, download_func=failed_download
+        )
+
+    assert not archive.exists()
+
+    def successful_download(_: str, dest: Path) -> None:
+        dest.write_bytes(b"complete download")
+
+    download_mock = mocker.Mock(side_effect=successful_download)
+
+    assert (
+        cache.get_cached_archive_for_link(
+            link, strict=True, download_func=download_mock
+        )
+        == archive
+    )
+    assert archive.read_bytes() == b"complete download"
+
+    assert (
+        cache.get_cached_archive_for_link(
+            link, strict=True, download_func=download_mock
+        )
+        == archive
+    )
+    download_mock.assert_called_once_with(link.url, archive)
