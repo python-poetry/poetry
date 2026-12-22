@@ -34,6 +34,7 @@ if TYPE_CHECKING:
     from poetry.core.version.markers import BaseMarker
 
     from poetry.puzzle.provider import Provider
+    from poetry.puzzle.provider import ResolutionBranch
 
 
 _conflict = object()
@@ -486,7 +487,7 @@ class VersionSolver:
 
     def _recover_from_marker_conflict(
         self, incompatibility: Incompatibility
-    ) -> tuple[dict[Package, dict[str, Dependency]], ...] | None:
+    ) -> tuple[ResolutionBranch, ...] | None:
         """
         Split if the requirements behind the failure have no common environment.
 
@@ -494,7 +495,7 @@ class VersionSolver:
         (#5506). For example, one version may require a missing package on Linux
         and another a different missing package on Windows.
         """
-        scope = self._provider._overrides_marker_intersection
+        scope = self._provider.branch.marker
         common = scope
         # Python exclusions need not round-trip through PEP 508 markers.
         # Keep them as constraints until a split is actually needed.
@@ -521,9 +522,9 @@ class VersionSolver:
 
             # Split on a condition that narrowed the common environment.
             if self._provider._is_relevant_marker(scope.intersect(common.invert())):
-                return self._provider.marker_split_overrides(common)
+                return self._provider.branch.split(common)
             if python_split is not None:
-                return self._provider.python_split_overrides(python_split)
+                return self._provider.split_by_python(python_split)
             return None
         return None
 

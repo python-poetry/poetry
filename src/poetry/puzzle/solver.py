@@ -20,7 +20,6 @@ from poetry.puzzle.exceptions import SolverProblemError
 from poetry.puzzle.provider import Indicator
 from poetry.puzzle.provider import Provider
 from poetry.puzzle.provider import expand_package_extras
-from poetry.puzzle.provider import get_override_marker
 
 
 if TYPE_CHECKING:
@@ -36,6 +35,7 @@ if TYPE_CHECKING:
     from poetry.core.packages.project_package import ProjectPackage
     from poetry.core.version.markers import BaseMarker
 
+    from poetry.puzzle.provider import ResolutionBranch
     from poetry.puzzle.transaction import Transaction
     from poetry.repositories import RepositoryPool
     from poetry.utils.env import Env
@@ -68,7 +68,7 @@ class Solver:
             locked=locked,
             active_root_extras=active_root_extras,
         )
-        self._overrides: list[dict[Package, dict[str, Dependency]]] = []
+        self._branches: list[ResolutionBranch] = []
 
     @property
     def provider(self) -> Provider:
@@ -87,6 +87,7 @@ class Solver:
         try:
             with self._progress(), self._provider.use_latest_for(use_latest or []):
                 start = time.time()
+                self._branches.clear()
                 packages = self._solve()
                 # simplify markers by removing redundant information
                 for transitive_info in packages.values():
@@ -102,16 +103,16 @@ class Solver:
                 }
                 end = time.time()
 
-                if len(self._overrides) > 1:
+                if len(self._branches) > 1:
                     self._provider.debug(
                         # ignore the warning as provider does not do interpolation
                         f"Complete version solving took {end - start:.3f}"
-                        f" seconds with {len(self._overrides)} overrides"
+                        f" seconds with {len(self._branches)} overrides"
                     )
                     self._provider.debug(
                         # ignore the warning as provider does not do interpolation
                         "Resolved with overrides:"
-                        f" {', '.join(f'({b})' for b in self._overrides)}"
+                        f" {', '.join(map(str, self._branches))}"
                     )
         except SolverProblemError:
             self._pool.log_age_filtered_versions(level="warning", reset=True)
@@ -154,36 +155,28 @@ class Solver:
 
     def _solve_in_compatibility_mode(
         self,
-        overrides: tuple[dict[Package, dict[str, Dependency]], ...],
+        branches: tuple[ResolutionBranch, ...],
     ) -> dict[Package, TransitivePackageInfo]:
-        override_packages: list[
-            tuple[
-                dict[Package, dict[str, Dependency]],
-                dict[Package, TransitivePackageInfo],
-            ]
-        ] = []
-        for override in overrides:
+        override_packages = []
+        for branch in branches:
             self._provider.debug(
                 # ignore the warning as provider does not do interpolation
                 "<comment>Retrying dependency resolution "
-                f"with the following overrides ({override}).</comment>"
+                f"with the following overrides ({branch}).</comment>"
             )
-            self._provider.set_overrides(override)
-            new_packages = self._solve()
-            override_packages.append((override, new_packages))
+            self._branches.append(branch)
+            with self._provider.use_branch(branch):
+                override_packages.append((branch, self._solve()))
 
         return merge_override_packages(
             override_packages, self._package.python_constraint
         )
 
     def _solve(self) -> dict[Package, TransitivePackageInfo]:
-        if self._provider._overrides:
-            self._overrides.append(self._provider._overrides)
-
         try:
             result = resolve_version(self._package, self._provider)
         except OverrideNeededError as e:
-            return self._solve_in_compatibility_mode(e.overrides)
+            return self._solve_in_compatibility_mode(e.branches)
         except SolveFailureError as e:
             raise SolverProblemError(e)
 
@@ -448,9 +441,7 @@ def calculate_markers(
 
 def merge_override_packages(
     override_packages: list[
-        tuple[
-            dict[Package, dict[str, Dependency]], dict[Package, TransitivePackageInfo]
-        ]
+        tuple[ResolutionBranch, dict[Package, TransitivePackageInfo]]
     ],
     python_constraint: VersionConstraint,
 ) -> dict[Package, TransitivePackageInfo]:
@@ -458,9 +449,8 @@ def merge_override_packages(
     all_packages: dict[
         Package, list[tuple[Package, TransitivePackageInfo, BaseMarker]]
     ] = {}
-    for override, o_packages in override_packages:
-        override_marker = get_override_marker(override)
-        override_marker = simplify_marker(override_marker, python_constraint)
+    for branch, o_packages in override_packages:
+        override_marker = simplify_marker(branch.marker, python_constraint)
         for package, info in o_packages.items():
             for group, marker in info.markers.items():
                 # `override_marker` is often a SingleMarker or a MultiMarker,

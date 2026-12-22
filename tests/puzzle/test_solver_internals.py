@@ -16,6 +16,7 @@ from poetry.core.version.markers import parse_marker
 
 from poetry.factory import Factory
 from poetry.packages.transitive_package_info import TransitivePackageInfo
+from poetry.puzzle.provider import ResolutionBranch
 from poetry.puzzle.solver import Solver
 from poetry.puzzle.solver import depth_first_search
 from poetry.puzzle.solver import merge_override_packages
@@ -516,14 +517,14 @@ def test_propagate_markers_with_cycle_unrelated_package_keeps_marker_structure(
     assert [tm(new_result[p]) for p in (a, b, c)] == [tm(result[p]) for p in (a, b, c)]
 
 
-def test_merge_override_packages_restricted(package: ProjectPackage) -> None:
+def test_merge_override_packages_restricted() -> None:
     """Markers of dependencies should be intersected with override markers."""
     a = Package("a", "1")
 
     packages = merge_override_packages(
         [
             (
-                {package: {"a": dep("b", 'python_version < "3.9"')}},
+                ResolutionBranch(parse_marker('python_version < "3.9"')),
                 {
                     a: TransitivePackageInfo(
                         0,
@@ -533,7 +534,7 @@ def test_merge_override_packages_restricted(package: ProjectPackage) -> None:
                 },
             ),
             (
-                {package: {"a": dep("b", 'python_version >= "3.9"')}},
+                ResolutionBranch(parse_marker('python_version >= "3.9"')),
                 {
                     a: TransitivePackageInfo(
                         0,
@@ -562,7 +563,9 @@ def test_merge_override_packages_root_extras(package: ProjectPackage) -> None:
     packages = merge_override_packages(
         [
             (
-                {package: {"a": dep("b", 'python_version < "3.9" and extra == "foo"')}},
+                ResolutionBranch().with_override(
+                    package, dep("a", 'python_version < "3.9" and extra == "foo"')
+                ),
                 {
                     a: TransitivePackageInfo(
                         0,
@@ -572,11 +575,9 @@ def test_merge_override_packages_root_extras(package: ProjectPackage) -> None:
                 },
             ),
             (
-                {
-                    package: {
-                        "a": dep("b", 'python_version >= "3.9" and extra == "foo"')
-                    }
-                },
+                ResolutionBranch().with_override(
+                    package, dep("a", 'python_version >= "3.9" and extra == "foo"')
+                ),
                 {
                     a: TransitivePackageInfo(
                         0,
@@ -613,7 +614,9 @@ def test_merge_override_packages_dependency_extras() -> None:
     packages = merge_override_packages(
         [
             (
-                {parent: {"a": dep("b", 'python_version < "3.9" and extra == "foo"')}},
+                ResolutionBranch().with_override(
+                    parent, dep("a", 'python_version < "3.9" and extra == "foo"')
+                ),
                 {
                     a: TransitivePackageInfo(
                         0,
@@ -623,7 +626,9 @@ def test_merge_override_packages_dependency_extras() -> None:
                 },
             ),
             (
-                {parent: {"a": dep("b", 'python_version >= "3.9" and extra == "foo"')}},
+                ResolutionBranch().with_override(
+                    parent, dep("a", 'python_version >= "3.9" and extra == "foo"')
+                ),
                 {
                     a: TransitivePackageInfo(
                         0,
@@ -653,7 +658,7 @@ def test_merge_override_packages_dependency_extras() -> None:
     ],
 )
 def test_merge_override_packages_python_constraint(
-    package: ProjectPackage, python_constraint: str, expected: str
+    python_constraint: str, expected: str
 ) -> None:
     """The resulting marker depends on the project's python constraint."""
     a = Package("a", "1")
@@ -661,17 +666,13 @@ def test_merge_override_packages_python_constraint(
     packages = merge_override_packages(
         [
             (
-                {
-                    package: {
-                        "a": dep(
-                            "b", "sys_platform == 'linux' and python_version > '3.8'"
-                        )
-                    }
-                },
+                ResolutionBranch(
+                    parse_marker("sys_platform == 'linux' and python_version > '3.8'")
+                ),
                 {a: TransitivePackageInfo(0, {MAIN_GROUP}, {MAIN_GROUP: AnyMarker()})},
             ),
             (
-                {package: {"a": dep("b", "sys_platform != 'linux'")}},
+                ResolutionBranch(parse_marker("sys_platform != 'linux'")),
                 {a: TransitivePackageInfo(0, {MAIN_GROUP}, {MAIN_GROUP: AnyMarker()})},
             ),
         ],
@@ -689,13 +690,10 @@ def test_merge_override_packages_multiple_deps(package: ProjectPackage) -> None:
     packages = merge_override_packages(
         [
             (
-                {
-                    package: {
-                        "a": dep("b", 'python_version < "3.9"'),
-                        "c": dep("d", 'sys_platform == "linux"'),
-                    },
-                    a: {"e": dep("f", 'python_version >= "3.8"')},
-                },
+                ResolutionBranch()
+                .with_override(package, dep("a", 'python_version < "3.9"'))
+                .with_override(package, dep("c", 'sys_platform == "linux"'))
+                .with_override(a, dep("e", 'python_version >= "3.8"')),
                 {a: TransitivePackageInfo(0, {MAIN_GROUP}, {MAIN_GROUP: AnyMarker()})},
             ),
         ],
@@ -709,14 +707,14 @@ def test_merge_override_packages_multiple_deps(package: ProjectPackage) -> None:
     }
 
 
-def test_merge_override_packages_groups(package: ProjectPackage) -> None:
+def test_merge_override_packages_groups() -> None:
     a = Package("a", "1")
     b = Package("b", "1")
 
     packages = merge_override_packages(
         [
             (
-                {package: {"a": dep("b", 'python_version < "3.9"')}},
+                ResolutionBranch(parse_marker('python_version < "3.9"')),
                 {
                     a: TransitivePackageInfo(
                         0,
@@ -734,7 +732,7 @@ def test_merge_override_packages_groups(package: ProjectPackage) -> None:
                 },
             ),
             (
-                {package: {"a": dep("b", 'python_version >= "3.9"')}},
+                ResolutionBranch(parse_marker('python_version >= "3.9"')),
                 {
                     a: TransitivePackageInfo(
                         0,
@@ -773,7 +771,7 @@ def test_merge_override_packages_groups(package: ProjectPackage) -> None:
     }
 
 
-def test_merge_override_packages_shortcut(package: ProjectPackage) -> None:
+def test_merge_override_packages_shortcut() -> None:
     a = Package("a", "1")
     common_marker = (
         'extra == "test" and sys_platform == "win32" or platform_system == "Windows"'
@@ -785,7 +783,7 @@ def test_merge_override_packages_shortcut(package: ProjectPackage) -> None:
     packages = merge_override_packages(
         [
             (
-                {package: {"a": dep("b", override_marker1)}},
+                ResolutionBranch(parse_marker(override_marker1)),
                 {
                     a: TransitivePackageInfo(
                         0,
@@ -799,7 +797,7 @@ def test_merge_override_packages_shortcut(package: ProjectPackage) -> None:
                 },
             ),
             (
-                {package: {"a": dep("b", override_marker2)}},
+                ResolutionBranch(parse_marker(override_marker2)),
                 {
                     a: TransitivePackageInfo(
                         0,

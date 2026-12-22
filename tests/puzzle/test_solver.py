@@ -75,7 +75,7 @@ def legacy_repository(legacy_repository_html: LegacyRepository) -> LegacyReposit
 
 def set_package_python_versions(provider: Provider, python_versions: str) -> None:
     provider._package.python_versions = python_versions
-    provider._package_python_constraint = provider._package.python_constraint
+    provider._python_constraint = provider._package.python_constraint
 
 
 def check_solver_result(
@@ -730,7 +730,7 @@ def test_solver_reconsiders_python_support_before_splitting(
     solved = solver.solve().get_solved_packages()
 
     assert solved[a1].markers[MAIN_GROUP].is_any()
-    assert not solver._overrides
+    assert not solver._branches
     # Allow some backtracking, but not a fresh search for each rejected release.
     attempts = sum(c.args[0].package.name == "a" for c in complete.call_args_list)
     assert attempts <= 2 * (len(versions) + 1)
@@ -2907,6 +2907,9 @@ def test_solver_conditional_transitive_conflict_nested_independent_splits(
         "python_version >= '3.9'"
     )
 
+    # A new solve must start outside both nested branches.
+    assert solver.solve().get_solved_packages() == solved_packages
+
 
 def test_solver_splits_when_versions_fail_for_different_reasons(
     solver: Solver, repo: Repository, package: ProjectPackage
@@ -3370,7 +3373,7 @@ def test_solver_does_not_retry_for_an_unselected_package_extra(
 
     solved = solver.solve().get_solved_packages()
     assert _platforms(solved[child_package].markers[MAIN_GROUP]) == {"linux"}
-    assert not solver._overrides
+    assert not solver._branches
 
 
 def test_solver_keeps_duplicate_variant_required_by_another_parent(
@@ -3628,7 +3631,7 @@ def test_solver_split_count_is_not_exponential_for_unreachable_dependencies(
 
     assert {p: info.markers[MAIN_GROUP] for p, info in solved.items()} == parents
     # Allow one split into two runs per parent, but not one run per combination.
-    assert len(solver._overrides) <= 2 * len(axes)
+    assert len(solver._branches) <= 2 * len(axes)
 
 
 @pytest.mark.parametrize("conflict", [False, True])
@@ -3675,7 +3678,7 @@ def test_solver_does_not_split_for_each_later_path(
     assert {p: info.markers[MAIN_GROUP] for p, info in solved.items()} == {
         p: parse_marker(marker) for p, marker in expected.items()
     }
-    assert len(solver._overrides) == (2 if conflict else 0)
+    assert len(solver._branches) == (2 if conflict else 0)
 
 
 @pytest.mark.parametrize("keep_x", [False, True])
@@ -3922,7 +3925,7 @@ def test_solver_does_not_split_for_python_constraint_of_package_with_extras(
 
     assert solved.keys() == {a1}
     assert solved[a1].markers[MAIN_GROUP] == parse_marker("python_version < '3.12'")
-    assert solver._overrides == []
+    assert solver._branches == []
 
 
 def test_solver_duplicate_dependencies_with_overlapping_markers_simple(
