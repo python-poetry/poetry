@@ -706,6 +706,28 @@ class Provider:
         """
         return sorted(f["file"] + f["hash"] for f in files)
 
+    def _load_repository_package(
+        self, package: Package, repository_name: str | None
+    ) -> Package:
+        key = (package.pretty_name, package.version, repository_name)
+        # Refreshing the repository does not update get_package_from_pool's cache.
+        get_package = (
+            self.pool.package if key in self._refreshed else self.get_package_from_pool
+        )
+        pool_package = get_package(
+            package.pretty_name, package.version, repository_name=repository_name
+        )
+
+        # If files were uploaded after the release, either the repository cache
+        # or the lock file may be out of date. Refresh to rule out the former.
+        if package.files and self._files_list_for_cmp(
+            package.files
+        ) != self._files_list_for_cmp(pool_package.files):
+            pool_package = self.pool.refresh(pool_package)
+            self._refreshed.add(key)
+
+        return pool_package
+
     def complete_package(
         self, dependency_package: DependencyPackage
     ) -> DependencyPackage:
@@ -717,27 +739,7 @@ class Provider:
         if is_root:
             package = package.clone()
         elif not is_direct_origin:
-            key = (package.pretty_name, package.version, dependency.source_name)
-            # Bypass the cache if we already refreshed this package.
-            get_package = (
-                self.pool.package
-                if key in self._refreshed
-                else self.get_package_from_pool
-            )
-            pool_package = get_package(
-                package.pretty_name,
-                package.version,
-                repository_name=dependency.source_name,
-            )
-            if package.files and self._files_list_for_cmp(
-                package.files
-            ) != self._files_list_for_cmp(pool_package.files):
-                # This happens if additional artifacts are uploaded later. Either our own cache
-                # is outdated or the lockfile has been created with an outdated cache.
-                # Refresh to cover the first case. (It does not hurt much in the second case.)
-                pool_package = self.pool.refresh(pool_package)
-                self._refreshed.add(key)
-            package = pool_package
+            package = self._load_repository_package(package, dependency.source_name)
 
         requires = package.all_requires if is_root else package.requires
         expanded_extras = (
