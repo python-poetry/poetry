@@ -108,6 +108,9 @@ def expand_package_extras(
     package: Package, extras: Collection[NormalizedName]
 ) -> dict[NormalizedName, list[Dependency]]:
     """Group dependencies by extra, following references to the package's own extras."""
+    if not extras:
+        return {}
+
     expanded: dict[NormalizedName, list[Dependency]] = {}
     pending = sorted(extras)
 
@@ -741,51 +744,42 @@ class Provider:
         elif not is_direct_origin:
             package = self._load_repository_package(package, dependency.source_name)
 
-        requires = package.all_requires if is_root else package.requires
-        expanded_extras = (
-            expand_package_extras(package, dependency.extras)
-            if dependency.extras
-            else {}
-        )
-        found_extras = expanded_extras.keys()
-        active_extras = self._active_root_extras if is_root else found_extras
-        solve_marker = self.branch.marker
-
-        optional_dependencies = {
+        expanded_extras = expand_package_extras(package, dependency.extras)
+        extra_names = expanded_extras.keys()
+        active_extras = self._active_root_extras if is_root else extra_names
+        extra_dependency_names = {
             dep.name for deps in expanded_extras.values() for dep in deps
         }
+
+        solve_marker = self.branch.marker
+
+        requires = package.all_requires if is_root else package.requires
+        if is_direct_origin and expanded_extras:
+            # A locked requirement can belong to several extras even if
+            # only one was active. Restore missing requirements individually.
+            # The lock file stores extra names separately from their markers.
+            requires = requires.copy()
+            present = {
+                (extra, dep, dep.marker.without_extras())
+                for dep in requires
+                for extra in dep.in_extras
+            }
+            for extra, deps in expanded_extras.items():
+                requires.extend(
+                    dep
+                    for dep in deps
+                    if (extra, dep, dep.marker.without_extras()) not in present
+                )
+
         dependencies = []
-
-        if expanded_extras:
-            if is_direct_origin:
-                # A locked requirement can belong to several extras even if
-                # only one was active. Restore missing requirements individually.
-                # The lock file stores extra names separately from their markers.
-                requires = requires.copy()
-                present = {
-                    (extra, dep, dep.marker.without_extras())
-                    for dep in requires
-                    for extra in dep.in_extras
-                }
-                for extra, extra_dependencies in expanded_extras.items():
-                    requires.extend(
-                        dep
-                        for dep in extra_dependencies
-                        if (extra, dep, dep.marker.without_extras()) not in present
-                    )
-
+        if dependency.extras:
             package = package.with_features(dependency.extras)
-            # The featured package always requires its base package.
-            new_dependency = package.without_features().to_dependency()
-            new_dependency.marker = AnyMarker()
-
-            # When adding dependency foo[extra] -> foo, preserve foo's source, if it's
-            # specified. This prevents us from trying to get foo from PyPI
-            # when user explicitly set repo for foo[extra].
-            if not new_dependency.source_name and dependency.source_name:
-                new_dependency.source_name = dependency.source_name
-
-            dependencies.append(new_dependency)
+            # foo[extra] requires foo from the same source, not necessarily PyPI.
+            base = package.without_features().to_dependency()
+            base.marker = AnyMarker()
+            if not base.source_name and dependency.source_name:
+                base.source_name = dependency.source_name
+            dependencies.append(base)
 
         reached = dependency.transitive_marker
         incoming_marker = solve_marker.intersect(reached)
@@ -798,8 +792,8 @@ class Provider:
                 continue
 
             if not is_root and (
-                (dep.is_optional() and dep.name not in optional_dependencies)
-                or (dep.in_extras and found_extras.isdisjoint(dep.in_extras))
+                (dep.is_optional() and dep.name not in extra_dependency_names)
+                or (dep.in_extras and extra_names.isdisjoint(dep.in_extras))
             ):
                 continue
 
