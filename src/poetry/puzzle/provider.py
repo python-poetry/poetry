@@ -634,6 +634,7 @@ class Provider:
             dependency = dependency_package.dependency
             # The featured package always requires its base package.
             new_dependency = package.without_features().to_dependency()
+            new_dependency.marker = AnyMarker()
 
             # When adding dependency foo[extra] -> foo, preserve foo's source, if it's
             # specified. This prevents us from trying to get foo from PyPI
