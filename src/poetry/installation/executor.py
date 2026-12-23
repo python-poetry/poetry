@@ -55,7 +55,7 @@ if TYPE_CHECKING:
 
 
 def _package_get_name(package: Package) -> str | None:
-    if url := package.repository_url:
+    if url := package.source_url:
         return Git.get_name_from_source_url(url)
     return None
 

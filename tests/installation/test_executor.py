@@ -5,6 +5,7 @@ import json
 import re
 import shutil
 import tempfile
+import threading
 
 from pathlib import Path
 from subprocess import CalledProcessError
@@ -1505,6 +1506,38 @@ def test_executor_should_install_multiple_packages_from_forked_git_repository(
     # both repos must be cloned serially into separate directories.
     # If so, executor.prepare() will be called twice.
     assert prepare_spy.call_count == 2
+
+
+def test_executor_should_install_packages_from_different_git_repositories_in_parallel(
+    mocker: MockerFixture,
+    tmp_venv: VirtualEnv,
+    pool: RepositoryPool,
+    config: Config,
+    io: BufferedIO,
+) -> None:
+    packages = [
+        Package(
+            name,
+            "1.0.0",
+            source_type="git",
+            source_reference="master",
+            source_resolved_reference="123456",
+            source_url=f"https://github.com/demo/{name}.git",
+        )
+        for name in ("one", "two")
+    ]
+
+    # The barrier is only passed if both operations are running at the same time.
+    barrier = threading.Barrier(2, timeout=10)
+    mocker.patch.object(
+        Executor, "_execute_operation", side_effect=lambda _: barrier.wait()
+    )
+
+    config.merge({"installer": {"max-workers": 2}})
+    executor = Executor(tmp_venv, pool, config, io)
+    executor.execute([Install(package) for package in packages])
+
+    assert not barrier.broken
 
 
 def test_executor_should_write_pep610_url_references_for_git_with_subdirectories(
