@@ -8,6 +8,7 @@ from contextlib import suppress
 from typing import TYPE_CHECKING
 
 from poetry.config.config import Config
+from poetry.config.config_source import PropertyNotFoundError
 from poetry.utils.threading import atomic_cached_property
 
 
@@ -267,7 +268,12 @@ class PasswordManager:
         self._config.auth_config_source.add_property(["http-basic", repo_name], auth)
 
     def delete_http_password(self, repo_name: str) -> None:
-        username = self._config.get(["http-basic", repo_name, "username"])
+        try:
+            username = self._config.auth_config_source.get_property(
+                ["http-basic", repo_name, "username"]
+            )
+        except PropertyNotFoundError:
+            return
 
         if username is None:
             return

@@ -106,6 +106,26 @@ def test_delete_http_password_with_empty_username(
     assert config.get("http-basic.foo") is None
 
 
+def test_delete_http_password_uses_persisted_username(
+    config: Config,
+    with_simple_keyring: None,
+    poetry_keyring: PoetryKeyring,
+    dummy_keyring: DummyBackend,
+    environ: None,
+    mocker: MockerFixture,
+) -> None:
+    poetry_keyring.set_password("foo", "bar", "baz")
+    config.auth_config_source.add_property("http-basic.foo", {"username": "bar"})
+    mocker.patch.dict(os.environ, {"POETRY_HTTP_BASIC_FOO_USERNAME": ""})
+    manager = PasswordManager(config)
+
+    assert PoetryKeyring.is_available()
+    manager.delete_http_password("foo")
+
+    assert dummy_keyring.get_password("poetry-repository-foo", "bar") is None
+    assert config.get("http-basic.foo") is None
+
+
 def test_set_pypi_token(
     config: Config, with_simple_keyring: None, dummy_keyring: DummyBackend
 ) -> None:
