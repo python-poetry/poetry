@@ -77,6 +77,8 @@ class RequirementsParser:
         specification = self._parse_pep508(requirement)
 
         if specification is not None:
+            if "url" in specification and "subdirectory" in specification:
+                self._check_archive_fragment(requirement)
             return specification
 
         extras = []
@@ -140,6 +142,14 @@ class RequirementsParser:
         pair["name"] = package.name
         return pair
 
+    @staticmethod
+    def _check_archive_fragment(requirement: str) -> None:
+        # poetry-core only preserves the subdirectory when reading a URL dependency.
+        if re.search(r"#\S*&", requirement):
+            raise ValueError(
+                "Cannot combine subdirectory with other URL fragment parameters"
+            )
+
     def _parse_url(self, requirement: str) -> DependencySpec | None:
         url_parsed = urllib.parse.urlparse(requirement)
         if not (url_parsed.scheme and url_parsed.netloc):
@@ -151,6 +161,8 @@ class RequirementsParser:
         if url_parsed.scheme in ["http", "https"]:
             link = Link(requirement)
             subdirectory = link.subdirectory_fragment if url_parsed.fragment else None
+            if subdirectory:
+                self._check_archive_fragment(requirement)
             url = link.url_without_fragment if subdirectory else requirement
             package = self._direct_origin.get_package_from_url(
                 url, subdirectory=subdirectory

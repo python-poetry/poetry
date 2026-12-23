@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from typing import Any
 from typing import overload
+from urllib.parse import quote
 
 from poetry.core.packages.utils.link import Link
 from poetry.core.packages.utils.utils import splitext
@@ -286,7 +287,7 @@ def get_highest_priority_hash_type(
 def archive_link(url: str, subdirectory: str | None) -> Link:
     # ArtifactCache keys wheels by both archive URL and subdirectory.
     if subdirectory:
-        url += ("&" if "#" in url else "#") + f"subdirectory={subdirectory}"
+        url += ("&" if "#" in url else "#") + f"subdirectory={quote(subdirectory)}"
     return Link(url)
 
 
@@ -298,6 +299,9 @@ def unpack_sdist(archive: Path, subdirectory: str | None = None) -> Iterator[Pat
         unpacked = Path(tmp)
         extractall(source=archive, dest=unpacked, zip=suffix == ".zip")
         elements = list(unpacked.iterdir())
+        if subdirectory:
+            # A top-level .DS_Store can sit beside the actual source directory.
+            elements = [p for p in elements if not p.name.startswith(".")]
         if len(elements) == 1 and elements[0].is_dir():
             root = elements[0]
         else:
@@ -306,6 +310,9 @@ def unpack_sdist(archive: Path, subdirectory: str | None = None) -> Iterator[Pat
                 root = unpacked
 
         if subdirectory:
+            # A flat archive may contain just packages/demo, with no wrapper.
+            if not (root / subdirectory).is_dir():
+                root = unpacked
             project = (root / subdirectory).resolve()
             if not project.is_relative_to(root.resolve()) or not project.is_dir():
                 raise ValueError(f"Invalid archive subdirectory: {subdirectory}")
