@@ -2989,6 +2989,128 @@ def test_solver_does_not_fetch_a_dependency_outside_the_current_solve(
     assert _platforms(solved[a2].markers[MAIN_GROUP]) == {"linux"}
 
 
+def test_solver_split_count_is_not_exponential_for_unreachable_dependencies(
+    solver: Solver, repo: Repository, package: ProjectPackage
+) -> None:
+    """Each parent has a dependency that does not apply where the parent does."""
+    axes = [
+        ("sys_platform == 'linux'", "sys_platform != 'linux'"),
+        ("python_version >= '3.10'", "python_version < '3.10'"),
+        ("platform_machine == 'x86_64'", "platform_machine != 'x86_64'"),
+        ("implementation_name == 'cpython'", "implementation_name != 'cpython'"),
+        ("os_name == 'posix'", "os_name != 'posix'"),
+    ]
+    parents = {}
+    for i, (marker, inverse_marker) in enumerate(axes):
+        package.add_dependency(get_dependency(f"p{i}", {"markers": marker}))
+        parent = get_package(f"p{i}", "1.0")
+        parent.add_dependency(get_dependency(f"q{i}", {"markers": inverse_marker}))
+        repo.add_package(parent)
+        repo.add_package(get_package(f"q{i}", "1.0"))
+        parents[parent] = parse_marker(marker)
+
+    solved = solver.solve().get_solved_packages()
+
+    assert {p: info.markers[MAIN_GROUP] for p, info in solved.items()} == parents
+    # Allow one split into two runs per parent, but not one run per combination.
+    assert len(solver._overrides) <= 2 * len(axes)
+
+
+def test_solver_unreachable_dependency_does_not_expose_self_conflicting_candidate(
+    solver: Solver, repo: Repository, package: ProjectPackage
+) -> None:
+    """
+    The dependency from g to x never applies. It must not cause a separate run
+    for win32 in which g's constraint on a is missing, so that the solver aborts
+    because of a 2.0, whose requirements contradict each other on win32.
+    """
+    package.add_dependency(get_dependency("a", "*"))
+    package.add_dependency(get_dependency("g", {"platform": "linux"}))
+    g = get_package("g", "1.0")
+    g.add_dependency(get_dependency("a", "<2"))
+    g.add_dependency(get_dependency("x", {"platform": "win32"}))
+    a1 = get_package("a", "1.0")
+    a2 = get_package("a", "2.0")
+    for version in ("1.0", "2.0"):
+        a2.add_dependency(
+            get_dependency("t", {"version": version, "platform": "win32"})
+        )
+        repo.add_package(get_package("t", version))
+    for candidate in (g, a1, a2, get_package("x", "1.0")):
+        repo.add_package(candidate)
+
+    solved = solver.solve().get_solved_packages()
+
+    assert solved.keys() == {a1, g}
+    assert solved[a1].markers[MAIN_GROUP].is_any()
+    assert _platforms(solved[g].markers[MAIN_GROUP]) == {"linux"}
+
+
+def test_solver_unreachable_dependency_does_not_cause_multiple_versions(
+    solver: Solver, repo: Repository, package: ProjectPackage
+) -> None:
+    """The dependency from a to x never applies, so one version of leaf suffices."""
+    package.add_dependency(get_dependency("a", {"platform": "linux"}))
+    package.add_dependency(get_dependency("leaf", "*"))
+    a = get_package("a", "1.0")
+    a.add_dependency(get_dependency("leaf", "<2"))
+    a.add_dependency(get_dependency("x", {"platform": "win32"}))
+    leaf1 = get_package("leaf", "1.0")
+    leaf2 = get_package("leaf", "2.0")
+    for candidate in (a, leaf1, leaf2, get_package("x", "1.0")):
+        repo.add_package(candidate)
+
+    solved = solver.solve().get_solved_packages()
+
+    assert solved.keys() == {a, leaf1}
+    assert solved[leaf1].markers[MAIN_GROUP].is_any()
+
+
+@pytest.mark.parametrize("extras", [[], ["foo"]])
+def test_solver_keeps_base_package_of_package_with_extras_on_prerelease_python(
+    solver: Solver, repo: Repository, package: ProjectPackage, extras: list[str]
+) -> None:
+    package.python_versions = ">=3.14"
+    package.add_dependency(get_dependency("a", {"version": "*", "extras": extras}))
+    a = get_package("a", "1.0")
+    a.python_versions = ">=3.14.0"
+    a.extras = {canonicalize_name("foo"): []}
+    repo.add_package(a)
+
+    env = MockEnv(
+        (3, 14, 0, "candidate", 2), marker_env={"python_full_version": "3.14.0rc2"}
+    )
+    with solver.use_environment(env):
+        solved = solver.solve().get_solved_packages()
+
+    assert solved.keys() == {a}
+
+
+def test_solver_does_not_split_for_python_constraint_of_package_with_extras(
+    solver: Solver, repo: Repository, package: ProjectPackage
+) -> None:
+    """a 2.0 has to be rejected because of its Python constraint without a split."""
+    set_package_python_versions(solver.provider, ">=3.9")
+    package.add_dependency(
+        get_dependency(
+            "a",
+            {"version": "*", "extras": ["foo"], "markers": "python_version < '3.12'"},
+        )
+    )
+    a1 = get_package("a", "1.0")
+    a2 = get_package("a", "2.0")
+    a2.python_versions = ">=3.12"
+    for candidate in (a1, a2):
+        candidate.extras = {canonicalize_name("foo"): []}
+        repo.add_package(candidate)
+
+    solved = solver.solve().get_solved_packages()
+
+    assert solved.keys() == {a1}
+    assert solved[a1].markers[MAIN_GROUP] == parse_marker("python_version < '3.12'")
+    assert solver._overrides == []
+
+
 def test_solver_duplicate_dependencies_with_overlapping_markers_simple(
     solver: Solver, repo: Repository, package: ProjectPackage
 ) -> None:
