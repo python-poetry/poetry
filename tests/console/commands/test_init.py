@@ -1050,8 +1050,10 @@ foo = "foo:main"
                 "--author 'Your Name <you@example.com>' "
                 "--python '>=3.11'"
             ),
-            "A pyproject.toml file with a project and/or a poetry section "
-            "already exists.\n",
+            (
+                "A pyproject.toml file with a project and/or a poetry section "
+                "already exists.\n"
+            ),
         ),
         (
             """\
@@ -1064,8 +1066,10 @@ dependencies = ["requests>=2"]
                 "--author 'Your Name <you@example.com>' "
                 "--python '>=3.11'"
             ),
-            "A pyproject.toml file with a project and/or a poetry section "
-            "already exists.\n",
+            (
+                "A pyproject.toml file with a project and/or a poetry section "
+                "already exists.\n"
+            ),
         ),
         (
             """\
@@ -1078,8 +1082,10 @@ dev = ["pytest>=8"]
                 "--python '>=3.11' "
                 "--dev-dependency pytest"
             ),
-            "A pyproject.toml file with a defined dependency-groups section "
-            "already exists.\n",
+            (
+                "A pyproject.toml file with a defined dependency-groups section "
+                "already exists.\n"
+            ),
         ),
     ],
 )
