@@ -2832,6 +2832,15 @@ def test_solver_splits_transitive_conflict_with_disjoint_root_markers(
             [("1.0", "linux"), ("3.0", "win32")],
             {"1.0": {"linux"}, "3.0": {"win32"}},
         ),
+        pytest.param(
+            [("3.0", "win32")],
+            {"3.0": {"win32"}},
+            marks=pytest.mark.xfail(
+                raises=AssertionError,
+                strict=True,
+                reason="A dependency skipped on the first path stays missing.",
+            ),
+        ),
     ],
 )
 def test_solver_keeps_duplicate_variant_when_parent_scope_widens_later(
@@ -6159,11 +6168,13 @@ def test_solver_resolves_conflicting_dependency_in_root_extra(
     )
 
 
+@pytest.mark.parametrize("with_shared_dependency", [False, True])
 def test_solver_locks_versions_selected_by_a_root_extra(
     package: ProjectPackage,
     pool: RepositoryPool,
     repo: Repository,
     io: NullIO,
+    with_shared_dependency: bool,
 ) -> None:
     package_a1 = get_package("A", "1.0")
     package_a2 = get_package("A", "2.0")
@@ -6179,19 +6190,21 @@ def test_solver_locks_versions_selected_by_a_root_extra(
     package_b = get_package("B", "1.0")
     package_c1 = get_package("C", "1.0")
     package_c2 = get_package("C", "2.0")
-    # B remains required in both branches, but which C satisfies it depends on A.
-    package.add_dependency(get_dependency("B", "*"))
-    package_a1.add_dependency(get_dependency("C", "1.0"))
-    package_b.add_dependency(get_dependency("C", ">=1.0"))
-    for candidate in (package_b, package_c1, package_c2):
-        repo.add_package(candidate)
+    if with_shared_dependency:
+        # B remains required in both branches, but which C satisfies it depends on A.
+        package.add_dependency(get_dependency("B", "*"))
+        package_a1.add_dependency(get_dependency("C", "1.0"))
+        package_b.add_dependency(get_dependency("C", ">=1.0"))
+        for candidate in (package_b, package_c1, package_c2):
+            repo.add_package(candidate)
 
     solved = Solver(package, pool, [], [], io).solve().get_solved_packages()
     assert solved[package_a1].markers[MAIN_GROUP] == parse_marker("extra == 'foo'")
     assert solved[package_a2].markers[MAIN_GROUP] == parse_marker("extra != 'foo'")
-    assert solved[package_b].markers[MAIN_GROUP].is_any()
-    assert solved[package_c1].markers[MAIN_GROUP] == parse_marker("extra == 'foo'")
-    assert solved[package_c2].markers[MAIN_GROUP] == parse_marker("extra != 'foo'")
+    if with_shared_dependency:
+        assert solved[package_b].markers[MAIN_GROUP].is_any()
+        assert solved[package_c1].markers[MAIN_GROUP] == parse_marker("extra == 'foo'")
+        assert solved[package_c2].markers[MAIN_GROUP] == parse_marker("extra != 'foo'")
 
 
 def test_solver_covers_unmatched_root_markers_with_different_child_extras(

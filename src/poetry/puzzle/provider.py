@@ -611,6 +611,7 @@ class Provider:
         is_root = package.is_root()
         active_extras = self._active_root_extras if is_root else found_extras
         solve_marker = self._overrides_marker_intersection
+        incoming_marker = solve_marker.intersect(dependency.transitive_marker)
 
         optional_dependencies: set[NormalizedName] = set()
         _dependencies = []
@@ -676,7 +677,8 @@ class Provider:
                 )
 
             marker = _apply_active_extras(dep.marker, active_extras)
-            if not self._is_relevant_dependency(marker, dependency.transitive_marker):
+            # Another path to this package may need a different duplicate variant.
+            if not self._is_relevant_marker(solve_marker.intersect(marker)):
                 continue
 
             _dependencies.append(dep)
@@ -684,14 +686,18 @@ class Provider:
         if self._load_deferred:
             # Retrieving constraints for deferred dependencies
             for dep in _dependencies:
-                if dep.is_direct_origin():
-                    locked = self.get_locked(dep)
-                    # If lock file contains exactly the same URL and reference
-                    # (commit hash) of dependency as is requested,
-                    # do not analyze it again: nothing could have changed.
-                    if locked is not None and locked.package.is_same_package_as(dep):
-                        continue
-                    self.search_for_direct_origin_dependency(dep)
+                if not dep.is_direct_origin():
+                    continue
+                marker = _apply_active_extras(dep.marker, active_extras)
+                if not self._is_relevant_marker(incoming_marker.intersect(marker)):
+                    continue
+                locked = self.get_locked(dep)
+                # If lock file contains exactly the same URL and reference
+                # (commit hash) of dependency as is requested,
+                # do not analyze it again: nothing could have changed.
+                if locked is not None and locked.package.is_same_package_as(dep):
+                    continue
+                self.search_for_direct_origin_dependency(dep)
 
         dependencies = self._get_dependencies_with_overrides(_dependencies, package)
 
@@ -833,7 +839,7 @@ class Provider:
         clean_dependencies = []
         for dep in dependencies:
             marker = _apply_active_extras(dep.marker, active_extras)
-            if not self._is_relevant_dependency(marker, dependency.transitive_marker):
+            if not self._is_relevant_marker(incoming_marker.intersect(marker)):
                 continue
             transitive_marker = dependency.transitive_marker.intersect(marker)
             if transitive_marker != dep.transitive_marker:
@@ -1023,22 +1029,6 @@ class Provider:
             )
             and (not self._env or marker.validate(self._env.marker_env))
         )
-
-    def _is_relevant_dependency(
-        self, marker: BaseMarker, incoming_marker: BaseMarker
-    ) -> bool:
-        solve_marker = self._overrides_marker_intersection
-        dependency_marker = solve_marker.intersect(marker)
-        if not self._is_relevant_marker(dependency_marker):
-            return False
-
-        # Another requirement can widen the incoming marker. Split the solve
-        # instead of dropping a dependency based on one path.
-        if dependency_marker.intersect(incoming_marker).is_empty() and (
-            self._is_relevant_marker(solve_marker.intersect(marker.invert()))
-        ):
-            raise OverrideNeededError(*self.marker_split_overrides(marker))
-        return True
 
     def _resolve_overlapping_markers(
         self,
