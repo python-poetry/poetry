@@ -6,6 +6,7 @@ import re
 import shutil
 import tempfile
 import threading
+import time
 
 from pathlib import Path
 from subprocess import CalledProcessError
@@ -1538,6 +1539,66 @@ def test_executor_should_install_packages_from_different_git_repositories_in_par
     executor.execute([Install(package) for package in packages])
 
     assert not barrier.broken
+
+
+def _git_package(name: str, repository: str) -> Package:
+    return Package(
+        name,
+        "1.0.0",
+        source_type="git",
+        source_reference="master",
+        source_resolved_reference="123456",
+        source_url=f"https://github.com/demo/{repository}.git",
+    )
+
+
+@pytest.mark.parametrize(
+    "operations",
+    [
+        # Both are cloned into the same directory on case-insensitive file systems.
+        [
+            Install(_git_package("one", "Repo")),
+            Install(_git_package("two", "repo")),
+        ],
+        # The update removes "src/one", which the other operation clones into.
+        [
+            Update(
+                _git_package("one", "python-one"), _git_package("one", "python-one")
+            ),
+            Install(_git_package("two", "one")),
+        ],
+        [
+            Update(_git_package("one", "python-one"), Package("one", "2.0.0")),
+            Install(_git_package("two", "one")),
+        ],
+    ],
+)
+def test_executor_should_not_use_the_same_git_source_directory_in_parallel(
+    mocker: MockerFixture,
+    tmp_venv: VirtualEnv,
+    pool: RepositoryPool,
+    config: Config,
+    io: BufferedIO,
+    operations: list[Operation],
+) -> None:
+    lock = threading.Lock()
+    acquired = []
+
+    def execute_operation(_: Operation) -> None:
+        # Acquiring the lock fails if the other operation is still running.
+        is_alone = lock.acquire(blocking=False)
+        acquired.append(is_alone)
+        time.sleep(0.2)
+        if is_alone:
+            lock.release()
+
+    mocker.patch.object(Executor, "_execute_operation", side_effect=execute_operation)
+
+    config.merge({"installer": {"max-workers": 2}})
+    executor = Executor(tmp_venv, pool, config, io)
+    executor.execute(operations)
+
+    assert acquired == [True, True]
 
 
 def test_executor_should_write_pep610_url_references_for_git_with_subdirectories(
