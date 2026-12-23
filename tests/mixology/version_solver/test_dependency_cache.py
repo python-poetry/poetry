@@ -76,13 +76,14 @@ def test_solver_dependency_cache_pulls_from_prior_level_cache(
     wrapped_provider = mock.Mock(wraps=provider)
     cache = DependencyCache(wrapped_provider)
     cache._search_for_cached.cache_clear()
+    key = ("demo", None, None, None, None, None)
 
     # On first call, provider.search_for() should be called and the cache
     # populated.
     cache.search_for(dependency_pypi, 0)
     assert len(wrapped_provider.search_for.mock_calls) == 1
-    assert ("demo", None, None, None, None) in cache._cache
-    assert ("demo", None, None, None, None) in cache._cached_dependencies_by_level[0]
+    assert key in cache._cache
+    assert key in cache._cached_dependencies_by_level[0]
     assert cache._search_for_cached.cache_info().hits == 0
     assert cache._search_for_cached.cache_info().misses == 1
 
@@ -91,8 +92,8 @@ def test_solver_dependency_cache_pulls_from_prior_level_cache(
     # should remain the same.
     cache.search_for(dependency_pypi, 1)
     assert len(wrapped_provider.search_for.mock_calls) == 1
-    assert ("demo", None, None, None, None) in cache._cache
-    assert ("demo", None, None, None, None) in cache._cached_dependencies_by_level[0]
+    assert key in cache._cache
+    assert key in cache._cached_dependencies_by_level[0]
     assert set(cache._cached_dependencies_by_level.keys()) == {0}
     assert cache._search_for_cached.cache_info().hits == 1
     assert cache._search_for_cached.cache_info().misses == 1
@@ -102,9 +103,9 @@ def test_solver_dependency_cache_pulls_from_prior_level_cache(
     # cache._search_for_cached() and update the cache.
     cache.search_for(dependency_pypi_constrained, 2)
     assert len(wrapped_provider.search_for.mock_calls) == 1
-    assert ("demo", None, None, None, None) in cache._cache
-    assert ("demo", None, None, None, None) in cache._cached_dependencies_by_level[0]
-    assert ("demo", None, None, None, None) in cache._cached_dependencies_by_level[2]
+    assert key in cache._cache
+    assert key in cache._cached_dependencies_by_level[0]
+    assert key in cache._cached_dependencies_by_level[2]
     assert set(cache._cached_dependencies_by_level.keys()) == {0, 2}
     assert cache._search_for_cached.cache_info().hits == 1
     assert cache._search_for_cached.cache_info().misses == 2
@@ -116,8 +117,8 @@ def test_solver_dependency_cache_pulls_from_prior_level_cache(
     cache.clear_level(1)
     cache.search_for(dependency_pypi, 0)
     assert len(wrapped_provider.search_for.mock_calls) == 1
-    assert ("demo", None, None, None, None) in cache._cache
-    assert ("demo", None, None, None, None) in cache._cached_dependencies_by_level[0]
+    assert key in cache._cache
+    assert key in cache._cached_dependencies_by_level[0]
     assert set(cache._cached_dependencies_by_level.keys()) == {0}
     assert cache._search_for_cached.cache_info().hits == 0
     assert cache._search_for_cached.cache_info().misses == 1

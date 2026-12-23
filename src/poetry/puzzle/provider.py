@@ -256,7 +256,7 @@ class Provider:
             frozenset(active_root_extras) if active_root_extras is not None else None
         )
 
-        self._explicit_sources: dict[str, str] = {}
+        self._explicit_sources: dict[str, list[Dependency]] = {}
         for locked_package in locked or []:
             self._locked[locked_package.name].append(
                 DependencyPackage(locked_package.to_dependency(), locked_package)
@@ -857,7 +857,7 @@ class Provider:
         for dep in clean_dependencies:
             package.add_dependency(dep)
 
-        if self._locked and is_root:
+        if is_root:
             # At this point all duplicates have been eliminated via overrides
             # so that explicit sources are unambiguous.
             # Clear _explicit_sources because it might be filled
@@ -865,9 +865,29 @@ class Provider:
             self._explicit_sources.clear()
             for dep in clean_dependencies:
                 if dep.source_name:
-                    self._explicit_sources[dep.name] = dep.source_name
+                    self._explicit_sources.setdefault(dep.name, []).append(dep)
 
         return DependencyPackage(dependency, package)
+
+    def with_explicit_source(self, dependency: Dependency) -> Dependency:
+        pins = self._explicit_sources.get(dependency.name)
+        if not pins or dependency.source_name or dependency.is_direct_origin():
+            return dependency
+
+        scope = self.branch.marker.intersect(dependency.transitive_marker)
+        sources = {
+            pin.source_name
+            for pin in pins
+            if self._is_relevant_marker(
+                scope.intersect(
+                    _apply_active_extras(pin.marker, self._active_root_extras)
+                )
+            )
+        }
+        if len(sources) == 1:
+            dependency = dependency.clone()
+            dependency.source_name = sources.pop()
+        return dependency
 
     def _resolve_duplicates(
         self,
@@ -997,13 +1017,12 @@ class Provider:
         if dependency.name in self._use_latest:
             return None
 
+        dependency = self.with_explicit_source(dependency)
         locked = self._locked.get(dependency.name, [])
         for dependency_package in locked:
             package = dependency_package.package
             if self._can_use(package, dependency):
-                if explicit_source := self._explicit_sources.get(dependency.name):
-                    dependency.source_name = explicit_source
-                elif (
+                if (
                     not dependency.source_name
                     and package.source_type == "legacy"
                     and package.source_reference

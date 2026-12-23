@@ -1010,7 +1010,7 @@ def test_complete_package_fetches_optional_vcs_dependency_only_if_requested(
 def test_complete_package_finds_locked_package_in_explicit_source(
     root: ProjectPackage, pool: RepositoryPool
 ) -> None:
-    package = Package("a", "1.0", source_reference="explicit")
+    package = Package("a", "1.0", source_type="legacy", source_reference="explicit")
     explicit_repo = Repository("explicit")
     explicit_repo.add_package(package)
     pool.add_repository(explicit_repo, priority=Priority.EXPLICIT)
@@ -1018,7 +1018,9 @@ def test_complete_package_finds_locked_package_in_explicit_source(
     root_dependency = get_dependency("a", ">0")
     root_dependency.source_name = "explicit"
     root.add_dependency(root_dependency)
-    locked_package = Package("a", "1.0", source_reference="explicit")
+    locked_package = Package(
+        "a", "1.0", source_type="legacy", source_reference="explicit"
+    )
     provider = Provider(root, pool, NullIO(), locked=[locked_package])
     provider.complete_package(DependencyPackage(root.to_dependency(), root))
 

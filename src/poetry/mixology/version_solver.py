@@ -56,7 +56,9 @@ class Preference(IntEnum):
 
 CompKey = tuple[Preference, int, bool, int]
 
-DependencyCacheKey = tuple[str, str | None, str | None, str | None, str | None]
+DependencyCacheKey = tuple[
+    str, str | None, str | None, str | None, str | None, str | None
+]
 
 
 class DependencyCache:
@@ -120,6 +122,7 @@ class DependencyCache:
         dependency: Dependency,
         decision_level: int,
     ) -> list[DependencyPackage]:
+        dependency = self._provider.with_explicit_source(dependency)
         # Check for a reusable direct origin before reading or writing the
         # repository cache. Two requests with the same key can need different
         # Python versions, and the direct origin may support only one of them.
@@ -128,6 +131,7 @@ class DependencyCache:
 
         source_key = (
             dependency.name,
+            dependency.source_name,
             dependency.source_type,
             dependency.source_url,
             dependency.source_reference,

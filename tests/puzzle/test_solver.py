@@ -3607,6 +3607,76 @@ def test_solver_does_not_fetch_a_dependency_outside_the_current_solve(
     assert _platforms(solved[a2].markers[MAIN_GROUP]) == {"linux"}
 
 
+@pytest.mark.parametrize("other_source", ["url", "index"])
+def test_solver_backtracks_from_a_conflicting_source(
+    solver: Solver,
+    repo: Repository,
+    package: ProjectPackage,
+    mocker: MockerFixture,
+    other_source: str,
+) -> None:
+    package.add_dependency(get_dependency("parent", {"platform": "win32"}))
+    package.add_dependency(
+        get_dependency("target", {"version": "1.0", "source": "repo"})
+    )
+    parent1 = get_package("parent", "1.0")
+    parent2 = get_package("parent", "2.0")
+    url = "https://example.invalid/target-1.0.whl"
+    registry = Package("target", "1.0", source_type="legacy", source_reference="repo")
+    if other_source == "url":
+        parent2.add_dependency(get_dependency("target", {"url": url}))
+        direct = Package("target", "1.0", source_type="url", source_url=url)
+        mocker.patch.object(solver.provider, "_search_for_url", return_value=direct)
+    else:
+        parent2.add_dependency(
+            get_dependency("target", {"version": "1.0", "source": "other"})
+        )
+        other = Package("target", "1.0", source_type="legacy", source_reference="other")
+        solver.provider.pool.add_repository(Repository("other", [other]))
+    for candidate in (parent1, parent2, registry):
+        repo.add_package(candidate)
+
+    solved = solver.solve().get_solved_packages()
+    assert solved.keys() == {parent1, registry}
+    assert not solver._branches
+
+
+def test_solver_does_not_inherit_a_disjoint_explicit_source_pin(
+    solver: Solver, repo: Repository, package: ProjectPackage
+) -> None:
+    package.add_dependency(
+        get_dependency(
+            "target",
+            {
+                "version": "<2",
+                "extras": ["foo"],
+                "platform": "linux",
+                "source": "private",
+            },
+        )
+    )
+    package.add_dependency(get_dependency("parent"))
+    parent = get_package("parent", "1.0")
+    parent.add_dependency(
+        get_dependency(
+            "target", {"version": ">=2", "extras": ["bar"], "platform": "win32"}
+        )
+    )
+    private = Package("target", "1.0", source_type="legacy", source_reference="private")
+    private.extras = {canonicalize_name("foo"): []}
+    solver.provider.pool.add_repository(
+        Repository("private", [private]), priority=Priority.EXPLICIT
+    )
+    public = get_package("target", "2.0")
+    public.extras = {canonicalize_name("bar"): []}
+    repo.add_package(public)
+    repo.add_package(parent)
+
+    solved = solver.solve().get_solved_packages()
+    assert _platforms(solved[private].markers[MAIN_GROUP]) == {"linux"}
+    assert _platforms(solved[public].markers[MAIN_GROUP]) == {"win32"}
+
+
 def test_solver_split_count_is_not_exponential_for_unreachable_dependencies(
     solver: Solver, repo: Repository, package: ProjectPackage
 ) -> None:

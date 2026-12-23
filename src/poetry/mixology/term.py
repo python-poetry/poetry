@@ -184,15 +184,25 @@ class Term:
         return self.intersect(other.inverse)
 
     def is_compatible_with(self, other: Dependency) -> bool:
+        """Whether the requirements can refer to the same package, ignoring versions."""
+        source = self.dependency.source_name
+        if (
+            source
+            and other.source_name
+            and source.casefold() != other.source_name.casefold()
+        ):
+            return False
+
         return (
             self.dependency.is_root
             or other.is_root
             or other.is_same_package_as(self.dependency)
             or (
-                # we do this here to indicate direct origin dependencies are
-                # compatible with NVR dependencies
+                # A direct origin can satisfy a version requirement without a
+                # named repository.
                 self.dependency.complete_name == other.complete_name
                 and self.dependency.is_direct_origin() != other.is_direct_origin()
+                and not (self.dependency.source_name or other.source_name)
             )
         )
 
