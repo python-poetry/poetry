@@ -259,6 +259,32 @@ def test_search_for_vcs_retains_develop_flag(provider: Provider, value: bool) ->
     assert package.develop == value
 
 
+def test_direct_origin_lookup_preserves_the_requested_constraint_and_revision(
+    provider: Provider, mocker: MockerFixture
+) -> None:
+    url = "https://github.com/demo/demo.git"
+    request = VCSDependency("demo", "git", url, branch="main").with_constraint(">=1")
+    constraint = request.constraint
+    package = Package(
+        "demo",
+        "1.0",
+        source_type="git",
+        source_url=url,
+        source_reference="main",
+        source_resolved_reference="a" * 40,
+    )
+    fetch = mocker.patch.object(provider, "_search_for_vcs", return_value=package)
+
+    assert provider.search_for_direct_origin_dependency(request) == package
+    (candidate,) = provider.search_for(request)
+    assert request.constraint == constraint
+    assert request.source_resolved_reference is None
+    assert candidate.dependency.constraint == package.version
+    assert candidate.dependency.source_resolved_reference == "a" * 40
+    assert not provider.search_for(request.with_constraint(">=2"))
+    fetch.assert_called_once()
+
+
 def test_search_for_vcs_setup_egg_info(provider: Provider) -> None:
     dependency = VCSDependency("demo", "git", "https://github.com/demo/demo.git")
 

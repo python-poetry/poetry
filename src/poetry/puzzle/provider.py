@@ -331,9 +331,9 @@ class Provider:
     def search_for_direct_origin_dependency(self, dependency: Dependency) -> Package:
         package = self._deferred_cache.get(dependency)
         if package is not None:
-            pass
+            return package
 
-        elif dependency.is_vcs():
+        if dependency.is_vcs():
             dependency = cast("VCSDependency", dependency)
             package = self._search_for_vcs(dependency)
 
@@ -354,17 +354,17 @@ class Provider:
                 f"{dependency}: unknown direct dependency type {dependency.source_type}"
             )
 
-        if dependency.is_vcs():
-            dependency._source_reference = package.source_reference
-            dependency._source_resolved_reference = package.source_resolved_reference
-            dependency._source_subdirectory = package.source_subdirectory
-
-        dependency._constraint = package.version
-        dependency._pretty_constraint = package.version.text
-
         self._deferred_cache[dependency] = package
-
         return package
+
+    @staticmethod
+    def _resolved_dependency(dependency: Dependency, package: Package) -> Dependency:
+        resolved = dependency.with_constraint(package.version)
+        if dependency.is_vcs():
+            resolved._source_reference = package.source_reference
+            resolved._source_resolved_reference = package.source_resolved_reference
+            resolved._source_subdirectory = package.source_subdirectory
+        return resolved
 
     def search_for(self, dependency: Dependency) -> list[DependencyPackage]:
         """
@@ -378,8 +378,11 @@ class Provider:
 
         if dependency.is_direct_origin():
             package = self.search_for_direct_origin_dependency(dependency)
+            if not dependency.constraint.allows(package.version):
+                return []
             self._direct_origin_packages[dependency.name] = package
-            return PackageCollection(dependency, [package])
+            resolved = self._resolved_dependency(dependency, package)
+            return PackageCollection(resolved, [package])
 
         # If we've previously found a direct-origin package that meets this dependency,
         # use it.
@@ -685,7 +688,7 @@ class Provider:
 
         if self._load_deferred:
             # Retrieving constraints for deferred dependencies
-            for dep in _dependencies:
+            for index, dep in enumerate(_dependencies):
                 if not dep.is_direct_origin():
                     continue
                 marker = _apply_active_extras(dep.marker, active_extras)
@@ -697,7 +700,8 @@ class Provider:
                 # do not analyze it again: nothing could have changed.
                 if locked is not None and locked.package.is_same_package_as(dep):
                     continue
-                self.search_for_direct_origin_dependency(dep)
+                origin = self.search_for_direct_origin_dependency(dep)
+                _dependencies[index] = self._resolved_dependency(dep, origin)
 
         dependencies = self._get_dependencies_with_overrides(_dependencies, package)
 

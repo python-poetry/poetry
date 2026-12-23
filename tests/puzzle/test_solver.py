@@ -2958,13 +2958,17 @@ def test_solver_reports_duplicate_overlap_brought_into_scope_later(
         solver.solve()
 
 
-@pytest.mark.parametrize("first_platform", ["win32", "linux"])
+@pytest.mark.parametrize(
+    ("first_platform", "error"),
+    [("win32", IncompatibleConstraintsError), ("linux", SolverProblemError)],
+)
 def test_solver_reports_direct_origin_overlap_brought_into_scope_later(
     solver: Solver,
     repo: Repository,
     package: ProjectPackage,
     mocker: MockerFixture,
     first_platform: str,
+    error: type[Exception],
 ) -> None:
     """
     On win32, a requires t 1.0 (via URL) and t >=2.0, which is not solvable.
@@ -2990,8 +2994,31 @@ def test_solver_reports_direct_origin_overlap_brought_into_scope_later(
         return_value=Package("t", "1.0", source_type="url", source_url=url),
     )
 
-    with pytest.raises(IncompatibleConstraintsError):
+    # When the URL is fetched late, candidate selection detects the conflict.
+    with pytest.raises(error, match=r"t \(>=2\.0\)"):
         solver.solve()
+
+
+def test_solver_does_not_fetch_an_unreachable_duplicate_origin(
+    solver: Solver, repo: Repository, package: ProjectPackage, mocker: MockerFixture
+) -> None:
+    package.add_dependency(get_dependency("a", {"platform": "linux"}))
+    a = get_package("a", "1.0")
+    a.add_dependency(get_dependency("t", ">=2.0"))
+    a.add_dependency(
+        get_dependency(
+            "t",
+            {"url": "https://example.org/t-1.0-py3-none-any.whl", "platform": "win32"},
+        )
+    )
+    t = get_package("t", "2.0")
+    repo.add_package(a)
+    repo.add_package(t)
+    fetch = mocker.patch.object(solver.provider, "_search_for_url")
+
+    solved = solver.solve().get_solved_packages()
+    fetch.assert_not_called()
+    assert _platforms(solved[t].markers[MAIN_GROUP]) == {"linux"}
 
 
 def test_solver_does_not_fetch_a_dependency_outside_the_current_solve(
