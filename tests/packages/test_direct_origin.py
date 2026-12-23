@@ -3,6 +3,8 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 from unittest.mock import MagicMock
 
+import pytest
+
 from poetry.core.packages.utils.link import Link
 
 from poetry.packages.direct_origin import DirectOrigin
@@ -28,6 +30,12 @@ def test_direct_origin_get_package_from_file(fixture_dir: FixtureDirGetter) -> N
             "size": 1552,
         }
     ]
+
+
+def test_direct_origin_missing_subdirectory(fixture_dir: FixtureDirGetter) -> None:
+    archive = fixture_dir("distributions") / "demo-0.1.0.tar.gz"
+    with pytest.raises(ValueError, match="Invalid archive subdirectory: missing"):
+        DirectOrigin.get_package_from_file(archive, subdirectory="missing")
 
 
 def test_direct_origin_caches_url_dependency(tmp_path: Path) -> None:

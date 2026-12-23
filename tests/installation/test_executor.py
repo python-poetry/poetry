@@ -10,6 +10,7 @@ from pathlib import Path
 from subprocess import CalledProcessError
 from typing import TYPE_CHECKING
 from typing import Any
+from zipfile import ZipFile
 
 import pytest
 
@@ -76,6 +77,7 @@ class Chef(BaseChef):
         destination: Path | None = None,
         config_settings: Mapping[str, str | Sequence[str]] | None = None,
         build_constraints: list[Dependency] | None = None,
+        subdirectory: str | None = None,
     ) -> Path:
         if self._sdist_wheels is not None:
             self._use_sdist = True
@@ -83,6 +85,7 @@ class Chef(BaseChef):
         return super()._prepare_sdist(
             archive,
             destination,
+            subdirectory=subdirectory,
             config_settings=config_settings,
             build_constraints=build_constraints,
         )
@@ -1015,6 +1018,45 @@ def test_executor_should_write_pep610_url_references_for_editable_directories(
         tmp_venv, package, {"dir_info": {"editable": True}, "url": url.as_uri()}
     )
     assert not prepare_spy.spy_return.exists(), "archive not cleaned up"
+
+
+def test_executor_installs_url_subdirectory(
+    tmp_venv: VirtualEnv,
+    pool: RepositoryPool,
+    config: Config,
+    io: BufferedIO,
+    mocker: MockerFixture,
+    wheel: Path,
+) -> None:
+    url = "https://example.org/repo.zip"
+    package = Package(
+        "demo",
+        "0.1.2",
+        source_type="url",
+        source_url=url,
+        source_subdirectory="packages/demo",
+    )
+    executor = Executor(tmp_venv, pool, config, io)
+    link = Link(f"{url}#subdirectory=packages/demo")
+    cache = executor._artifact_cache.get_cache_directory_for_link(link)
+    cache.mkdir(parents=True)
+    with ZipFile(cache / link.filename, "w") as archive:
+        archive.writestr("repo/packages/demo/marker", "demo")
+        archive.writestr("repo/marker", "other")
+
+    def build(directory: Path, destination: Path, **kwargs: Any) -> Path:
+        assert (directory / "marker").read_text() == "demo"
+        return shutil.copyfile(wheel, destination / wheel.name)
+
+    mocker.patch.object(executor._chef, "_prepare", side_effect=build)
+    download = mocker.patch.object(executor, "_download_archive")
+    assert executor.execute([Install(package)]) == 0
+    download.assert_not_called()
+    verify_installed_distribution(
+        tmp_venv,
+        package,
+        {"url": url, "archive_info": {}, "subdirectory": "packages/demo"},
+    )
 
 
 @pytest.mark.parametrize("is_artifact_cached", [False, True])

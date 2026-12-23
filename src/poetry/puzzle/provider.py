@@ -444,7 +444,9 @@ class Provider:
         return package
 
     def _search_for_url(self, dependency: URLDependency) -> Package:
-        package = self._direct_origin.get_package_from_url(dependency.url)
+        package = self._direct_origin.get_package_from_url(
+            dependency.url, subdirectory=dependency.directory
+        )
 
         self.validate_package_for_dependency(dependency=dependency, package=package)
 

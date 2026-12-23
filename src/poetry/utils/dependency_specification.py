@@ -11,6 +11,7 @@ from typing import TypeVar
 from typing import cast
 
 from poetry.core.packages.dependency import Dependency
+from poetry.core.packages.utils.link import Link
 from tomlrt import Table
 
 from poetry.packages.direct_origin import DirectOrigin
@@ -44,6 +45,8 @@ def dependency_to_specification(
     elif dependency.is_url():
         assert dependency.source_url is not None
         specification["url"] = dependency.source_url
+        if dependency.source_subdirectory:
+            specification["subdirectory"] = dependency.source_subdirectory
     elif dependency.pretty_constraint != "*" and not dependency.constraint.is_empty():
         specification["version"] = dependency.pretty_constraint
 
@@ -146,9 +149,16 @@ class RequirementsParser:
             return self._parse_git_url(requirement)
 
         if url_parsed.scheme in ["http", "https"]:
-            package = self._direct_origin.get_package_from_url(requirement)
-            assert package.source_url is not None
-            return {"name": package.name, "url": package.source_url}
+            link = Link(requirement)
+            subdirectory = link.subdirectory_fragment if url_parsed.fragment else None
+            url = link.url_without_fragment if subdirectory else requirement
+            package = self._direct_origin.get_package_from_url(
+                url, subdirectory=subdirectory
+            )
+            result: DependencySpec = {"name": package.name, "url": url}
+            if subdirectory:
+                result["subdirectory"] = subdirectory
+            return result
 
         return None
 
