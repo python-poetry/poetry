@@ -2958,6 +2958,42 @@ def test_solver_reports_duplicate_overlap_brought_into_scope_later(
         solver.solve()
 
 
+@pytest.mark.parametrize("first_platform", ["win32", "linux"])
+def test_solver_reports_direct_origin_overlap_brought_into_scope_later(
+    solver: Solver,
+    repo: Repository,
+    package: ProjectPackage,
+    mocker: MockerFixture,
+    first_platform: str,
+) -> None:
+    """
+    On win32, a requires t 1.0 (via URL) and t >=2.0, which is not solvable.
+    This must also be noticed if a is first only required on another platform.
+    """
+    url = "https://example.org/t-1.0-py3-none-any.whl"
+    package.add_dependency(
+        get_dependency("a", {"version": "<2", "platform": first_platform})
+    )
+    package.add_dependency(get_dependency("z", "*"))
+    z = get_package("z", "1.0")
+    z.add_dependency(get_dependency("m", "*"))
+    m = get_package("m", "1.0")
+    m.add_dependency(get_dependency("a", {"version": "*", "platform": "win32"}))
+    a = get_package("a", "1.0")
+    a.add_dependency(get_dependency("t", {"url": url, "platform": "win32"}))
+    a.add_dependency(get_dependency("t", ">=2.0"))
+    for candidate in (z, m, a, get_package("t", "2.0")):
+        repo.add_package(candidate)
+    mocker.patch.object(
+        solver.provider,
+        "_search_for_url",
+        return_value=Package("t", "1.0", source_type="url", source_url=url),
+    )
+
+    with pytest.raises(IncompatibleConstraintsError):
+        solver.solve()
+
+
 def test_solver_does_not_fetch_a_dependency_outside_the_current_solve(
     solver: Solver, repo: Repository, package: ProjectPackage, mocker: MockerFixture
 ) -> None:
