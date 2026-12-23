@@ -84,6 +84,28 @@ def test_delete_http_password(
     assert config.get("http-basic.foo") is None
 
 
+def test_delete_http_password_with_empty_username(
+    config: Config,
+    with_simple_keyring: None,
+    poetry_keyring: PoetryKeyring,
+    dummy_keyring: DummyBackend,
+) -> None:
+    poetry_keyring.set_password("foo", "", "baz")
+    config.auth_config_source.add_property("http-basic.foo", {"username": ""})
+    manager = PasswordManager(config)
+
+    assert PoetryKeyring.is_available()
+    manager.delete_http_password("foo")
+
+    assert (
+        dummy_keyring.get_password(
+            "poetry-repository-foo", "__poetry_source_empty_username__"
+        )
+        is None
+    )
+    assert config.get("http-basic.foo") is None
+
+
 def test_set_pypi_token(
     config: Config, with_simple_keyring: None, dummy_keyring: DummyBackend
 ) -> None:
