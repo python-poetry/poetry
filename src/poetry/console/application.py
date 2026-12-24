@@ -421,6 +421,36 @@ class Application(BaseApplication):
 
         io.set_input(sorted_input)
 
+    def _contains_command(self, tokens: list[str]) -> bool:
+        """
+        Whether the given tokens contain something to execute, i.e. a positional
+        argument, as opposed to options of the run command and their values.
+        """
+        options_with_value = {
+            f"--{option.name}"
+            for option in self.definition.options
+            if option.accepts_value()
+        } | {
+            f"-{option.shortcut}"
+            for option in self.definition.options
+            if option.shortcut and option.accepts_value()
+        }
+
+        index = 0
+        while index < len(tokens):
+            token = tokens[index]
+
+            if token == "--":
+                return index + 1 < len(tokens)
+
+            if token.startswith("-") and token != "-":
+                index += 2 if token in options_with_value else 1
+                continue
+
+            return True
+
+        return False
+
     def _configure_run_command(self, io: IO) -> None:
         """
         Configures the input for the "run" command to properly handle cases where the user
@@ -468,10 +498,10 @@ class Application(BaseApplication):
             # fetch tokens after the "run" command
             tokens_without_command = tokens[command_index + 1 :]
 
-            if all(token.startswith("-") for token in tokens_without_command):
-                # Only options of the run command itself, e.g. "poetry run --help".
-                # Reordering these would turn them into the command to execute,
-                # so let cleo handle them as options.
+            if not self._contains_command(tokens_without_command):
+                # Only options of the run command itself, e.g. "poetry run --help"
+                # or "poetry run -C /tmp". Reordering these would turn an option or
+                # its value into the command to execute, so let cleo handle them.
                 return
 
             # we create a new input for parsing the subcommand pretending
