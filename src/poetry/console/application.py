@@ -468,6 +468,12 @@ class Application(BaseApplication):
             # fetch tokens after the "run" command
             tokens_without_command = tokens[command_index + 1 :]
 
+            if all(token.startswith("-") for token in tokens_without_command):
+                # Only options of the run command itself, e.g. "poetry run --help".
+                # Reordering these would turn them into the command to execute,
+                # so let cleo handle them as options.
+                return
+
             # we create a new input for parsing the subcommand pretending
             # it is poetry command
             without_command = ArgvInput(
