@@ -578,6 +578,39 @@ def test_ensure_plugins_pins_other_installed_packages(
     assert io.fetch_error() == ""
 
 
+def test_ensure_plugins_pins_installed_packages_after_last_required_plugin(
+    poetry_with_plugins: Poetry,
+    io: BufferedIO,
+    system_env: Env,
+    fixture_dir: FixtureDirGetter,
+    mocker: MockerFixture,
+) -> None:
+    # All required plugins are installed, but one of them in a wrong version.
+    # Packages that are found after the last required plugin must still be pinned.
+    fixture_path = fixture_dir("project_plugins")
+    for dist_info in (
+        "my_application_plugin-1.0.dist-info",
+        "my_other_plugin-1.0.dist-info",
+        "some_lib-1.0.dist-info",
+    ):
+        shutil.copytree(fixture_path / dist_info, system_env.purelib / dist_info)
+    cache = ProjectPluginCache(poetry_with_plugins, io)
+    install_spy = mocker.spy(cache, "_install")
+    execute_mock = mocker.patch(
+        "poetry.plugins.plugin_manager.Installer._execute", return_value=0
+    )
+
+    with pytest.raises(SolverProblemError):
+        cache.ensure_plugins()
+
+    install_spy.assert_called_once_with(
+        [Dependency("my-application-plugin", ">=2.0")],
+        system_env,
+        [Package("my-other-plugin", "1.0"), Package("some-lib", "1.0")],
+    )
+    execute_mock.assert_not_called()
+
+
 @pytest.mark.parametrize("other_version", [False, True])
 def test_project_plugins_are_installed_in_project_folder(
     poetry_with_plugins: Poetry,
