@@ -5996,7 +5996,7 @@ def test_solver_keeps_platform_branches_disjoint_for_dependency_extras(
     package.add_dependency(get_dependency("toolkit", {"extras": ["all"]}))
     package.add_dependency(get_dependency("consumer"))
     pinned = create_package("lib", "1.0")
-    fallback = create_package("lib", "2.0")
+    create_package("lib", "2.0")
     toolkit = PackageInfo(
         name="toolkit",
         version="1.0",
@@ -6014,14 +6014,9 @@ def test_solver_keeps_platform_branches_disjoint_for_dependency_extras(
 
     solved = solver.solve().get_solved_packages()
 
-    for machine, expected in (("x86_64", pinned), ("aarch64", fallback)):
-        environment = {"sys_platform": "linux", "platform_machine": machine}
-        assert {
-            candidate
-            for candidate, info in solved.items()
-            if candidate.name == "lib"
-            and info.get_marker({MAIN_GROUP}).validate(environment)
-        } == {expected}
+    # The duplicates merge into one requirement, which does not split the solve:
+    # lib 2.0 is not selected on other platforms, as with a single requirement.
+    assert [candidate for candidate in solved if candidate.name == "lib"] == [pinned]
 
     (requirement,) = next(
         candidate for candidate in solved if candidate == toolkit
@@ -6033,6 +6028,49 @@ def test_solver_keeps_platform_branches_disjoint_for_dependency_extras(
     assert not requirement.marker.validate(
         {"platform_machine": "x86_64", "extra": set()}
     )
+
+
+def test_solver_keeps_leftover_branch_disjoint_for_dependency_extras(
+    solver: Solver,
+    package: ProjectPackage,
+    repo: Repository,
+    create_package: PackageFactory,
+) -> None:
+    package.add_dependency(get_dependency("toolkit", {"extras": ["all"]}))
+    package.add_dependency(get_dependency("consumer"))
+    x86 = create_package("lib", "1.0")
+    arm = create_package("lib", "1.1")
+    fallback = create_package("lib", "2.0")
+    repo.add_package(
+        PackageInfo(
+            name="toolkit",
+            version="1.0",
+            requires_dist=[
+                'toolkit[cublas,nvrtc]; extra == "all"',
+                'lib==1.0; platform_machine == "x86_64" and extra == "cublas"',
+                'lib==1.1; platform_machine == "aarch64" and extra == "nvrtc"',
+            ],
+        ).to_package()
+    )
+    create_package(
+        "consumer",
+        dependencies=[Dependency.create_from_pep_508('lib; sys_platform == "linux"')],
+    )
+
+    solved = solver.solve().get_solved_packages()
+
+    for machine, expected in (
+        ("x86_64", x86),
+        ("aarch64", arm),
+        ("ppc64le", fallback),
+    ):
+        environment = {"sys_platform": "linux", "platform_machine": machine}
+        assert {
+            candidate
+            for candidate, info in solved.items()
+            if candidate.name == "lib"
+            and info.get_marker({MAIN_GROUP}).validate(environment)
+        } == {expected}
 
 
 def test_solver_keeps_extras_from_different_packages_separate(

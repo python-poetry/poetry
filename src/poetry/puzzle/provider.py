@@ -778,7 +778,9 @@ class Provider:
 
             deps = relevant
 
-            if deps:
+            # A single requirement is handled like a non-duplicate one.
+            # Splitting would only multiply the number of solves.
+            if len(deps) > 1:
                 # This branch keeps packages needed where none of these
                 # dependency variants apply.
                 leftover = covered.invert()
