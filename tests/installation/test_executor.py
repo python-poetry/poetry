@@ -757,8 +757,8 @@ def test_executor_should_delete_incomplete_downloads(
 ) -> None:
     cached_archive = tmp_path / "tomlkit-0.5.3-py2.py3-none-any.whl"
 
-    def download_fail(*_: Any) -> None:
-        cached_archive.touch()  # broken archive
+    def download_fail(_: Operation, __: str, dest: Path) -> None:
+        dest.touch()  # broken staged archive
         raise Exception("Download error")  # noqa: TRY002
 
     mocker.patch(
@@ -1076,7 +1076,8 @@ def test_executor_should_write_pep610_url_references_for_wheel_urls(
             dest=mocker.ANY,
         )
         dest = download_spy.call_args.args[3]
-        assert dest.exists(), "cached file should not be deleted"
+        assert not dest.exists(), "temporary download should be cleaned up"
+        assert (dest.parent.parent / dest.name).exists(), "cached file should exist"
 
 
 @pytest.mark.parametrize(
@@ -1172,7 +1173,8 @@ def test_executor_should_write_pep610_url_references_for_non_wheel_urls(
             mocker.ANY, operation, package.source_url, dest=mocker.ANY
         )
         dest = download_spy.call_args.args[3]
-        assert dest.exists(), "cached file should not be deleted"
+        assert not dest.exists(), "temporary download should be cleaned up"
+        assert (dest.parent.parent / dest.name).exists(), "cached file should exist"
     else:
         download_spy.assert_not_called()
 

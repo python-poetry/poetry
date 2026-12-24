@@ -10,6 +10,7 @@ import time
 
 from collections import defaultdict
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
 from typing import Any
 from typing import Generic
@@ -269,11 +270,20 @@ class ArtifactCache:
                 # by another thread in the meantime
                 if not cached_archive.exists():
                     cache_dir.mkdir(parents=True, exist_ok=True)
-                    try:
-                        download_func(link.url, cached_archive)
-                    except BaseException:
-                        cached_archive.unlink(missing_ok=True)
-                        raise
+                    # Stage the download on the same filesystem so that other
+                    # cache instances never observe an incomplete archive. The
+                    # temporary directory also isolates cleanup on failure.
+                    with TemporaryDirectory(dir=cache_dir) as temp_dir:
+                        temporary_archive = Path(temp_dir) / link.filename
+                        download_func(link.url, temporary_archive)
+                        if not cached_archive.exists():
+                            try:
+                                temporary_archive.replace(cached_archive)
+                            except PermissionError:
+                                # A concurrent download may have completed and a
+                                # reader may prevent replacing its file on Windows.
+                                if not cached_archive.is_file():
+                                    raise
 
         return cached_archive
 
