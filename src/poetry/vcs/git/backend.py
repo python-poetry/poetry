@@ -239,7 +239,7 @@ class Git:
 
     @staticmethod
     def get_name_from_source_url(url: str) -> str:
-        return re.sub(r"(.git)?$", "", url.rstrip("/").rsplit("/", 1)[-1])
+        return url.rstrip("/").rsplit("/", 1)[-1].removesuffix(".git")
 
     @classmethod
     def _fetch_remote_refs(cls, url: str, local: Repo) -> FetchPackResult:
