@@ -92,10 +92,11 @@ class CheckCommand(Command):
 
         errors = []
         for name in readmes:
-            path = poetry_file.parent / name
             if not name:
                 errors.append("Declared README file is an empty string.")
-            elif not path.exists():
+                continue
+            path = poetry_file.parent / name
+            if not path.exists():
                 errors.append(f"Declared README file does not exist: {name}")
             elif not path.is_file():
                 errors.append(f"Declared README is not a file: {name}")
