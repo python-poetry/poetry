@@ -87,15 +87,18 @@ class CheckCommand(Command):
         return errors, warnings
 
     def _validate_readme(self, readme: str | list[str], poetry_file: Path) -> list[str]:
-        """Check existence of referenced readme files"""
+        """Check that each referenced README exists and is a file."""
         readmes = [readme] if isinstance(readme, str) else readme
 
         errors = []
         for name in readmes:
+            path = poetry_file.parent / name
             if not name:
                 errors.append("Declared README file is an empty string.")
-            elif not (poetry_file.parent / name).exists():
+            elif not path.exists():
                 errors.append(f"Declared README file does not exist: {name}")
+            elif not path.is_file():
+                errors.append(f"Declared README is not a file: {name}")
         return errors
 
     def _validate_dependencies_source(self, config: dict[str, Any]) -> list[str]:
