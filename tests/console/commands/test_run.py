@@ -50,6 +50,28 @@ def test_run_passes_all_args(app_tester: ApplicationTester, env: MockEnv) -> Non
     assert env.executed == [["python", "-V"]]
 
 
+@pytest.mark.parametrize("option", ["-h", "--help"])
+def test_run_help_option_shows_run_help(
+    app_tester: ApplicationTester, env: MockEnv, option: str
+) -> None:
+    app_tester.execute(f"run {option}")
+
+    assert env.executed == []
+    assert "Runs a command in the appropriate environment." in (
+        app_tester.io.fetch_output()
+    )
+
+
+@pytest.mark.parametrize("option", ["-V", "--version"])
+def test_run_version_option_is_not_executed(
+    app_tester: ApplicationTester, env: MockEnv, option: str
+) -> None:
+    app_tester.execute(f"run {option}")
+
+    assert env.executed == []
+    assert app_tester.io.fetch_output().startswith("Poetry (version")
+
+
 def test_run_is_not_eager(app_tester: ApplicationTester, env: MockEnv) -> None:
     app_tester.execute("--no-ansi -C run -install", decorated=True)
     assert (
