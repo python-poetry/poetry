@@ -4,6 +4,8 @@ from copy import deepcopy
 from typing import TYPE_CHECKING
 from unittest import mock
 
+import pytest
+
 from poetry.factory import Factory
 from poetry.mixology.version_solver import DependencyCache
 from tests.helpers import MOCK_DEFAULT_GIT_REVISION
@@ -184,3 +186,28 @@ def test_solver_dependency_cache_respects_subdirectories(
     assert package_one.dependency.marker.intersect(
         package_one_copy.dependency.marker
     ).is_empty()
+
+
+@pytest.mark.parametrize("matching_first", [True, False])
+def test_solver_dependency_cache_respects_constraint_of_direct_origin(
+    provider: Provider, matching_first: bool
+) -> None:
+    """The result for one constraint must not be reused for another constraint."""
+    dependency = Factory.create_dependency(
+        "demo", {"git": "https://github.com/demo/demo.git"}
+    )
+    # The version of the package in the git repository is 0.1.2.
+    searches = [
+        (dependency.with_constraint(">=0.1"), ["0.1.2"]),
+        (dependency.with_constraint(">=2"), []),
+    ]
+    if not matching_first:
+        searches.reverse()
+
+    cache = DependencyCache(provider)
+    results = [
+        [p.package.version.text for p in cache.search_for(dep, level)]
+        for level, (dep, _) in enumerate(searches)
+    ]
+
+    assert results == [expected for _, expected in searches]

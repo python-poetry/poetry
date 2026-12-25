@@ -2875,6 +2875,69 @@ def test_solver_keeps_duplicate_variant_when_parent_scope_widens_later(
     } == expected
 
 
+def test_solver_keeps_dependency_in_all_splits_when_parent_scope_widens_later(
+    solver: Solver, repo: Repository, package: ProjectPackage
+) -> None:
+    """
+    The requirements of "gate" split the solve by Python version. "a" is selected
+    for linux first and only required on win32 later. Its dependency "t" is
+    irrelevant for linux in one of the splits, but it must not be lost for win32.
+    """
+    package.add_dependency(get_dependency("a", {"version": "<2", "platform": "linux"}))
+    package.add_dependency(get_dependency("z", "*"))
+    package.add_dependency(
+        get_dependency("gate", {"version": "1.0", "python": ">=3.10"})
+    )
+    package.add_dependency(
+        get_dependency("gate", {"version": "2.0", "python": "<3.10"})
+    )
+    z = get_package("z", "1.0")
+    z.add_dependency(get_dependency("m", "*"))
+    m = get_package("m", "1.0")
+    m.add_dependency(get_dependency("a", {"version": "*", "platform": "win32"}))
+    a = get_package("a", "1.0")
+    a.add_dependency(
+        get_dependency(
+            "t", {"markers": "sys_platform == 'win32' or python_version < '3.10'"}
+        )
+    )
+    t = get_package("t", "1.0")
+    for candidate in (
+        z,
+        m,
+        a,
+        t,
+        get_package("gate", "1.0"),
+        get_package("gate", "2.0"),
+    ):
+        repo.add_package(candidate)
+
+    solved = solver.solve().get_solved_packages()
+
+    def environments(target: Package) -> set[tuple[str, str]]:
+        marker = solved[target].markers[MAIN_GROUP]
+        return {
+            (platform, python)
+            for platform in ("linux", "win32")
+            for python in ("3.9", "3.10")
+            if marker.validate(
+                {
+                    "sys_platform": platform,
+                    "python_version": python,
+                    "python_full_version": f"{python}.0",
+                }
+            )
+        }
+
+    assert environments(a) == {
+        ("linux", "3.9"),
+        ("linux", "3.10"),
+        ("win32", "3.9"),
+        ("win32", "3.10"),
+    }
+    assert environments(t) == {("linux", "3.9"), ("win32", "3.9"), ("win32", "3.10")}
+
+
 def test_solver_keeps_duplicate_variant_required_by_another_parent(
     solver: Solver, repo: Repository, package: ProjectPackage
 ) -> None:
