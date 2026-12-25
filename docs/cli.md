@@ -276,9 +276,9 @@ poetry cache list
 
 ## check
 
-The `check` command validates the content of the `pyproject.toml` file
-and its consistency with the `poetry.lock` file.
-It returns a detailed report if there are any errors.
+The `check` command validates `pyproject.toml` and reports any errors. If
+`poetry.lock` exists, the command also checks that it is up to date with
+`pyproject.toml`. Use `poetry check --lock` when a lock file is required.
 
 {{% note %}}
 This command is also available as a pre-commit hook. See [pre-commit hooks]({{< relref "pre-commit-hooks#poetry-check">}}) for more information.
@@ -290,7 +290,7 @@ poetry check
 
 #### Options
 
-* `--lock`: Verifies that `poetry.lock` exists for the current `pyproject.toml`.
+* `--lock`: Fail if `poetry.lock` is missing.
 * `--strict`: Fail if check reports warnings.
 
 ## config
