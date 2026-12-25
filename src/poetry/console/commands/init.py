@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import re
-import shutil
 
 from collections.abc import Mapping
 from contextlib import suppress
@@ -84,25 +83,6 @@ The <c1>init</c1> command creates a basic <comment>pyproject.toml</> file in the
         return self._init_pyproject(project_path=project_path)
 
     def _init_pyproject(
-        self,
-        project_path: Path,
-        allow_interactive: bool = True,
-        layout_name: str = "standard",
-        readme_format: str = "md",
-        allow_layout_creation_on_empty: bool = False,
-    ) -> int:
-        from poetry.utils.file_lock import file_lock
-
-        with file_lock(project_path / "pyproject.toml"):
-            return self._init_pyproject_locked(
-                project_path=project_path,
-                allow_interactive=allow_interactive,
-                layout_name=layout_name,
-                readme_format=readme_format,
-                allow_layout_creation_on_empty=allow_layout_creation_on_empty,
-            )
-
-    def _init_pyproject_locked(
         self,
         project_path: Path,
         allow_interactive: bool = True,
@@ -264,16 +244,12 @@ The <c1>init</c1> command creates a basic <comment>pyproject.toml</> file in the
             dev_dependencies=dev_requirements,
         )
 
-        project_path_existed = project_path.exists()
-        create_layout = not project_path_existed or (
+        create_layout = not project_path.exists() or (
             allow_layout_creation_on_empty and not any(project_path.iterdir())
         )
 
         if create_layout:
             layout_.create(project_path, with_pyproject=False)
-            # Re-read after creating the layout so a concurrent writer cannot
-            # be overwritten with the stale document loaded above.
-            pyproject.reload()
 
         content = layout_.generate_project_content(project_path)
         for section in content:
@@ -282,24 +258,6 @@ The <c1>init</c1> command creates a basic <comment>pyproject.toml</> file in the
                     f"<error>A pyproject.toml file with a defined {section} section"
                     " already exists.</error>"
                 )
-                if create_layout:
-                    for created_path in (
-                        project_path / layout_.package_path,
-                        project_path / "tests",
-                        project_path / f"README.{readme_format}",
-                    ):
-                        if created_path.is_dir():
-                            shutil.rmtree(created_path)
-                        elif created_path.exists():
-                            created_path.unlink()
-
-                    layout_root = project_path / layout_.basedir
-                    if layout_root != project_path and layout_root.is_dir():
-                        with suppress(OSError):
-                            layout_root.rmdir()
-                    if not project_path_existed and project_path.is_dir():
-                        with suppress(OSError):
-                            project_path.rmdir()
                 return 1
 
         for section, value in content.items():
