@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import dataclasses
+import datetime
+import email.utils
 import functools
 import logging
+import math
 import time
 import urllib.parse
 
@@ -252,10 +255,10 @@ class Authenticator:
         send_kwargs.update(settings)
 
         attempt = 0
-        resp = None
 
         while True:
             is_last_attempt = attempt >= 5
+            resp = None
             try:
                 resp = session.send(prepared_request, **send_kwargs)
             except (requests.exceptions.ConnectionError, OSError) as e:
@@ -300,9 +303,23 @@ class Authenticator:
 
     def _get_backoff(self, response: requests.Response | None, attempt: int) -> float:
         if response is not None:
-            retry_after = response.headers.get(RETRY_AFTER_HEADER, "")
+            retry_after = response.headers.get(RETRY_AFTER_HEADER, "").strip()
             if retry_after:
-                return float(retry_after)
+                try:
+                    delay = float(retry_after)
+                except ValueError:
+                    try:
+                        retry_at = email.utils.parsedate_to_datetime(retry_after)
+                    except (TypeError, ValueError):
+                        pass
+                    else:
+                        if retry_at.tzinfo is None:
+                            retry_at = retry_at.replace(tzinfo=datetime.timezone.utc)
+                        now = datetime.datetime.now(datetime.timezone.utc)
+                        return max(0.0, (retry_at - now).total_seconds())
+                else:
+                    if math.isfinite(delay):
+                        return max(0.0, delay)
 
         return 0.5 * attempt
 
