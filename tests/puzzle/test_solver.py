@@ -33,14 +33,18 @@ from poetry.repositories.repository_pool import RepositoryPool
 from poetry.utils.env import MockEnv
 from tests.helpers import MOCK_DEFAULT_GIT_REVISION
 from tests.helpers import get_dependency
+from tests.helpers import get_marker_structure
 from tests.helpers import get_package
 
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     import responses
 
     from cleo.io.null_io import NullIO
     from poetry.core.packages.project_package import ProjectPackage
+    from poetry.core.version.markers import BaseMarker
     from pytest_mock import MockerFixture
 
     from poetry.installation.operations.operation import Operation
@@ -2706,71 +2710,57 @@ def test_solver_duplicate_dependencies_with_overlapping_markers_complex(
             {"job": "install", "package": opencv_package},
         ],
     )
-    opencv_requires = {dep.to_pep_508() for dep in ops[-1].package.requires}
 
-    # before https://github.com/python-poetry/poetry-core/pull/851
-    expected1 = {
-        (
-            "numpy (>=1.21.2) ;"
-            ' python_version >= "3.6" and platform_system == "Darwin"'
-            ' and platform_machine == "arm64" or python_version >= "3.10"'
-        ),
-        (
-            'numpy (>=1.19.3) ; platform_system == "Linux"'
-            ' and platform_machine == "aarch64" and python_version < "3.10"'
-            ' and python_version >= "3.6" or python_version == "3.9"'
-            ' and platform_system != "Darwin" or python_version == "3.9"'
-            ' and platform_machine != "arm64"'
-        ),
-        (
-            'numpy (>=1.17.3) ; python_version == "3.8"'
-            ' and (platform_system != "Darwin" or platform_machine != "arm64")'
-            ' and (platform_system != "Linux" or platform_machine != "aarch64")'
-        ),
-        (
-            'numpy (>=1.14.5) ; python_version == "3.7"'
-            ' and (platform_system != "Darwin" or platform_machine != "arm64")'
-            ' and (platform_system != "Linux" or platform_machine != "aarch64")'
-        ),
-        (
-            'numpy (>=1.13.3) ; python_version < "3.7"'
-            ' and (python_version < "3.6" or platform_system != "Darwin"'
-            ' or platform_machine != "arm64") and (python_version < "3.6"'
-            ' or platform_system != "Linux" or platform_machine != "aarch64")'
-        ),
+    def get_markers(dependencies: Iterable[Dependency]) -> dict[str, BaseMarker]:
+        return {str(dep.constraint): dep.marker for dep in dependencies}
+
+    opencv_requires = ops[-1].package.requires
+    opencv_markers = get_markers(opencv_requires)
+
+    assert len(opencv_markers) == len(opencv_requires)
+    assert set(opencv_markers) == {
+        ">=1.21.2",
+        ">=1.19.3",
+        ">=1.17.3",
+        ">=1.14.5",
+        ">=1.13.3",
     }
-    # after https://github.com/python-poetry/poetry-core/pull/851
-    expected2 = {
-        (
-            "numpy (>=1.21.2) ;"
+    assert get_marker_structure(opencv_markers[">=1.21.2"]) == get_marker_structure(
+        parse_marker(
             ' platform_system == "Darwin" and platform_machine == "arm64"'
             ' and python_version >= "3.6" or python_version >= "3.10"'
-        ),
-        (
-            'numpy (>=1.19.3) ; python_version >= "3.6" and python_version < "3.10"'
+        )
+    )
+    assert get_marker_structure(opencv_markers[">=1.19.3"]) == get_marker_structure(
+        parse_marker(
+            'python_version >= "3.6" and python_version < "3.10"'
             ' and platform_system == "Linux" and platform_machine == "aarch64"'
             ' or python_version == "3.9" and platform_machine != "arm64"'
             ' or python_version == "3.9" and platform_system != "Darwin"'
-        ),
-        (
-            'numpy (>=1.17.3) ; python_version == "3.8"'
+        )
+    )
+    assert get_marker_structure(opencv_markers[">=1.17.3"]) == get_marker_structure(
+        parse_marker(
+            'python_version == "3.8"'
             ' and (platform_system != "Darwin" or platform_machine != "arm64")'
             ' and (platform_system != "Linux" or platform_machine != "aarch64")'
-        ),
-        (
-            'numpy (>=1.14.5) ; python_version == "3.7"'
+        )
+    )
+    assert get_marker_structure(opencv_markers[">=1.14.5"]) == get_marker_structure(
+        parse_marker(
+            'python_version == "3.7"'
             ' and (platform_system != "Darwin" or platform_machine != "arm64")'
             ' and (platform_system != "Linux" or platform_machine != "aarch64")'
-        ),
-        (
-            'numpy (>=1.13.3) ; python_version < "3.7"'
+        )
+    )
+    assert get_marker_structure(opencv_markers[">=1.13.3"]) == get_marker_structure(
+        parse_marker(
+            'python_version < "3.7"'
             ' and (python_version < "3.6" or platform_system != "Darwin"'
             ' or platform_machine != "arm64") and (python_version < "3.6"'
             ' or platform_system != "Linux" or platform_machine != "aarch64")'
-        ),
-    }
-
-    assert opencv_requires in (expected1, expected2)
+        )
+    )
 
 
 def test_duplicate_path_dependencies(
