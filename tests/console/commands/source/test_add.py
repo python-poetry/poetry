@@ -116,6 +116,19 @@ def test_source_add_error_invalid_priority(
     assert tester.status_code == 1
 
 
+def test_source_add_error_invalid_url(
+    tester: CommandTester, poetry_with_source: Poetry, source_existing: Source
+) -> None:
+    tester.execute("--priority=primary foo not-a-url")
+    assert tester.io.fetch_error().strip() == (
+        "Failed to validate addition of foo: url must be uri"
+    )
+    assert tester.status_code == 1
+
+    poetry_with_source.pyproject.reload()
+    assert poetry_with_source.get_sources() == [source_existing]
+
+
 def test_source_add_error_pypi(tester: CommandTester) -> None:
     tester.execute("pypi https://test.pypi.org/simple/")
     assert (
