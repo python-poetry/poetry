@@ -44,8 +44,11 @@ This is useful in CI/CD pipelines or scripts where you cannot easily modify comm
 * `--no-interaction (-n)`: Do not ask any interactive question.
 * `--no-plugins`: Disables plugins.
 * `--no-cache`: Disables the use of [Poetry's caches]({{< relref "#cache" >}}) (cached package metadata and dist files from configured package sources) for the duration of the command, forcing Poetry to behave as if it had a cold cache. This does not delete the caches; use `poetry cache clear` to remove cached data.
-* `--directory=DIRECTORY (-C)`: The working directory for the Poetry command (defaults to the current working directory). All command-line arguments will be resolved relative to the given directory.
-* `--project=PROJECT (-P)`: Specify another path as the project root. All command-line arguments will be resolved relative to the current working directory or directory specified using `--directory` option if used.
+* `--directory=DIRECTORY (-C)`: Set the working directory for the Poetry command. Defaults to the current working directory.
+* `--project=PROJECT (-P)`: Set the project root without changing the working directory. A relative project path is resolved from the working directory selected by `--directory`, or from the current working directory when `--directory` is omitted.
+
+Relative paths supplied to [`build --output`](#build) and [`publish --dist-dir`](#publish) are resolved from the
+directory containing the project's `pyproject.toml`.
 
 ## about
 

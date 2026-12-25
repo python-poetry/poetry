@@ -179,7 +179,9 @@ class BuildCommand(EnvCommand):
         option(
             "output",
             "o",
-            "Set output directory for build artifacts. Default is `dist`.",
+            "Set the output directory for build artifacts. Relative paths are"
+            " resolved from the directory containing pyproject.toml."
+            " Default is `dist`.",
             default="dist",
             flag=False,
         ),
