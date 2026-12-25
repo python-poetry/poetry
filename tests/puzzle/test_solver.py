@@ -2718,6 +2718,7 @@ def test_solver_duplicate_dependencies_with_overlapping_markers_complex(
     opencv_markers = get_markers(opencv_requires)
 
     assert len(opencv_markers) == len(opencv_requires)
+    assert {dep.name for dep in opencv_requires} == {"numpy"}
     assert set(opencv_markers) == {
         ">=1.21.2",
         ">=1.19.3",
