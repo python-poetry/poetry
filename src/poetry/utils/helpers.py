@@ -31,9 +31,21 @@ if TYPE_CHECKING:
 
 
 logger = logging.getLogger(__name__)
+
+
+def _is_usable_hash_type(hash_name: str) -> bool:
+    try:
+        return hashlib.new(hash_name).digest_size > 0
+    except ValueError:
+        return False
+
+
+_USABLE_HASH_TYPES: frozenset[str] = frozenset(
+    t for t in hashlib.algorithms_available if _is_usable_hash_type(t)
+)
 prioritised_hash_types: tuple[str, ...] = tuple(
     t
-    for t in [
+    for t in (
         "sha3_512",
         "sha3_384",
         "sha3_256",
@@ -42,15 +54,13 @@ prioritised_hash_types: tuple[str, ...] = tuple(
         "sha384",
         "sha256",
         "sha224",
-        "shake_256",
-        "shake_128",
         "blake2s",
         "blake2b",
-    ]
-    if t in hashlib.algorithms_available
+    )
+    if t in _USABLE_HASH_TYPES
 )
-non_prioritised_available_hash_types: frozenset[str] = frozenset(
-    set(hashlib.algorithms_available).difference(prioritised_hash_types)
+non_prioritised_available_hash_types: frozenset[str] = _USABLE_HASH_TYPES.difference(
+    prioritised_hash_types
 )
 
 
