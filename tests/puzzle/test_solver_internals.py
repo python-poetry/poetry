@@ -27,6 +27,8 @@ if TYPE_CHECKING:
 
     from poetry.core.packages.project_package import ProjectPackage
 
+    from poetry.repositories import Repository
+
 
 DEV_GROUP = canonicalize_name("dev")
 
@@ -406,6 +408,64 @@ def test_propagate_markers_with_cycle(package: ProjectPackage, solver: Solver) -
             ' or sys_platform == "linux"'
         )
     }
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_propagate_markers_through_overlapping_cycles(
+    package: ProjectPackage, solver: Solver, repo: Repository, reverse: bool
+) -> None:
+    # A <-> B <-> C. Whichever end is visited first must also receive the
+    # other end's marker through B, then pass it on to its own dependencies.
+    roots = [dep("a", 'sys_platform == "linux"'), dep("c", 'sys_platform == "win32"')]
+    if reverse:
+        roots.reverse()
+    for dependency in roots:
+        package.add_dependency(dependency)
+
+    a, b, c, d = (Package(name, "1") for name in ("a", "b", "c", "d"))
+    a.add_dependency(dep("b"))
+    b.add_dependency(dep("a"))
+    b.add_dependency(dep("c"))
+    c.add_dependency(dep("b"))
+    a.add_dependency(dep("d"))
+    for candidate in (a, b, c, d):
+        repo.add_package(candidate)
+
+    solved = solver.solve().get_solved_packages()
+
+    for platform in ("linux", "win32", "darwin"):
+        selected = {
+            candidate.name
+            for candidate, info in solved.items()
+            if info.get_marker({MAIN_GROUP}).validate({"sys_platform": platform})
+        }
+        assert selected == (set() if platform == "darwin" else {"a", "b", "c", "d"})
+
+
+def test_propagate_markers_through_cycles_respects_groups_and_edges(
+    package: ProjectPackage, solver: Solver
+) -> None:
+    # On Windows the main group reaches A only via D -> C -> B -> A.
+    # Each edge has a reverse edge, so the marker arrives in stages.
+    a, b, c, d = (Package(name, "1") for name in ("a", "b", "c", "d"))
+    package.add_dependency(dep("a", 'sys_platform == "linux"'))
+    package.add_dependency(dep("a", 'sys_platform == "darwin"', groups=["dev"]))
+    package.add_dependency(dep("d", 'sys_platform == "win32"'))
+    a.add_dependency(dep("b"))
+    b.add_dependency(dep("a", 'python_version >= "3.10"'))
+    b.add_dependency(dep("c"))
+    c.add_dependency(dep("b"))
+    c.add_dependency(dep("d"))
+    d.add_dependency(dep("c"))
+
+    result = solver._aggregate_solved_packages([a, b, c, d])
+
+    main = result[a].markers[MAIN_GROUP]
+    assert main.validate({"sys_platform": "win32", "python_version": "3.10"})
+    assert not main.validate({"sys_platform": "win32", "python_version": "3.9"})
+    assert main.validate({"sys_platform": "linux", "python_version": "3.9"})
+    assert not main.validate({"sys_platform": "darwin", "python_version": "3.10"})
+    assert tm(result[a])["dev"] == 'sys_platform == "darwin"'
 
 
 def test_merge_override_packages_restricted(package: ProjectPackage) -> None:
