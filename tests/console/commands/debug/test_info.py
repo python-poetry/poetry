@@ -70,3 +70,19 @@ Executable: python
 """
 
     assert tester.io.fetch_output() == expected
+
+
+@pytest.mark.parametrize("executable", [None, ""])
+def test_debug_info_without_python_executable(
+    tester: CommandTester, mocker: MockerFixture, executable: str | None
+) -> None:
+    # MockEnv normally shares Poetry's interpreter with the virtualenv.
+    venv_python = Path("/prefix/bin/python")
+    mocker.patch.object(MockEnv, "python", venv_python)
+    mocker.patch("sys.executable", executable)
+
+    assert tester.execute() == 0
+
+    output = tester.io.fetch_output()
+    assert "Executable: Unknown\n" in output
+    assert f"Executable:     {venv_python}\n" in output
