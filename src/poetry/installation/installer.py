@@ -413,7 +413,12 @@ class Installer:
             for p in locked.packages
             if p.source_type in {None, "legacy"} and current.get(p.name) == p.version
         }
-        builds = {p.name: p for p in installed if p.version.is_local()}
+        # Different platforms can lock the same build from different indexes.
+        # Keep every source until the markers select the active one.
+        builds: dict[NormalizedName, set[Package]] = {}
+        for p in installed:
+            if p.version.is_local():
+                builds.setdefault(p.name, set()).add(p)
         if not builds:
             return set()
 
@@ -430,8 +435,8 @@ class Installer:
             p: builds[p.name]
             for p in defaults
             if p.name in builds
-            and p.version != builds[p.name].version
-            and p.version.without_local() == builds[p.name].version.without_local()
+            and p.version != current[p.name]
+            and p.version.without_local() == current[p.name].without_local()
         }
         if not switches:
             return set()
@@ -445,7 +450,7 @@ class Installer:
             active = selected({extra})
             if (
                 defaults - active == switches.keys()
-                and set(switches.values()) <= active
+                and all(active & variants for variants in switches.values())
                 and active - defaults <= installed
             ):
                 matches.add(extra)
