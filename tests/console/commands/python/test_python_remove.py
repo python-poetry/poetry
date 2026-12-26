@@ -6,7 +6,10 @@ import pytest
 
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from cleo.testers.command_tester import CommandTester
+    from pytest_mock import MockerFixture
 
     from poetry.config.config import Config
     from tests.types import CommandTesterFactory
@@ -144,3 +147,55 @@ def test_remove_multiple_versions(
     assert not cpython_path_1.exists()
     assert cpython_path_2.exists()
     assert not cpython_path_3.exists()
+
+
+@pytest.mark.parametrize(("failures", "status"), [(1, 1), (2, 2), (256, 255)])
+def test_remove_continues_after_failure(
+    tester: CommandTester,
+    config: Config,
+    mocked_poetry_managed_python_register: MockedPoetryPythonRegister,
+    failures: int,
+    status: int,
+) -> None:
+    invalid_path = config.python_installation_dir / "cpython@3.9.1"
+    invalid_path.touch()
+    other_path = mocked_poetry_managed_python_register("3.9.2", "cpython")
+
+    assert tester.execute("3.9.1 " * failures + "3.9.2") == status
+
+    assert tester.io.fetch_output() == (
+        "Removing installation 3.9.1 (cpython) ... Failed\n" * failures
+        + "Removing installation 3.9.2 (cpython) ... Done\n"
+    )
+    assert invalid_path.is_file()
+    assert not other_path.exists()
+
+
+@pytest.mark.parametrize(
+    ("missing_child", "status", "message"), [(False, 0, "Done"), (True, 1, "Failed")]
+)
+def test_remove_path_disappears(
+    tester: CommandTester,
+    config: Config,
+    mocker: MockerFixture,
+    missing_child: bool,
+    status: int,
+    message: str,
+) -> None:
+    installation = config.python_installation_dir / "cpython@3.9.1"
+    installation.mkdir(parents=True)
+
+    def remove(path: Path) -> None:
+        if missing_child:
+            path = path / "child"
+        else:
+            path.rmdir()
+        path.stat()
+
+    mocker.patch("shutil.rmtree", side_effect=remove)
+
+    assert tester.execute("3.9.1") == status
+    assert tester.io.fetch_output() == (
+        f"Removing installation 3.9.1 (cpython) ... {message}\n"
+    )
+    assert installation.exists() == missing_child

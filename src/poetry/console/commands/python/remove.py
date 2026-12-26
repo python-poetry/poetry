@@ -85,10 +85,13 @@ class PythonRemoveCommand(Command):
             try:
                 shutil.rmtree(path)
             except OSError as e:
-                io.write("<fg=red>Failed</>\n")
+                # A missing child can leave the installation itself in place.
+                if not isinstance(e, FileNotFoundError) or path.exists():
+                    io.write("<fg=red>Failed</>\n")
 
-                if io.is_verbose():
-                    io.write_line(f"Failed to remove directory: {e}")
+                    if io.is_verbose():
+                        io.write_line(f"Failed to remove directory: {e}")
+                    return 1
 
             io.write("<fg=green>Done</>\n")
         else:
@@ -107,4 +110,5 @@ class PythonRemoveCommand(Command):
                 request, implementation, free_threaded, self.io
             )
 
-        return result
+        # POSIX exit statuses wrap to zero at multiples of 256.
+        return min(result, 255)
