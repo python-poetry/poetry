@@ -24,12 +24,19 @@ if TYPE_CHECKING:
 class CachedRepository(Repository, ABC):
     CACHE_VERSION = parse_constraint("2.1.0")
 
+    # Appended to the source name when locating this repository's release cache.
+    # A subclass whose cached release records mean something different must set it,
+    # so that a source that changes interpretation never reads the other entries.
+    CACHE_DIR_SUFFIX = ""
+
     def __init__(
         self, name: str, *, disable_cache: bool = False, config: Config | None = None
     ) -> None:
         super().__init__(name)
         self._disable_cache = disable_cache
-        self._cache_dir = (config or Config.create()).repository_cache_directory / name
+        self._cache_dir = (
+            config or Config.create()
+        ).repository_cache_directory / f"{name}{self.CACHE_DIR_SUFFIX}"
         self._release_cache: FileCache[dict[str, Any]] = FileCache(path=self._cache_dir)
 
     @abstractmethod

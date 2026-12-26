@@ -12,6 +12,12 @@ if TYPE_CHECKING:
 
 
 class SinglePageRepository(LegacyRepository):
+    # A single page source resolves every package from one page, so its cached
+    # release records mean something different from a legacy repository's. Keeping
+    # them in a separate directory stops a source that is now read as single page
+    # from reusing records cached while it was read as a legacy repository.
+    CACHE_DIR_SUFFIX = "-single-page"
+
     def _get_page(self, name: NormalizedName) -> HTMLPage:
         """
         Single page repositories only have one page irrespective of endpoint.
