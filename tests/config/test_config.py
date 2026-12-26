@@ -65,6 +65,21 @@ def test_package_filter_policy_normalizes_and_matches_packages() -> None:
 
 
 @pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("foo, bar", {"foo", "bar"}),
+        (" foo ,bar ", {"foo", "bar"}),
+        (" PyTest, black ", {"pytest", "black"}),
+    ],
+)
+def test_package_filter_policy_validator_accepts_whitespace(
+    value: str, expected: set[str]
+) -> None:
+    assert PackageFilterPolicy.validator(value)
+    assert set(PackageFilterPolicy.normalize(value)) == expected
+
+
+@pytest.mark.parametrize(
     ("name", "value"),
     [
         ("installer.parallel", True),
