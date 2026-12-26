@@ -23,6 +23,7 @@ from poetry.repositories.cached_repository import CachedRepository
 from poetry.utils.authenticator import Authenticator
 from poetry.utils.env import EnvManager
 from poetry.utils.env import MockEnv
+from poetry.utils.env import NullEnv
 from tests.helpers import mock_metadata_entry_points
 
 
@@ -153,12 +154,15 @@ def test_application_only_plugins_does_not_set_up_project_env(
 
     assert tester.status_code == 0
     ensure_project_plugins.assert_called_once()
-    # The plugins go into Poetry's own environment, so the project's
-    # environment is neither created nor needed.
+    # Only project plugins are installed, so the project's environment
+    # is neither created nor needed.
     create_venv.assert_not_called()
+    # Placeholders are set for plugins that access the env or the installer.
     installer_command = app.find(command)
     assert isinstance(installer_command, InstallerCommand)
-    assert installer_command._installer is None
+    assert isinstance(installer_command.env, NullEnv)
+    assert installer_command.installer.is_dry_run()
+    assert installer_command.installer.executor._dry_run
 
 
 @pytest.mark.parametrize("disable_cache", [True, False])
