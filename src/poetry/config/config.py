@@ -115,7 +115,7 @@ class PackageFilterPolicy:
 
     @classmethod
     def is_reserved(cls, name: str) -> bool:
-        return bool(re.match(r":(all|none):", name))
+        return name in {":all:", ":none:"}
 
     @classmethod
     def normalize(cls, policy: str) -> list[str]:
