@@ -11,6 +11,9 @@ import requests
 
 from poetry.core.packages.package import Package
 from poetry.core.packages.utils.link import Link
+from poetry.core.version.markers import MarkerUnion
+from poetry.core.version.markers import MultiMarker
+from poetry.core.version.markers import parse_marker
 
 from poetry.repositories.exceptions import PackageNotFoundError
 from poetry.utils.password_manager import PoetryKeyring
@@ -21,6 +24,7 @@ from tests.helpers import MockDulwichRepo
 from tests.helpers import copy_path
 from tests.helpers import flatten_dict
 from tests.helpers import get_dependency
+from tests.helpers import get_marker_structure
 from tests.helpers import get_package
 from tests.helpers import http_setup_redirect
 from tests.helpers import isolated_environment
@@ -86,6 +90,95 @@ class TestGetDependency:
     def test_returns_dependency_allowing_prereleases(self) -> None:
         dep = get_dependency("foo", ">=1.0", allows_prereleases=True)
         assert dep.allows_prereleases()
+
+
+class TestGetMarkerStructure:
+    @pytest.mark.parametrize(
+        ("marker1", "marker2"),
+        [
+            ("", ""),
+            ("<empty>", "<empty>"),
+            ("os_name == 'nt'", "os_name == 'nt'"),
+            (
+                "os_name == 'nt' and python_version < '3.9'",
+                "python_version < '3.9' and os_name == 'nt'",
+            ),
+            (
+                "os_name == 'nt' or python_version < '3.9'",
+                "python_version < '3.9' or os_name == 'nt'",
+            ),
+            # same marker name (atomic markers)
+            (
+                "os_name != 'nt' and os_name != 'posix'",
+                "os_name != 'posix' and os_name != 'nt'",
+            ),
+            (
+                "os_name == 'nt' or os_name == 'posix'",
+                "os_name == 'posix' or os_name == 'nt'",
+            ),
+            (
+                "extra == 'a' and extra != 'b'",
+                "extra != 'b' and extra == 'a'",
+            ),
+            # nested
+            (
+                "python_version < '3.9' and (os_name == 'nt' or extra == 'a')",
+                "(extra == 'a' or os_name == 'nt') and python_version < '3.9'",
+            ),
+            (
+                "python_version < '3.9' and os_name == 'nt' or extra == 'a'",
+                "extra == 'a' or os_name == 'nt' and python_version < '3.9'",
+            ),
+            (
+                "python_version < '3.9' and os_name != 'nt' and os_name != 'posix'",
+                "os_name != 'posix' and python_version < '3.9' and os_name != 'nt'",
+            ),
+        ],
+    )
+    def test_same_structure(self, marker1: str, marker2: str) -> None:
+        structure1 = get_marker_structure(parse_marker(marker1))
+        structure2 = get_marker_structure(parse_marker(marker2))
+
+        assert structure1 == structure2
+        assert hash(structure1) == hash(structure2)
+
+    @pytest.mark.parametrize(
+        ("marker1", "marker2"),
+        [
+            ("", "<empty>"),
+            ("", "os_name == 'nt'"),
+            ("os_name == 'nt'", "os_name != 'nt'"),
+            ("os_name == 'nt'", "sys_platform == 'nt'"),
+            (
+                "os_name == 'nt' and python_version < '3.9'",
+                "os_name == 'nt' or python_version < '3.9'",
+            ),
+            (
+                "os_name == 'nt' and python_version < '3.9'",
+                "os_name == 'nt' and python_version < '3.9' and extra == 'a'",
+            ),
+            (
+                "python_version < '3.9' and (os_name == 'nt' or extra == 'a')",
+                "os_name == 'nt' and (python_version < '3.9' or extra == 'a')",
+            ),
+        ],
+    )
+    def test_different_structure(self, marker1: str, marker2: str) -> None:
+        structure1 = get_marker_structure(parse_marker(marker1))
+        structure2 = get_marker_structure(parse_marker(marker2))
+
+        assert structure1 != structure2
+
+    def test_different_structure_if_only_logically_equivalent(self) -> None:
+        a = parse_marker("python_version < '3.9'")
+        b = parse_marker("os_name == 'nt'")
+        c = parse_marker("extra == 'a'")
+
+        # Create the markers directly because parsing may simplify them.
+        marker1 = MultiMarker(a, MarkerUnion(b, c))
+        marker2 = MarkerUnion(MultiMarker(a, b), MultiMarker(a, c))
+
+        assert get_marker_structure(marker1) != get_marker_structure(marker2)
 
 
 class TestCopyPath:
