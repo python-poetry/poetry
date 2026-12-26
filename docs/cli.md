@@ -612,7 +612,7 @@ poetry install --compile
 * `--with`: The optional dependency groups to include.
 * `--only`: The only dependency groups to include.
 * `--only-root`: Install only the root project, exclude all dependencies.
-* `--only-plugins`: Install only the plugins the project requires, exclude its dependencies and the project itself (conflicts with `--no-plugins`).
+* `--only-plugins`: Install only the plugins the project requires, exclude its dependencies and the project itself (conflicts with `--no-plugins` and `--dry-run` and ignores most of the other options).
 * `--sync`: Synchronize the environment with the locked packages and the specified groups. (**Deprecated**, use `poetry sync` instead)
 * `--no-root`: Do not install the root package (your project).
 * `--no-directory`: Skip all directory path dependencies (including transitive ones).
@@ -1361,7 +1361,7 @@ poetry sync --compile
 * `--with`: The optional dependency groups to include.
 * `--only`: The only dependency groups to include.
 * `--only-root`: Install only the root project, exclude all dependencies.
-* `--only-plugins`: Install only the plugins the project requires, exclude its dependencies and the project itself (conflicts with `--no-plugins`).
+* `--only-plugins`: Install only the plugins the project requires, exclude its dependencies and the project itself (conflicts with `--no-plugins`, `--dry-run` and options that select dependencies or the root project).
 * `--no-root`: Do not install the root package (your project).
 * `--no-directory`: Skip all directory path dependencies (including transitive ones).
 * `--dry-run`: Output the operations but do not execute anything (implicitly enables `--verbose`).
