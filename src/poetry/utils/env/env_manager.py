@@ -8,15 +8,19 @@ import re
 import subprocess
 import sys
 
+from contextlib import suppress
 from functools import cached_property
 from pathlib import Path
 from subprocess import CalledProcessError
 from typing import TYPE_CHECKING
 
+import tomlrt
 import virtualenv
 
 from cleo.io.null_io import NullIO
+from filelock import FileLock
 from poetry.core.constraints.version import Version
+from requests.utils import atomic_open
 
 from poetry.console.exceptions import PoetryConsoleError
 from poetry.toml.file import TOMLFile
@@ -38,8 +42,6 @@ from poetry.utils.helpers import remove_directory
 
 
 if TYPE_CHECKING:
-    from typing import Any
-
     from cleo.io.io import IO
 
     from poetry.poetry import Poetry
@@ -63,6 +65,30 @@ class EnvsFile(TOMLFile):
     patch = "3.11.6"
     """
 
+    @cached_property
+    def _lock(self) -> FileLock:
+        return FileLock(f"{self.path}.lock")
+
+    def read(self) -> tomlrt.Document:
+        # Windows cannot replace a file while another process has it open.
+        # Still allow reading a cache where we can't create a lock file.
+        if WINDOWS:
+            with suppress(PermissionError), self._lock:
+                return super().read()
+        return super().read()
+
+    def _save(self, envs: tomlrt.Document) -> None:
+        with atomic_open(self.path) as f:
+            tomlrt.dump(envs, f)
+
+    def set_section(self, name: str, minor: str, patch: str) -> None:
+        # Re-read under the lock: creating an environment can take long enough
+        # for another project to change its selection in the same file.
+        with self._lock:
+            envs = self.read() if self.exists() else tomlrt.Document()
+            envs[name] = {"minor": minor, "patch": patch}
+            self._save(envs)
+
     def remove_section(self, name: str, minor: str | None = None) -> str | None:
         """
         Remove a section from the envs file.
@@ -72,16 +98,17 @@ class EnvsFile(TOMLFile):
 
         Returns the "minor" value of the removed section.
         """
-        envs = self.read()
-        current_env = envs.get(name)
-        if current_env is not None and (not minor or current_env["minor"] == minor):
+        with self._lock:
+            envs = self.read()
+            current_env = envs.get(name)
+            if current_env is None or (minor and current_env["minor"] != minor):
+                return None
+
             del envs[name]
-            self.write(envs)
+            self._save(envs)
             minor = current_env["minor"]
             assert isinstance(minor, str)
             return minor
-
-        return None
 
 
 class EnvManager:
@@ -138,10 +165,8 @@ class EnvManager:
 
             return self.get(reload=True)
 
-        envs: dict[str, Any] = {}
         if self.envs_file.exists():
-            envs = self.envs_file.read()
-            current_env = envs.get(self.base_env_name)
+            current_env = self.envs_file.read().get(self.base_env_name)
             if current_env is not None:
                 current_minor = current_env["minor"]
                 current_patch = current_env["patch"]
@@ -175,11 +200,11 @@ class EnvManager:
             self.create_venv(python=python_instance, force=create)
 
         # Activate
-        envs[self.base_env_name] = {
-            "minor": python_instance.minor_version.to_string(),
-            "patch": python_instance.patch_version.to_string(),
-        }
-        self.envs_file.write(envs)
+        self.envs_file.set_section(
+            self.base_env_name,
+            python_instance.minor_version.to_string(),
+            python_instance.patch_version.to_string(),
+        )
 
         return self.get(reload=True)
 
@@ -201,10 +226,8 @@ class EnvManager:
         python_minor: str | None = None
 
         env = None
-        envs = None
         if self.envs_file.exists():
-            envs = self.envs_file.read()
-            env = envs.get(self.base_env_name)
+            env = self.envs_file.read().get(self.base_env_name)
             if env:
                 python_minor = env["minor"]
 
@@ -245,9 +268,8 @@ class EnvManager:
             venv = venv_path / name
 
             if not venv.exists():
-                if env and envs:
-                    del envs[self.base_env_name]
-                    self.envs_file.write(envs)
+                if env:
+                    self.envs_file.remove_section(self.base_env_name, python_minor)
                 return self.get_system_env()
 
             return VirtualEnv(venv)
