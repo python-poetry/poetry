@@ -101,6 +101,23 @@ def test_chooser_no_binary_policy(
 
 
 @pytest.mark.parametrize(
+    ("value", "filename"),
+    [(True, "pytest-3.5.0.tar.gz"), (False, "pytest-3.5.0-py2.py3-none-any.whl")],
+)
+@pytest.mark.parametrize("source_type", ["", "legacy"])
+def test_chooser_no_binary_policy_accepts_boolean(
+    env: MockEnv,
+    source_type: str,
+    pool: RepositoryPool,
+    value: bool,
+    filename: str,
+    config: Config,
+) -> None:
+    config.merge({"installer": {"no-binary": value}})
+    check_chosen_link_filename(env, source_type, pool, filename, config)
+
+
+@pytest.mark.parametrize(
     ("policy", "filename"),
     [
         (":all:", "pytest-3.5.0-py2.py3-none-any.whl"),
