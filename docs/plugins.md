@@ -280,6 +280,12 @@ However, if a plugin's dependencies are not compatible with packages in Poetry's
 environment, installation will fail.
 {{% /warning %}}
 
+{{% warning %}}
+Plugins in `.poetry/plugins` are loaded by almost every Poetry command, even if they are not
+listed in `requires-plugins`. Do not run Poetry in projects you do not trust.
+See [Is it safe to run Poetry in an untrusted project?]({{< relref "faq#is-it-safe-to-run-poetry-in-an-untrusted-project" >}})
+{{% /warning %}}
+
 
 ## Maintaining a plugin
 
