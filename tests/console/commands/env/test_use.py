@@ -191,3 +191,26 @@ def test_get_prefers_explicitly_activated_non_existing_virtualenvs_over_env_var(
         == f"Creating virtualenv {venv_dir.name} in {venv_dir.parent}\n"
     )
     assert tester.io.fetch_output() == f"Using virtualenv: {venv_dir}\n"
+
+
+def test_use_system_clears_project_selection_without_deactivating_shell(
+    tester: CommandTester,
+    venv_cache: Path,
+    venv_name: str,
+    venvs_in_cache_config: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    venv = venv_cache / f"{venv_name}-py3.11"
+    venv.mkdir()
+    monkeypatch.setenv("VIRTUAL_ENV", str(venv))
+    envs_file = TOMLFile(venv_cache / "envs.toml")
+    envs_file.write({venv_name: {"minor": "3.11", "patch": "3.11.0"}})
+
+    assert tester.execute("system") == 0
+
+    assert venv_name not in envs_file.read()
+    assert os.environ["VIRTUAL_ENV"] == str(venv)
+    assert (
+        tester.io.fetch_error()
+        == f"Cleared the project's virtualenv selection: {venv}\n"
+    )
