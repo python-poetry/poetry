@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import tomllib
+
 from typing import TYPE_CHECKING
 
 import pytest
@@ -60,6 +62,67 @@ def test_remove_by_name(
         expected += f"Deleted virtualenv: {venv_cache / name}\n"
 
     assert tester.io.fetch_output() == expected
+
+
+@pytest.mark.parametrize(("minor", "keep_active"), [("3.6", True), ("3.7", False)])
+def test_remove_by_name_without_interpreter(
+    mocker: MockerFixture,
+    tester: CommandTester,
+    venvs_in_cache_dirs: list[str],
+    venv_name: str,
+    venv_cache: Path,
+    minor: str,
+    keep_active: bool,
+) -> None:
+    envs_file = venv_cache / "envs.toml"
+    envs_file.write_text(
+        f'[{venv_name}]\nminor = "3.7"\npatch = "3.7.1"\n', encoding="utf-8"
+    )
+    mocker.patch("subprocess.check_output", side_effect=FileNotFoundError)
+
+    name = f"{venv_name}-py{minor}"
+    assert tester.execute(name) == 0
+
+    for cached_name in venvs_in_cache_dirs:
+        assert (venv_cache / cached_name).is_dir() == (cached_name != name)
+
+    envs = tomllib.loads(envs_file.read_text(encoding="utf-8"))
+    if keep_active:
+        assert envs[venv_name] == {"minor": "3.7", "patch": "3.7.1"}
+    else:
+        assert venv_name not in envs
+
+
+def test_remove_by_name_keeps_activation_on_failure(
+    mocker: MockerFixture,
+    tester: CommandTester,
+    venvs_in_cache_dirs: list[str],
+    venv_name: str,
+    venv_cache: Path,
+) -> None:
+    envs_file = venv_cache / "envs.toml"
+    record = f'[{venv_name}]\nminor = "3.7"\npatch = "3.7.1"\n'
+    envs_file.write_text(record, encoding="utf-8")
+    mocker.patch("poetry.utils.env.EnvManager.remove_venv", side_effect=PermissionError)
+
+    with pytest.raises(PermissionError):
+        tester.execute(f"{venv_name}-py3.7")
+
+    assert all((venv_cache / name).is_dir() for name in venvs_in_cache_dirs)
+    assert envs_file.read_text(encoding="utf-8") == record
+
+
+def test_remove_by_name_keeps_in_project_env(
+    tester: CommandTester,
+    venvs_in_cache_dirs: list[str],
+    venv_cache: Path,
+    venvs_in_project_dir: Path,
+) -> None:
+    name = venvs_in_cache_dirs[0]
+    assert tester.execute(name) == 0
+
+    assert not (venv_cache / name).exists()
+    assert venvs_in_project_dir.is_dir()
 
 
 @pytest.mark.parametrize(
