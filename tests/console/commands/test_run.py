@@ -50,6 +50,44 @@ def test_run_passes_all_args(app_tester: ApplicationTester, env: MockEnv) -> Non
     assert env.executed == [["python", "-V"]]
 
 
+@pytest.mark.parametrize("option", ["-h", "--help"])
+def test_run_help_option_shows_run_help(
+    app_tester: ApplicationTester, env: MockEnv, option: str
+) -> None:
+    app_tester.execute(f"run {option}")
+
+    assert env.executed == []
+    # only the help page for "run" describes the argument it takes
+    assert "The command and arguments/options to run." in app_tester.io.fetch_output()
+
+
+def test_run_option_with_value_is_not_executed(
+    app_tester: ApplicationTester, env: MockEnv
+) -> None:
+    app_tester.execute("run -C . --no-ansi")
+
+    assert env.executed == []
+    assert 'Not enough arguments (missing: "args")' in app_tester.io.fetch_error()
+
+
+def test_run_quiet_option_without_command_is_not_executed(
+    app_tester: ApplicationTester, env: MockEnv
+) -> None:
+    assert app_tester.execute("run -q") == 1
+
+    assert env.executed == []
+
+
+@pytest.mark.parametrize("option", ["-V", "--version"])
+def test_run_version_option_is_not_executed(
+    app_tester: ApplicationTester, env: MockEnv, option: str
+) -> None:
+    app_tester.execute(f"run {option}")
+
+    assert env.executed == []
+    assert app_tester.io.fetch_output().startswith("Poetry (version")
+
+
 def test_run_is_not_eager(app_tester: ApplicationTester, env: MockEnv) -> None:
     app_tester.execute("--no-ansi -C run -install", decorated=True)
     assert (
