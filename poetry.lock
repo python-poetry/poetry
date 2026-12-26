@@ -1708,12 +1708,16 @@ name = "poetry-core"
 version = "2.5.0"
 description = "Poetry PEP 517 Build Backend"
 optional = false
-python-versions = "<4.0,>=3.10"
+python-versions = ">=3.11"
 groups = ["main"]
-files = [
-    {file = "poetry_core-2.5.0-py3-none-any.whl", hash = "sha256:98ee465b66f7e14bb9fbe68fb5e00d0cff184f036993ec94610ae4b5612f3add"},
-    {file = "poetry_core-2.5.0.tar.gz", hash = "sha256:81d04c9253b19d0604718268d781867c8f7b2128e5b25bbf1e84141eec6b89c4"},
-]
+files = []
+develop = false
+
+[package.source]
+type = "git"
+url = "https://github.com/python-poetry/poetry-core.git"
+reference = "HEAD"
+resolved_reference = "39ca59385800b10bbebd46901a586e00488acf3d"
 
 [[package]]
 name = "pre-commit"
@@ -2430,4 +2434,4 @@ type = ["pytest-mypy (>=1.0.1) ; platform_python_implementation != \"PyPy\""]
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.11,<4"
-content-hash = "dd3a1e0a282cca44ef59adb72d66894b6322574e4e2c5c74e1cbc1c698404754"
+content-hash = "9c2c3d68bd0fb2c3a8a96371f5c3acdb44808282be68d4088af37951d75046a6"
