@@ -478,8 +478,13 @@ The <c1>init</c1> command creates a basic <comment>pyproject.toml</> file in the
             env=self.env if isinstance(self, EnvCommand) else None,
             cwd=cwd,
         )
+        # Only strip @latest from a package name (with optional extras).
+        # In a Git URL it can be the name of the revision to install.
+        latest_constraint = re.compile(
+            r"^([\w.-]+(?:\s*\[[\w.,\s-]*\])?)\s*@\s*latest$", re.IGNORECASE
+        )
         return [
-            parser.parse(re.sub(r"@\s*latest$", "", requirement, flags=re.IGNORECASE))
+            parser.parse(latest_constraint.sub(r"\1", requirement.strip()))
             for requirement in requirements
         ]
 
