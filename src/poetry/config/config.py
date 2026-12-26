@@ -285,24 +285,10 @@ class Config:
         merge_dicts(self._config, config)
 
     def all(self) -> dict[str, Any]:
-        def _all(config: dict[str, Any], parent_key: str = "") -> dict[str, Any]:
-            all_ = {}
-
-            for key in config:  # noqa: PLC0206
-                value = self.get(parent_key + key)
-                if isinstance(value, dict):
-                    if parent_key != "":
-                        current_parent = parent_key + key + "."
-                    else:
-                        current_parent = key + "."
-                    all_[key] = _all(config[key], parent_key=current_parent)
-                    continue
-
-                all_[key] = value
-
-            return all_
-
-        return _all(self.config)
+        config = {key: self.get([key]) for key in self.config}
+        if "repositories" not in config and (repositories := self.get("repositories")):
+            config["repositories"] = repositories
+        return config
 
     def raw(self) -> dict[str, Any]:
         return self._config
@@ -310,10 +296,10 @@ class Config:
     @staticmethod
     def _get_environment_repositories() -> dict[str, dict[str, str]]:
         repositories = {}
-        pattern = re.compile(r"POETRY_REPOSITORIES_(?P<name>[A-Z_]+)_URL")
+        pattern = re.compile(r"POETRY_REPOSITORIES_(?P<name>[A-Z0-9_]+)_URL")
 
         for env_key in os.environ:
-            match = pattern.match(env_key)
+            match = pattern.fullmatch(env_key)
             if match:
                 repositories[match.group("name").lower().replace("_", "-")] = {
                     "url": os.environ[env_key]
@@ -388,25 +374,32 @@ class Config:
         when any segment may contain periods.
         """
         keys = split_key(setting_name)
-        build_config_settings: Mapping[
-            NormalizedName, Mapping[str, str | Sequence[str]]
-        ] = {}
+        value = self._config
 
         # Looking in the environment if the setting
         # is set via a POETRY_* environment variable
         if self._use_environment:
             if keys == ["repositories"]:
-                # repositories setting is special for now
-                repositories = self._get_environment_repositories()
-                if repositories:
-                    return repositories
-
-            if keys[:2] == ["installer", "build-config-settings"]:
-                build_config_settings = self._get_environment_build_config_settings()
+                if repositories := self._get_environment_repositories():
+                    configured = self._config.get("repositories", {})
+                    # Keep configured names. The recursive lookup below resolves
+                    # URL overrides for these repositories.
+                    for name in configured:
+                        repositories.pop(name.lower().replace("_", "-"), None)
+                    value = {"repositories": {**configured, **repositories}}
+            elif keys[:2] == ["installer", "build-config-settings"]:
+                settings = {
+                    **self._config["installer"]["build-config-settings"],
+                    **self._get_environment_build_config_settings(),
+                }
+                value = {"installer": {"build-config-settings": settings}}
             else:
                 env = "POETRY_" + "_".join(k.upper().replace("-", "_") for k in keys)
-                env_value = os.getenv(env)
-                if env_value is not None:
+                if len(keys) == 2 and keys[0] == "repositories":
+                    if (url := os.getenv(f"{env}_URL")) is not None:
+                        repo = self._config.get("repositories", {}).get(keys[1], {})
+                        value = {"repositories": {keys[1]: {**repo, "url": url}}}
+                elif (env_value := os.getenv(env)) is not None:
                     normalizer = self.get_normalizer(keys)
                     # Integer settings have a validator that can reject the value. Report the
                     # environment variable instead of letting int() raise a bare ValueError.
@@ -419,23 +412,14 @@ class Config:
                         )
                     return self.process(normalizer(env_value))
 
-        value = self._config
-
-        # merge installer build config settings from the environment
-        for package_name in build_config_settings:
-            value["installer"]["build-config-settings"][package_name] = (
-                build_config_settings[package_name]
-            )
-
         for key in keys:
             if key not in value:
                 return self.process(default)
 
             value = value[key]
 
-        if self._use_environment and isinstance(value, dict):
-            # this is a configuration table, it is likely that we missed env vars
-            # in order to capture them recurse, eg: virtualenvs.options
+        if isinstance(value, dict):
+            # Resolve nested settings, preserving keys that contain periods.
             return {k: self.get([*keys, k]) for k in value}
 
         return self.process(value)

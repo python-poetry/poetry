@@ -342,6 +342,55 @@ def test_display_empty_repositories_setting(
 @pytest.mark.parametrize(
     ("setting", "expected"),
     [
+        (
+            "repositories",
+            "{'foo': {'url': 'https://foo/'}, 'bar': {'url': 'https://bar/'}}",
+        ),
+        ("repositories.bar", "{'url': 'https://bar/'}"),
+        ("repositories.bar.url", "https://bar/"),
+    ],
+)
+def test_display_repositories_from_environment(
+    tester: CommandTester, setting: str, expected: str
+) -> None:
+    tester.execute("repositories.foo https://foo/")
+    os.environ["POETRY_REPOSITORIES_BAR_URL"] = "https://bar/"
+
+    tester.execute(setting)
+    assert tester.io.fetch_output() == f"{expected}\n"
+
+
+def test_list_repositories_from_environment(tester: CommandTester) -> None:
+    tester.execute("repositories.foo https://file.example/")
+    tester.execute("repositories.my.repo https://other.example/")
+    os.environ["POETRY_REPOSITORIES_FOO_URL"] = "https://override.example/"
+    os.environ["POETRY_REPOSITORIES_BAR_URL"] = "https://bar.example/"
+
+    tester.execute("repositories.foo.url")
+    assert tester.io.fetch_output() == "https://override.example/\n"
+
+    tester.execute("--list")
+    lines = tester.io.fetch_output().splitlines()
+    assert [line for line in lines if line.startswith("repositories.")] == [
+        'repositories.bar.url = "https://bar.example/"',
+        'repositories.foo.url = "https://override.example/"',
+        'repositories.my.repo.url = "https://other.example/"',
+    ]
+
+
+def test_list_environment_only_repository(
+    tester: CommandTester, config: Config
+) -> None:
+    config.config.pop("repositories", None)
+    os.environ["POETRY_REPOSITORIES_BAR_URL"] = "https://bar.example/"
+
+    tester.execute("--list")
+    assert 'repositories.bar.url = "https://bar.example/"' in tester.io.fetch_output()
+
+
+@pytest.mark.parametrize(
+    ("setting", "expected"),
+    [
         ("repositories", "You cannot remove the [repositories] section"),
         ("repositories.test", "There is no test repository defined"),
     ],

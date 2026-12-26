@@ -236,6 +236,39 @@ def test_publish_read_from_environment_variable(
 
 
 @pytest.mark.parametrize(
+    ("name", "url"),
+    [
+        ("file", "https://file.example/"),
+        ("bar", "https://bar.example/"),
+        ("foo", "https://foo.bar/simple/"),  # pyproject.toml source
+    ],
+)
+def test_publish_with_mixed_repositories(
+    fixture_dir: FixtureDirGetter,
+    mocker: MockerFixture,
+    config: Config,
+    name: str,
+    url: str,
+) -> None:
+    config.merge(
+        {
+            "repositories": {"file": {"url": "https://file.example/"}},
+            "http-basic": {name: {"username": "user", "password": "pass"}},
+        }
+    )
+    os.environ["POETRY_REPOSITORIES_BAR_URL"] = "https://bar.example/"
+    uploader_auth = mocker.patch("poetry.publishing.uploader.Uploader.auth")
+    uploader_upload = mocker.patch("poetry.publishing.uploader.Uploader.upload")
+    poetry = Factory().create_poetry(fixture_dir("with_source"))
+    publisher = Publisher(poetry, NullIO())
+
+    publisher.publish(name, None, None)
+
+    uploader_auth.assert_called_once_with("user", "pass")
+    assert uploader_upload.call_args.args == (url,)
+
+
+@pytest.mark.parametrize(
     ("configured_url", "expected_url"),
     [
         # Missing trailing slash — should be added
