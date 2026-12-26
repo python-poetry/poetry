@@ -11,6 +11,7 @@ from typing import TypeVar
 from typing import cast
 
 from poetry.core.packages.dependency import Dependency
+from poetry.core.packages.utils.link import Link
 from tomlrt import Table
 
 from poetry.packages.direct_origin import DirectOrigin
@@ -44,6 +45,8 @@ def dependency_to_specification(
     elif dependency.is_url():
         assert dependency.source_url is not None
         specification["url"] = dependency.source_url
+        if dependency.source_subdirectory:
+            specification["subdirectory"] = dependency.source_subdirectory
     elif dependency.pretty_constraint != "*" and not dependency.constraint.is_empty():
         specification["version"] = dependency.pretty_constraint
 
@@ -74,6 +77,8 @@ class RequirementsParser:
         specification = self._parse_pep508(requirement)
 
         if specification is not None:
+            if "url" in specification and "subdirectory" in specification:
+                self._check_archive_fragment(requirement)
             return specification
 
         extras = []
@@ -137,6 +142,14 @@ class RequirementsParser:
         pair["name"] = package.name
         return pair
 
+    @staticmethod
+    def _check_archive_fragment(requirement: str) -> None:
+        # poetry-core only preserves the subdirectory when reading a URL dependency.
+        if re.search(r"#\S*&", requirement):
+            raise ValueError(
+                "Cannot combine subdirectory with other URL fragment parameters"
+            )
+
     def _parse_url(self, requirement: str) -> DependencySpec | None:
         url_parsed = urllib.parse.urlparse(requirement)
         if not (url_parsed.scheme and url_parsed.netloc):
@@ -146,9 +159,18 @@ class RequirementsParser:
             return self._parse_git_url(requirement)
 
         if url_parsed.scheme in ["http", "https"]:
-            package = self._direct_origin.get_package_from_url(requirement)
-            assert package.source_url is not None
-            return {"name": package.name, "url": package.source_url}
+            link = Link(requirement)
+            subdirectory = link.subdirectory_fragment if url_parsed.fragment else None
+            if subdirectory:
+                self._check_archive_fragment(requirement)
+            url = link.url_without_fragment if subdirectory else requirement
+            package = self._direct_origin.get_package_from_url(
+                url, subdirectory=subdirectory
+            )
+            result: DependencySpec = {"name": package.name, "url": url}
+            if subdirectory:
+                result["subdirectory"] = subdirectory
+            return result
 
         return None
 

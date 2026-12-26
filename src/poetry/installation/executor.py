@@ -13,8 +13,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from typing import Any
 
-from poetry.core.packages.utils.link import Link
-
 from poetry.console.exceptions import PoetryRuntimeError
 from poetry.installation.chef import Chef
 from poetry.installation.chooser import Chooser
@@ -28,6 +26,7 @@ from poetry.utils._compat import decode
 from poetry.utils.authenticator import Authenticator
 from poetry.utils.download import Downloader
 from poetry.utils.env import EnvCommandError
+from poetry.utils.helpers import archive_link
 from poetry.utils.helpers import get_file_hash
 from poetry.utils.helpers import get_highest_priority_hash_type
 from poetry.utils.helpers import pluralize
@@ -47,6 +46,7 @@ if TYPE_CHECKING:
     from packaging.utils import NormalizedName
     from poetry.core.packages.dependency import Dependency
     from poetry.core.packages.package import Package
+    from poetry.core.packages.utils.link import Link
 
     from poetry.config.config import Config
     from poetry.installation.operations.operation import Operation
@@ -596,7 +596,8 @@ class Executor:
             cleanup_archive = True
         elif package.source_type == "url":
             assert package.source_url is not None
-            archive = self._download_link(operation, Link(package.source_url))
+            link = archive_link(package.source_url, package.source_subdirectory)
+            archive = self._download_link(operation, link)
         else:
             archive = self._download(operation)
 
@@ -794,6 +795,7 @@ class Executor:
             archive = self._chef.prepare(
                 archive,
                 output_dir=original_archive.parent,
+                subdirectory=package.source_subdirectory,
                 config_settings=self._build_config_settings.get(name),
                 build_constraints=self._build_constraints.get(name),
             )
@@ -937,7 +939,10 @@ class Executor:
     def _create_url_url_reference(self, package: Package) -> dict[str, Any]:
         archive_info = self._get_archive_info(package)
 
-        return {"url": package.source_url, "archive_info": archive_info}
+        reference = {"url": package.source_url, "archive_info": archive_info}
+        if package.source_subdirectory:
+            reference["subdirectory"] = package.source_subdirectory
+        return reference
 
     def _create_file_url_reference(self, package: Package) -> dict[str, Any]:
         archive_info = self._get_archive_info(package)

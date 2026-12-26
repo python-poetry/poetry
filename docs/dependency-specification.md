@@ -487,6 +487,22 @@ The corresponding `add` call is:
 poetry add https://example.com/my-package-0.1.0.tar.gz
 ```
 
+If the project is in a subdirectory of a source archive, append `#subdirectory=`
+and the path to the directory containing its `pyproject.toml`. For a repository
+archive, give the path relative to the repository root.
+Use `subdirectory` as the only URL fragment parameter. `poetry add` rejects
+combinations such as `#sha256=...&subdirectory=packages/demo`.
+
+```bash
+poetry add "https://example.com/repo.zip#subdirectory=packages/demo"
+```
+
+In `[tool.poetry.dependencies]`, use the `subdirectory` key alongside `url`:
+
+```toml
+demo = { url = "https://example.com/repo.zip", subdirectory = "packages/demo" }
+```
+
 ## Dependency `extras`
 
 You can specify [PEP-508 Extras](https://www.python.org/dev/peps/pep-0508/#extras)

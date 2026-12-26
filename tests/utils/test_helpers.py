@@ -6,6 +6,7 @@ import tarfile
 
 from pathlib import Path
 from typing import TYPE_CHECKING
+from zipfile import ZipFile
 
 import pytest
 
@@ -13,15 +14,18 @@ from poetry.utils._compat import WINDOWS
 from poetry.utils.download import Downloader
 from poetry.utils.download import HTTPRangeRequestSupportedError
 from poetry.utils.download import download_file
+from poetry.utils.helpers import archive_link
 from poetry.utils.helpers import directory
 from poetry.utils.helpers import ensure_path
 from poetry.utils.helpers import extractall
 from poetry.utils.helpers import get_file_hash
 from poetry.utils.helpers import get_highest_priority_hash_type
 from poetry.utils.helpers import merge_dicts
+from poetry.utils.helpers import unpack_sdist
 
 
 if TYPE_CHECKING:
+    from poetry.utils.cache import ArtifactCache
     from tests.types import FixtureDirGetter
 
 
@@ -455,3 +459,23 @@ def test_unknown_helpers_attribute_still_raises_attribute_error() -> None:
 
     with pytest.raises(AttributeError):
         helpers.definitely_not_a_real_attribute  # noqa: B018
+
+
+def test_archive_subdirectory_cache_key(artifact_cache: ArtifactCache) -> None:
+    url = "https://example.org/repo.zip"
+    cache_dir = artifact_cache.get_cache_directory_for_link
+    assert cache_dir(archive_link(url, "apps/a&b")) != cache_dir(
+        archive_link(url, "apps/a")
+    )
+
+
+@pytest.mark.parametrize("prefix", ["", "checkout/"])
+@pytest.mark.parametrize("hidden", [False, True])
+def test_unpack_sdist_subdirectory(tmp_path: Path, prefix: str, hidden: bool) -> None:
+    archive = tmp_path / "project.zip"
+    with ZipFile(archive, "w") as zf:
+        if hidden:
+            zf.writestr(".DS_Store", "")
+        zf.writestr(f"{prefix}packages/demo/pyproject.toml", "")
+    with unpack_sdist(archive, "packages/demo") as project:
+        assert (project / "pyproject.toml").is_file()

@@ -535,6 +535,8 @@ class Locker:
             elif dependency.is_url():
                 dependency = cast("URLDependency", dependency)
                 constraint["url"] = dependency.url
+                if dependency.directory:
+                    constraint["subdirectory"] = dependency.directory
 
             elif dependency.is_vcs():
                 dependency = cast("VCSDependency", dependency)

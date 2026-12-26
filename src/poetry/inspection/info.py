@@ -7,7 +7,6 @@ import logging
 import tempfile
 
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
 from typing import Any
 
@@ -17,13 +16,12 @@ from poetry.core.constraints.version import Version
 from poetry.core.factory import Factory
 from poetry.core.packages.dependency import Dependency
 from poetry.core.packages.package import Package
-from poetry.core.packages.utils.utils import splitext
 from poetry.core.pyproject.toml import PyProjectTOML
 from poetry.core.utils.helpers import parse_requires
 from poetry.core.version.markers import InvalidMarkerError
 from poetry.core.version.requirements import InvalidRequirementError
 
-from poetry.utils.helpers import extractall
+from poetry.utils.helpers import unpack_sdist
 from poetry.utils.isolated_build import IsolatedBuildBackendError
 from poetry.utils.isolated_build import isolated_builder
 
@@ -307,23 +305,7 @@ class PackageInfo:
 
         # Still not dependencies found
         # So, we unpack and introspect
-        _, suffix = splitext(path)
-        zip = suffix == ".zip"
-
-        with TemporaryDirectory(ignore_cleanup_errors=True) as tmp_str:
-            tmp = Path(tmp_str)
-            extractall(source=path, dest=tmp, zip=zip)
-
-            # a little bit of guess work to determine the directory we care about
-            elements = list(tmp.glob("*"))
-
-            if len(elements) == 1 and elements[0].is_dir():
-                sdist_dir = elements[0]
-            else:
-                sdist_dir = tmp / path.name.removesuffix(suffix)
-                if not sdist_dir.is_dir():
-                    sdist_dir = tmp
-
+        with unpack_sdist(path) as sdist_dir:
             # now this is an unpacked directory we know how to deal with
             new_info = cls.from_directory(path=sdist_dir)
             new_info._source_type = "file"

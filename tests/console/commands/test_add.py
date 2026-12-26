@@ -4,6 +4,7 @@ import sys
 
 from pathlib import Path
 from typing import TYPE_CHECKING
+from zipfile import ZipFile
 
 import pytest
 import tomlrt
@@ -949,6 +950,54 @@ Writing lock file
     assert content["dependencies"]["cachy"] == {
         "version": "0.2.0",
         "extras": [extra_name],
+    }
+
+
+@pytest.mark.parametrize("project_dependencies", [True, False])
+@pytest.mark.parametrize("prefix", ["", "demo @ "])
+def test_add_url_constraint_with_subdirectory(
+    app: PoetryTestApplication,
+    tester: CommandTester,
+    mocker: MockerFixture,
+    prefix: str,
+    project_dependencies: bool,
+) -> None:
+    def download(url: str, dest: Path) -> None:
+        with ZipFile(dest, "w") as archive:
+            for folder, name in [("repo", "other"), ("repo/packages/demo", "demo")]:
+                archive.writestr(
+                    f"{folder}/pyproject.toml",
+                    f'[project]\nname = "{name}"\nversion = "1.0"\n'
+                    'requires-python = ">=2.7"\n',
+                )
+
+    mocker.patch(
+        "poetry.packages.direct_origin.DirectOrigin._download_file",
+        side_effect=download,
+    )
+    if project_dependencies:
+        pyproject = app.poetry.file.read()
+        pyproject["project"]["dependencies"] = []
+        app.poetry.file.write(pyproject)
+        app.reset_poetry()
+
+    url = "https://example.org/project.zip"
+    target = f"{url}#subdirectory=packages/demo"
+    assert tester.execute(f'"{prefix}{target}"') == 0
+    pyproject = app.poetry.file.read()
+    if project_dependencies:
+        assert pyproject["project"]["dependencies"] == [f"demo @ {target}"]
+    else:
+        assert pyproject["tool"]["poetry"]["dependencies"]["demo"] == {
+            "url": url,
+            "subdirectory": "packages/demo",
+        }
+
+    (package,) = app.poetry.locker.lock_data["package"]
+    assert package["source"] == {
+        "type": "url",
+        "url": url,
+        "subdirectory": "packages/demo",
     }
 
 

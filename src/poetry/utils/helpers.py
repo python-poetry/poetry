@@ -19,6 +19,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from typing import Any
 from typing import overload
+from urllib.parse import quote
+
+from poetry.core.packages.utils.link import Link
+from poetry.core.packages.utils.utils import splitext
 
 
 if TYPE_CHECKING:
@@ -278,6 +282,43 @@ def get_highest_priority_hash_type(
             return available_hash_type
 
     return None
+
+
+def archive_link(url: str, subdirectory: str | None) -> Link:
+    # ArtifactCache keys wheels by both archive URL and subdirectory.
+    if subdirectory:
+        url += ("&" if "#" in url else "#") + f"subdirectory={quote(subdirectory)}"
+    return Link(url)
+
+
+@contextmanager
+def unpack_sdist(archive: Path, subdirectory: str | None = None) -> Iterator[Path]:
+    """Choose the same source root during metadata inspection and wheel builds."""
+    _, suffix = splitext(archive)
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+        unpacked = Path(tmp)
+        extractall(source=archive, dest=unpacked, zip=suffix == ".zip")
+        elements = list(unpacked.iterdir())
+        if subdirectory:
+            # A top-level .DS_Store can sit beside the actual source directory.
+            elements = [p for p in elements if not p.name.startswith(".")]
+        if len(elements) == 1 and elements[0].is_dir():
+            root = elements[0]
+        else:
+            root = unpacked / archive.name.removesuffix(suffix)
+            if not root.is_dir():
+                root = unpacked
+
+        if subdirectory:
+            # A flat archive may contain just packages/demo, with no wrapper.
+            if not (root / subdirectory).is_dir():
+                root = unpacked
+            project = (root / subdirectory).resolve()
+            if not project.is_relative_to(root.resolve()) or not project.is_dir():
+                raise ValueError(f"Invalid archive subdirectory: {subdirectory}")
+            root = project
+
+        yield root
 
 
 def extractall(source: Path, dest: Path, zip: bool) -> None:
