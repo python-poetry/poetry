@@ -991,6 +991,21 @@ Writing lock file
     }
 
 
+@pytest.mark.parametrize(
+    "required_fixtures",
+    [["distributions/demo-0.1.0-py2.py3-none-any.whl"]],
+)
+def test_add_file_constraint_with_allow_prereleases(
+    app: PoetryTestApplication,
+    tester: CommandTester,
+) -> None:
+    path = "../distributions/demo-0.1.0-py2.py3-none-any.whl"
+    tester.execute(f"{path} --allow-prereleases")
+
+    content = app.poetry.file.read()["tool"]["poetry"]
+    assert content["dependencies"]["demo"] == {"path": path}
+
+
 @pytest.mark.parametrize("extra_name", ["foo", "FOO"])
 def test_add_url_constraint_wheel_with_extras(
     app: PoetryTestApplication,
