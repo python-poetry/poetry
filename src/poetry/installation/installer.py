@@ -221,6 +221,7 @@ class Installer:
         solved_packages: dict[Package, TransitivePackageInfo] = {}
         lockfile_repo = LockfileRepository()
 
+        partial_update = self._update and bool(self._whitelist)
         if self._update:
             if not self._lock and self._locker.is_locked():
                 locked_repository = self._locker.locked_repository()
@@ -297,6 +298,7 @@ class Installer:
                 "<info>Finding the necessary packages for the current system</>"
             )
 
+        extras = set(self._extras)
         if reresolve:
             if self._groups is not None:
                 root = self._package.with_dependency_groups(
@@ -338,13 +340,23 @@ class Installer:
                 groups,
             )
 
+            if (
+                partial_update
+                and not extras
+                and self._package.extras
+                and not self._requires_synchronization
+            ):
+                extras = self._installed_variant_extras(
+                    solved_packages, groups, locked_repository
+                )
+
         ops = transaction.calculate_operations(
             with_uninstalls=(
                 self._requires_synchronization or (self._update and not reresolve)
             ),
             synchronize=self._requires_synchronization,
             skip_directory=self._skip_directory,
-            extras=set(self._extras),
+            extras=extras,
             system_site_packages={
                 p.name for p in self._installed_repository.system_site_packages
             },
@@ -380,6 +392,64 @@ class Installer:
             self._write_lock_file(solved_packages)
 
         return status
+
+    def _installed_variant_extras(
+        self,
+        packages: dict[Package, TransitivePackageInfo],
+        groups: set[NormalizedName],
+        locked: Repository,
+    ) -> set[NormalizedName]:
+        # Only preserve an installed build of the same release, e.g. +cu126
+        # instead of +cpu. An older installed release is not evidence of an extra.
+        # Only consider index packages. Installed distributions do not record
+        # their index, but we can compare the previous and new lock entries.
+        current = {
+            p.name: p.version
+            for p in self._installed_repository.packages
+            if p.source_type is None and p.name not in self._whitelist
+        }
+        installed = {
+            p
+            for p in locked.packages
+            if p.source_type in {None, "legacy"} and current.get(p.name) == p.version
+        }
+        builds = {p.name: p for p in installed if p.version.is_local()}
+        if not builds:
+            return set()
+
+        def selected(extras: set[NormalizedName]) -> set[Package]:
+            env = {**self._env.marker_env, "extra": extras}
+            return {
+                p
+                for p, info in packages.items()
+                if info.groups & groups and info.get_marker(groups).validate(env)
+            }
+
+        defaults = selected(set())
+        switches = {
+            p: builds[p.name]
+            for p in defaults
+            if p.name in builds
+            and p.version != builds[p.name].version
+            and p.version.without_local() == builds[p.name].version.without_local()
+        }
+        if not switches:
+            return set()
+
+        # A single extra must account for all the switches. Do not enable
+        # another dependency or drop a default requirement in the process.
+        matches = set()
+        for extra, deps in self._package.extras.items():
+            if not any(dep.name in builds for dep in deps):
+                continue
+            active = selected({extra})
+            if (
+                defaults - active == switches.keys()
+                and set(switches.values()) <= active
+                and active - defaults <= installed
+            ):
+                matches.add(extra)
+        return matches if len(matches) == 1 else set()
 
     def _lock_fix_command(self) -> str:
         # `poetry self` commands operate on Poetry's own system project. When the lock

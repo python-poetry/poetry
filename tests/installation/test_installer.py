@@ -3369,3 +3369,75 @@ def test_explicit_source_dependency_with_direct_origin_dependency(
                 source_reference="repo",
             )
         ]
+
+
+@pytest.mark.parametrize(
+    ("variant", "missing_tool"),
+    [("cpu", False), ("cuda", False), ("cuda118", False), ("cuda", True)],
+)
+def test_partial_update_preserves_installed_extra_variant(
+    installer: Installer,
+    installed: CustomInstalledRepository,
+    package: ProjectPackage,
+    repo: Repository,
+    locker: Locker,
+    variant: str,
+    missing_tool: bool,
+    config_installer_reresolve: bool,
+) -> None:
+    extras = {}
+    markers = {
+        "cpu": "extra != 'cuda' and extra != 'cuda118'",
+        "cuda": "extra == 'cuda' and extra != 'cuda118'",
+        "cuda118": "extra == 'cuda118' and extra != 'cuda'",
+    }
+    for flavor, marker in markers.items():
+        torch = Package(
+            "torch",
+            f"2.6.0+{flavor}",
+            source_type="legacy",
+            source_url="https://example.com/simple",
+            source_reference="repo",
+        )
+        repo.add_package(torch)
+        dep = Factory.create_dependency(
+            "torch",
+            {"version": str(torch.version), "markers": marker, "source": "repo"},
+        )
+        package.add_dependency(dep)
+        if flavor != "cpu":
+            extras[canonicalize_name(flavor)] = [dep]
+        if flavor == variant:
+            installed.add_package(get_package("torch", torch.version))
+
+    tool = get_package("cuda-tools", "1.0")
+    repo.add_package(tool)
+    tool_dep = Factory.create_dependency(
+        "cuda-tools", {"version": "1.0", "markers": "extra == 'cuda'"}
+    )
+    package.add_dependency(tool_dep)
+    extras[canonicalize_name("cuda")].append(tool_dep)
+    if variant == "cuda":
+        installed.add_package(tool)
+
+    package.extras = extras
+    if variant != "cpu":
+        installer.extras([variant])
+    assert installer.run() == 0
+    locker.locked()
+    if missing_tool:
+        installed.packages.remove(tool)
+    installer.extras([])
+    package.add_dependency(get_dependency("other", "1.0"))
+    repo.add_package(get_package("other", "1.0"))
+    installer.whitelist(["other"])
+    assert installer.run() == 0
+    assert isinstance(installer.executor, TestExecutor)
+    assert installer.executor.installations == [get_package("other", "1.0")]
+    if missing_tool and not config_installer_reresolve:
+        assert [p.version for p in installer.executor.updates] == [
+            Version.parse("2.6.0+cpu")
+        ]
+    else:
+        assert installer.executor.updates == []
+    assert installer.executor.removals == []
