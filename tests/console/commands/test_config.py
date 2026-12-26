@@ -652,6 +652,8 @@ def test_config_installer_parallel(
         ("pytest", ["pytest"]),
         ("PyTest", ["pytest"]),
         ("pytest,black", ["pytest", "black"]),
+        ("zope.interface", ["zope-interface"]),
+        ("Zope.Interface,black", ["zope-interface", "black"]),
         ("", []),
     ],
 )
@@ -668,6 +670,15 @@ def test_config_installer_binary_filter_config(
 
     config = Config.create(reload=True)
     assert sorted(config.get(setting)) == sorted(expected)
+
+
+@pytest.mark.parametrize("setting", ["installer.no-binary", "installer.only-binary"])
+@pytest.mark.parametrize("value", [".package", "package.", "..", "package/other"])
+def test_config_rejects_invalid_binary_filter_names(
+    tester: CommandTester, setting: str, value: str
+) -> None:
+    with pytest.raises(RuntimeError, match="is an invalid value"):
+        tester.execute(f"{setting} '{value}'")
 
 
 def test_config_solver_lazy_wheel(
