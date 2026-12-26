@@ -291,8 +291,8 @@ def test_builder_installs_project_gui_scripts(
     if windows:
         console_cmd = tmp_venv._bin_dir.joinpath("foo.cmd").read_text(encoding="utf-8")
         gui_cmd = cmd_script_file.read_text(encoding="utf-8")
-        assert f'"{tmp_venv.python}"' in console_cmd
-        assert f'"{tmp_venv.python.with_name("pythonw.exe")}"' in gui_cmd
+        assert f'"%~dp0{tmp_venv.python.name}"' in console_cmd
+        assert '"%~dp0pythonw.exe"' in gui_cmd
 
     dist_info = tmp_venv.site_packages.find(Path("simple_project-1.2.3.dist-info"))[0]
     assert "[gui_scripts]\nfoo-gui=foo:bar\n" in dist_info.joinpath(
@@ -304,6 +304,88 @@ def test_builder_installs_project_gui_scripts(
 
     assert str(script_file) in record_entries
     assert (str(cmd_script_file) in record_entries) is windows
+
+
+def test_builder_writes_ascii_cmd_wrapper_for_non_ascii_venv_path(
+    simple_poetry: Poetry,
+    tmp_path: Path,
+    mocker: MockerFixture,
+) -> None:
+    env_manager = EnvManager(simple_poetry)
+    venv_path = tmp_path / "Área de Trabalho" / "venv"
+    env_manager.build_venv(venv_path)
+    tmp_venv = VirtualEnv(venv_path)
+    mocker.patch("poetry.masonry.builders.editable.WINDOWS", True)
+
+    EditableBuilder(simple_poetry, tmp_venv, NullIO()).build()
+
+    cmd_bytes = tmp_venv._bin_dir.joinpath("foo.cmd").read_bytes()
+    cmd_text = cmd_bytes.decode("ascii")
+    assert b"\r\r\n" not in cmd_bytes
+    assert b"\r\n" in cmd_bytes
+    assert f'"%~dp0{tmp_venv.python.name}"' in cmd_text
+    assert "chcp" not in cmd_text
+
+
+def test_builder_sets_utf8_code_page_for_non_ascii_external_python(
+    simple_poetry: Poetry,
+    tmp_path: Path,
+    mocker: MockerFixture,
+) -> None:
+    env_manager = EnvManager(simple_poetry)
+    venv_path = tmp_path / "venv"
+    env_manager.build_venv(venv_path)
+    tmp_venv = VirtualEnv(venv_path)
+    external_python = tmp_path / "Área de Trabalho" / "Python" / "python.exe"
+    mocker.patch("poetry.masonry.builders.editable.WINDOWS", True)
+    mocker.patch.object(
+        VirtualEnv,
+        "python",
+        new_callable=mocker.PropertyMock,
+        return_value=external_python,
+    )
+
+    EditableBuilder(simple_poetry, tmp_venv, NullIO()).build()
+
+    cmd_bytes = tmp_venv._bin_dir.joinpath("foo.cmd").read_bytes()
+    cmd_text = cmd_bytes.decode("utf-8")
+    assert b"\r\r\n" not in cmd_bytes
+    assert b"\r\n" in cmd_bytes
+    assert "chcp 65001 >nul 2>&1\r\n" in cmd_text
+    assert "if defined _cp chcp %_cp% >nul 2>&1\r\n" in cmd_text
+    assert "exit /b %_ec%\r\n" in cmd_text
+    assert f'"{external_python}"' in cmd_text
+
+
+def test_builder_sets_utf8_code_page_for_non_ascii_script_name(
+    tmp_path: Path,
+    fixture_dir: FixtureDirGetter,
+    mocker: MockerFixture,
+) -> None:
+    project = tmp_path / "simple_project"
+    shutil.copytree(fixture_dir("simple_project"), project)
+    pyproject = project.joinpath("pyproject.toml")
+    pyproject.write_text(
+        pyproject.read_text(encoding="utf-8").replace(
+            "[project.scripts]\n", '[project.scripts]\n"olá" = "foo:bar"\n'
+        ),
+        encoding="utf-8",
+    )
+
+    poetry = Factory().create_poetry(project)
+    env_manager = EnvManager(poetry)
+    venv_path = tmp_path / "venv"
+    env_manager.build_venv(venv_path)
+    tmp_venv = VirtualEnv(venv_path)
+    mocker.patch("poetry.masonry.builders.editable.WINDOWS", True)
+
+    EditableBuilder(poetry, tmp_venv, NullIO()).build()
+
+    cmd_bytes = tmp_venv._bin_dir.joinpath("olá.cmd").read_bytes()
+    cmd_text = cmd_bytes.decode("utf-8")
+    assert b"\r\r\n" not in cmd_bytes
+    assert "chcp 65001 >nul 2>&1\r\n" in cmd_text
+    assert f'"%~dp0{tmp_venv.python.name}" "%~dp0\\olá" %*' in cmd_text
 
 
 def test_builder_falls_back_on_setup_and_pip_for_packages_with_build_scripts(
