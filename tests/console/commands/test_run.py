@@ -7,9 +7,12 @@ from typing import TYPE_CHECKING
 import pytest
 
 from poetry.utils._compat import WINDOWS
+from poetry.utils.env import SystemEnv
 
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from cleo.testers.application_tester import ApplicationTester
     from cleo.testers.command_tester import CommandTester
     from pytest_mock import MockerFixture
@@ -265,3 +268,40 @@ Run `poetry install` to resolve and get rid of this message.
 
 """
     assert tester.io.fetch_error() == expected_message
+
+
+def test_run_script_uses_env_python(
+    poetry_with_scripts: Poetry,
+    command_tester_factory: CommandTesterFactory,
+    env: MockEnv,
+) -> None:
+    tester = command_tester_factory("run", poetry=poetry_with_scripts, environment=env)
+    assert tester.execute("exit-code") == 0
+    assert len(env.executed) == 1
+    assert env.executed[0][0] == str(env.python)
+    assert env.executed[0][1] == "-c"
+
+
+@pytest.mark.skipif(
+    WINDOWS, reason="The failure comes from os.execvpe, not used on Windows"
+)
+def test_run_script_with_system_env_without_python_on_path(
+    poetry_with_scripts: Poetry,
+    command_tester_factory: CommandTesterFactory,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mocker: MockerFixture,
+) -> None:
+    system_env = SystemEnv(tmp_path)
+    mocker.patch("poetry.utils.env.EnvManager.get", return_value=system_env)
+    mocker.patch(
+        "os.execvpe",
+        lambda file, args, env: subprocess.call([file, *args[1:]], env=env),
+    )
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.chdir(poetry_with_scripts.file.path.parent)
+
+    tester = command_tester_factory(
+        "run", poetry=poetry_with_scripts, environment=system_env
+    )
+    assert tester.execute("exit-code") == 42

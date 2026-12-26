@@ -76,7 +76,7 @@ class RunCommand(EnvCommand):
 
         src_in_sys_path = "sys.path.append('src'); " if self._module.is_in_src() else ""
 
-        cmd = ["python", "-c"]
+        cmd = [str(self.env.python), "-c"]
 
         cmd += [
             (
