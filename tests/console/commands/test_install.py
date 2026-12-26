@@ -296,6 +296,22 @@ def test_install_only_plugins(tester: CommandTester, mocker: MockerFixture) -> N
     assert "Installing the current project" not in tester.io.fetch_output()
 
 
+@pytest.mark.parametrize(
+    ("options", "expected"),
+    [("--only-plugins", "No project plugins defined.\n\n"), ("", "")],
+)
+def test_install_message_without_project_plugins(
+    options: str, expected: str, tester: CommandTester, mocker: MockerFixture
+) -> None:
+    assert isinstance(tester.command, InstallerCommand)
+    mocker.patch.object(tester.command.installer, "run", return_value=0)
+
+    tester.execute(f"{options} --no-root".strip())
+
+    assert tester.status_code == 0
+    assert tester.io.fetch_output() == expected
+
+
 def test_only_plugins_conflicts_with_dry_run(
     tester: CommandTester, mocker: MockerFixture
 ) -> None:

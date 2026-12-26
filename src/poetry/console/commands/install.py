@@ -138,7 +138,7 @@ you can set the "package-mode" to false in your pyproject.toml file.
                 )
                 return 1
 
-            PluginManager.ensure_project_plugins(self.poetry, self.io)
+            PluginManager.ensure_project_plugins(self.poetry, self.io, verbose=True)
             return 0
 
         if not self.option("no-plugins"):
