@@ -285,17 +285,18 @@ class Config:
         merge_dicts(self._config, config)
 
     def all(self) -> dict[str, Any]:
-        def _all(config: dict[str, Any], parent_key: str = "") -> dict[str, Any]:
+        def _all(
+            config: dict[str, Any], parent_keys: tuple[str, ...] = ()
+        ) -> dict[str, Any]:
             all_ = {}
 
             for key in config:  # noqa: PLC0206
-                value = self.get(parent_key + key)
+                # Pass the key as separate segments, so that keys containing
+                # periods (e.g. repository names like "my.repo") are not split.
+                keys = (*parent_keys, key)
+                value = self.get(keys)
                 if isinstance(value, dict):
-                    if parent_key != "":
-                        current_parent = parent_key + key + "."
-                    else:
-                        current_parent = key + "."
-                    all_[key] = _all(config[key], parent_key=current_parent)
+                    all_[key] = _all(config[key], parent_keys=keys)
                     continue
 
                 all_[key] = value
