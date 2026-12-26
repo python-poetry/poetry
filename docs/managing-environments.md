@@ -185,6 +185,9 @@ poetry env remove 3.7
 poetry env remove test-O3eWbxRl-py3.7
 ```
 
+If an environment's Python interpreter is no longer available, use the full
+environment name shown by `poetry env list` (for example, `test-O3eWbxRl-py3.7`).
+
 You can delete more than one environment at a time.
 
 ```bash

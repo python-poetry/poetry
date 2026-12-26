@@ -62,6 +62,29 @@ def test_remove_by_name(
     assert tester.io.fetch_output() == expected
 
 
+@pytest.mark.parametrize(("minor", "keep_active"), [("3.6", True), ("3.7", False)])
+def test_remove_by_name_without_interpreter(
+    mocker: MockerFixture,
+    tester: CommandTester,
+    venvs_in_cache_dirs: list[str],
+    venv_name: str,
+    venv_cache: Path,
+    minor: str,
+    keep_active: bool,
+) -> None:
+    envs_file = venv_cache / "envs.toml"
+    envs_file.write_text(
+        f'[{venv_name}]\nminor = "3.7"\npatch = "3.7.1"\n', encoding="utf-8"
+    )
+    mocker.patch("subprocess.check_output", side_effect=FileNotFoundError)
+
+    name = f"{venv_name}-py{minor}"
+    assert tester.execute(name) == 0
+
+    assert not (venv_cache / name).exists()
+    assert (venv_name in envs_file.read_text(encoding="utf-8")) is keep_active
+
+
 @pytest.mark.parametrize(
     "envs_file", [None, "empty", "self", "other", "self_and_other"]
 )
