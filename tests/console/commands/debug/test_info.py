@@ -76,13 +76,16 @@ Executable: python
 def test_debug_info_without_python_executable(
     tester: CommandTester, mocker: MockerFixture, executable: str | None
 ) -> None:
-    # MockEnv normally shares Poetry's interpreter with the virtualenv.
-    venv_python = Path("/prefix/bin/python")
-    mocker.patch.object(MockEnv, "python", venv_python)
-    mocker.patch("sys.executable", executable)
+    # Keep sys.executable available to sysconfig and the virtualenv.
+    mocker.patch(
+        "poetry.console.commands.debug.info.sys",
+        executable=executable,
+        prefix=sys.prefix,
+        version_info=sys.version_info,
+    )
 
     assert tester.execute() == 0
 
     output = tester.io.fetch_output()
     assert "Executable: Unknown\n" in output
-    assert f"Executable:     {venv_python}\n" in output
+    assert f"Executable:     {Path(sys.executable)}\n" in output
