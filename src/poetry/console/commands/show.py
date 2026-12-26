@@ -29,15 +29,20 @@ if TYPE_CHECKING:
     from poetry.repositories.repository import Repository
 
 
-def reverse_deps(pkg: Package, repo: Repository) -> dict[str, str]:
-    required_by = {}
-    for locked in repo.packages:
-        dependencies = {d.name: d.pretty_constraint for d in locked.requires}
+def _reverse_deps_by_package(
+    pkg: Package, packages: list[Package]
+) -> dict[Package, list[Dependency]]:
+    parents: dict[Package, list[Dependency]] = {}
+    for parent in packages:
+        for dependency in parent.requires:
+            if pkg.satisfies(dependency):
+                parents.setdefault(parent, []).append(dependency)
+    return parents
 
-        if pkg.name in dependencies:
-            required_by[locked.pretty_name] = dependencies[pkg.name]
 
-    return required_by
+def _parent_names(pkg: Package, repo: Repository) -> list[str]:
+    parents = _reverse_deps_by_package(pkg, repo.packages)
+    return list(dict.fromkeys(parent.pretty_name for parent in parents))
 
 
 class OutputFormats(StrEnum):
@@ -171,43 +176,33 @@ lists all packages available."""
 
         return "poetry lock"
 
+    def _prefer_active_packages(
+        self, root: ProjectPackage, packages: list[Package]
+    ) -> list[Package]:
+        # Only resolve the environment when a name has multiple candidates.
+        # Keep other platforms' packages as fallbacks for explicit constraints.
+        if len({p.name for p in packages}) == len(packages):
+            return packages
+        required = self._required_locked_packages(root, packages)
+        return sorted(packages, key=lambda p: p not in required)
+
     def _display_single_package_information(
         self, package: str, locked_repository: Repository, root: ProjectPackage
     ) -> int:
         locked_packages = locked_repository.packages
         canonicalized_package = canonicalize_name(package)
-        matches = [
-            locked for locked in locked_packages if locked.name == canonicalized_package
-        ]
-
-        if not matches:
+        if not any(p.name == canonicalized_package for p in locked_packages):
             raise ValueError(f"Package {package} not found")
 
-        pkg = matches[0]
-        if len(matches) > 1:
-            # The lock file may contain several entries for the same name (e.g.
-            # platform- or marker-conditioned variants). Select the one that
-            # applies to the current environment, consistent with the
-            # all-packages view. Fall back to the first match if none of them
-            # apply, so the command still displays something.
-            required_locked_packages = self._required_locked_packages(
-                root, locked_packages
-            )
-            pkg = next((p for p in matches if p in required_locked_packages), pkg)
-
-        required_by = reverse_deps(pkg, locked_repository)
-
+        locked_packages = self._prefer_active_packages(root, locked_packages)
+        pkg = next(p for p in locked_packages if p.name == canonicalized_package)
         if self.option("tree"):
             if self.option("why"):
-                # The default case if there's no reverse dependencies is to query
-                # the subtree for pkg but if any rev-deps exist we'll query for each
-                # of them in turn
-                packages = [pkg]
-                if required_by:
-                    packages = [
-                        p for p in locked_packages for r in required_by if p.name == r
-                    ]
-                else:
+                # Keep the matching parent packages: a second lookup by name
+                # could include versions that don't require this variant.
+                packages = list(_reverse_deps_by_package(pkg, locked_packages))
+                if not packages:
+                    packages = [pkg]
                     # if no rev-deps exist we'll make this clear as it can otherwise
                     # look very odd for packages that also have no or few direct
                     # dependencies
@@ -223,6 +218,19 @@ lists all packages available."""
 
             return 0
 
+        # The single-package output has one constraint per parent name.
+        # Prefer the active parent version and its applicable requirement.
+        required_by: dict[str, str] = {}
+        for parent, deps in _reverse_deps_by_package(pkg, locked_packages).items():
+            dep = next(
+                (
+                    d
+                    for d in deps
+                    if self.env.is_valid_for_marker(d.marker.without_extras())
+                ),
+                deps[0],
+            )
+            required_by.setdefault(parent.pretty_name, dep.pretty_constraint)
         if self.option("format") == OutputFormats.JSON:
             package_info: dict[str, str | dict[str, str]] = {
                 "name": pkg.pretty_name,
@@ -261,8 +269,10 @@ lists all packages available."""
         if required_by:
             self.line("")
             self.line("<info>required by</info>")
-            for parent, requires_version in required_by.items():
-                self.line(f" - <c1>{parent}</c1> requires <b>{requires_version}</b>")
+            for parent_name, requires_version in required_by.items():
+                self.line(
+                    f" - <c1>{parent_name}</c1> requires <b>{requires_version}</b>"
+                )
 
         return 0
 
@@ -359,10 +369,10 @@ lists all packages available."""
                     )
 
                     if show_why:
-                        required_by = reverse_deps(locked, locked_repository)
+                        required_by = _parent_names(locked, locked_repository)
                         required_by_length = max(
                             required_by_length,
-                            len(" from " + ",".join(required_by.keys())),
+                            len(" from " + ",".join(required_by)),
                         )
             else:
                 name_length = max(name_length, current_length)
@@ -376,9 +386,9 @@ lists all packages available."""
                 )
 
                 if show_why:
-                    required_by = reverse_deps(locked, locked_repository)
+                    required_by = _parent_names(locked, locked_repository)
                     required_by_length = max(
-                        required_by_length, len(" from " + ",".join(required_by.keys()))
+                        required_by_length, len(" from " + ",".join(required_by))
                     )
 
         if self.option("format") == OutputFormats.JSON:
@@ -414,9 +424,9 @@ lists all packages available."""
                     )
 
                 if show_why:
-                    required_by = reverse_deps(locked, locked_repository)
+                    required_by = _parent_names(locked, locked_repository)
                     if required_by:
-                        package["required_by"] = list(required_by.keys())
+                        package["required_by"] = required_by
 
                 package["description"] = locked.description
 
@@ -492,9 +502,9 @@ lists all packages available."""
                     line += f" <fg={color}>{version:{latest_length}}</>"
 
             if write_why:
-                required_by = reverse_deps(locked, locked_repository)
+                required_by = _parent_names(locked, locked_repository)
                 if required_by:
-                    content = ",".join(required_by.keys())
+                    content = ",".join(required_by)
                     # subtract 6 for ' from '
                     line += f" from {content:{required_by_length - 6}}"
                 else:
@@ -521,11 +531,11 @@ lists all packages available."""
     def _display_packages_tree_information(
         self, locked_repository: Repository, root: ProjectPackage
     ) -> int:
-        packages = locked_repository.packages
+        packages = self._prefer_active_packages(root, locked_repository.packages)
 
-        for p in packages:
+        for p in locked_repository.packages:
             for require in root.all_requires:
-                if p.name == require.name:
+                if p.satisfies(require):
                     self.display_package_tree(self.io, p, packages)
                     break
 
@@ -546,7 +556,7 @@ lists all packages available."""
         io.write_line(f" <b>{package.pretty_version}</b>{description}")
 
         if why_package is not None:
-            dependencies = [p for p in package.requires if p.name == why_package.name]
+            dependencies = [d for d in package.requires if why_package.satisfies(d)]
         else:
             dependencies = package.requires
             dependencies = sorted(
@@ -593,7 +603,7 @@ lists all packages available."""
 
         dependencies = []
         for package in installed_packages:
-            if package.name == dependency.name:
+            if package.satisfies(dependency):
                 dependencies = package.requires
 
                 break
