@@ -18,6 +18,7 @@ from poetry.core.packages.dependency_group import MAIN_GROUP
 from poetry.core.packages.dependency_group import DependencyGroup
 from poetry.core.packages.package import Package
 from poetry.core.packages.vcs_dependency import VCSDependency
+from poetry.core.version.markers import AnyMarker
 from poetry.core.version.markers import parse_marker
 
 from poetry.factory import Factory
@@ -1298,10 +1299,10 @@ def test_solver_returns_extras_if_excluded_by_markers_without_extras(
             {"job": "install", "package": package_a},
         ],
     )
-    assert (
-        str(ops[1].package.requires[0].marker)
-        == 'sys_platform != "linux" or extra == "foo"'
-    )
+    assert [str(dep.marker) for dep in ops[1].package.requires] == [
+        'sys_platform != "linux"',
+        'sys_platform != "linux" or extra == "foo"',
+    ]
 
 
 def test_solver_returns_prereleases_if_requested(
@@ -1818,6 +1819,80 @@ def test_solver_duplicate_dependencies_same_constraint(
             {"job": "install", "package": package_a},
         ],
     )
+
+
+def test_solver_same_requirement_in_group_and_extra_keeps_markers(
+    solver: Solver, repo: Repository, package: ProjectPackage
+) -> None:
+    foo = canonicalize_name("foo")
+    dep_extra = get_dependency("A", ">=1.0", optional=True)
+    dep_extra._in_extras = [foo]
+    package.extras = {foo: [dep_extra]}
+    package.add_dependency(
+        get_dependency("A", {"version": ">=1.0", "markers": "sys_platform == 'win32'"})
+    )
+    package.add_dependency(dep_extra)
+    package.add_dependency(get_dependency("A", ">=1.0", groups=["dev"]))
+
+    package_a = get_package("A", "1.0")
+    repo.add_package(package_a)
+
+    solved = solver.solve().get_solved_packages()
+
+    assert solved[package_a].markers == {
+        MAIN_GROUP: parse_marker("sys_platform == 'win32' or extra == 'foo'"),
+        canonicalize_name("dev"): AnyMarker(),
+    }
+    assert not next(iter(solved)).optional
+
+
+@pytest.mark.parametrize("with_extra_in", ["group", "root-extra"])
+def test_solver_same_requirement_of_package_and_its_extra_keeps_markers(
+    solver: Solver, repo: Repository, package: ProjectPackage, with_extra_in: str
+) -> None:
+    """
+    "A" always needs "B" on Windows and "A[bar]" needs the same "B" everywhere.
+    Requesting "A[bar]" somewhere must not affect where plain "A" needs "B".
+    """
+    bar = canonicalize_name("bar")
+    dep_b_windows = get_dependency(
+        "B", {"version": ">=1.0", "markers": "sys_platform == 'win32'"}
+    )
+    dep_b_extra = get_dependency(
+        "B", {"version": ">=1.0", "markers": "extra == 'bar'"}, optional=True
+    )
+    package_a = get_package("A", "1.0")
+    package_a.extras = {bar: [dep_b_extra]}
+    package_a.add_dependency(dep_b_windows)
+    package_a.add_dependency(dep_b_extra)
+    package_b = get_package("B", "1.0")
+    repo.add_package(package_a)
+    repo.add_package(package_b)
+
+    package.add_dependency(get_dependency("A", "*"))
+    if with_extra_in == "group":
+        package.add_dependency(get_dependency("A", {"extras": ["bar"]}, groups=["dev"]))
+        expected = {
+            MAIN_GROUP: parse_marker("sys_platform == 'win32'"),
+            canonicalize_name("dev"): AnyMarker(),
+        }
+    else:
+        foo = canonicalize_name("foo")
+        dep_extra = get_dependency("A", {"extras": ["bar"]}, optional=True)
+        dep_extra._in_extras = [foo]
+        package.extras = {foo: [dep_extra]}
+        package.add_dependency(dep_extra)
+        expected = {
+            MAIN_GROUP: parse_marker("sys_platform == 'win32' or extra == 'foo'")
+        }
+
+    solved = solver.solve().get_solved_packages()
+
+    assert solved[package_b].markers == expected
+    # The lock file must also keep the requirement of plain "A".
+    solved_a = next(p for p in solved if p.name == "a")
+    assert dep_b_windows in solved_a.requires
+    assert dep_b_windows.marker == parse_marker("sys_platform == 'win32'")
 
 
 def test_solver_duplicate_dependencies_different_constraints(
