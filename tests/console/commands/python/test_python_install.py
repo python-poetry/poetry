@@ -60,6 +60,32 @@ def test_install_exists(tester: CommandTester, mock_installer: MagicMock) -> Non
     assert "Python version already installed at" in tester.io.fetch_error()
 
 
+@pytest.mark.parametrize(
+    ("args", "directory", "remove_args"),
+    [
+        ("3.12", "cpython@3.12.11", "3.12.11"),
+        ("-t 3.13", "cpython@3.13.9t", "3.13.9 --free-threaded"),
+        ("-i pypy 3.11", "pypy@3.11.13", "3.11.13 --implementation pypy"),
+    ],
+)
+def test_install_exists_suggests_installed_version(
+    tester: CommandTester,
+    mock_installer: MagicMock,
+    args: str,
+    directory: str,
+    remove_args: str,
+) -> None:
+    mock_installer.return_value.exists.return_value = True
+    mock_installer.return_value.version = Version.parse(remove_args.split()[0])
+
+    tester.execute(args)
+
+    error = tester.io.fetch_error()
+    assert tester.status_code == 1
+    assert f"{directory}.\n" in error
+    assert f"poetry python remove {remove_args} first." in error
+
+
 def test_install_no_download(tester: CommandTester, mock_installer: MagicMock) -> None:
     mock_installer.return_value.exists.side_effect = PythonDownloadNotFoundError
 
