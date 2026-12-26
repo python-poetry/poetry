@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 
 from requests.exceptions import ChunkedEncodingError
 from requests.exceptions import ConnectionError
+from requests.exceptions import HTTPError
 from requests.utils import atomic_open
 
 from poetry.utils.authenticator import Authenticator
@@ -95,9 +96,16 @@ class Downloader:
         if start > 0:
             headers["Range"] = f"bytes={start}-"
 
-        response = self._session.get(
-            self._url, stream=True, headers=headers, timeout=REQUESTS_TIMEOUT
-        )
+        try:
+            response = self._session.get(
+                self._url, stream=True, headers=headers, timeout=REQUESTS_TIMEOUT
+            )
+        except HTTPError as e:
+            if isinstance(self._session, Authenticator) and e.response is not None:
+                with e.response:
+                    self._session.log_problem_details(e.response)
+            raise
+
         try:
             response.raise_for_status()
             return response

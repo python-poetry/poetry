@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import dataclasses
 import functools
+import json
 import logging
+import threading
 import time
 import urllib.parse
 
@@ -17,6 +19,8 @@ import requests.exceptions
 
 from cachecontrol import CacheControlAdapter
 from cachecontrol.caches import SeparateBodyFileCache
+from cleo.formatters.formatter import Formatter
+from requests.models import CONTENT_CHUNK_SIZE
 from requests_toolbelt import user_agent
 
 from poetry.__version__ import __version__
@@ -130,6 +134,10 @@ class Authenticator:
     ) -> None:
         self._config = config or Config.create()
         self._io = io
+        self._logged_problems: set[
+            tuple[str, str | None, int | None, str, int, str]
+        ] = set()
+        self._problem_lock = threading.Lock()
         self._sessions_for_netloc: dict[str, requests.Session] = {}
         self._credentials: dict[str, HTTPAuthCredential] = {}
         self._certs: dict[str, RepositoryCertificateConfig] = {}
@@ -284,6 +292,8 @@ class Authenticator:
                     raise exc
             else:
                 if resp.status_code not in STATUS_FORCELIST or is_last_attempt:
+                    if not settings["stream"]:
+                        self.log_problem_details(resp)
                     if raise_for_status:
                         resp.raise_for_status()
                     return resp
@@ -297,6 +307,32 @@ class Authenticator:
 
         # this should never really be hit under any sane circumstance
         raise PoetryError(f"Failed HTTP request: {method.upper()} {url}")
+
+    def log_problem_details(self, response: requests.Response) -> None:
+        message = _get_problem_details(response)
+        if not message:
+            return
+
+        url = urllib.parse.urlsplit(response.url)
+        problem = (
+            url.scheme,
+            url.hostname,
+            url.port,
+            url.path,
+            response.status_code,
+            message,
+        )
+        with self._problem_lock:
+            if problem in self._logged_problems:
+                return
+            self._logged_problems.add(problem)
+
+        logger.warning(
+            "%s returned HTTP %s: %s",
+            url.hostname,
+            response.status_code,
+            Formatter.escape(message),
+        )
 
     def _get_backoff(self, response: requests.Response | None, attempt: int) -> float:
         if response is not None:
@@ -487,6 +523,40 @@ class Authenticator:
         if selected:
             return selected.certs(config=self._config)
         return RepositoryCertificateConfig()
+
+
+def _get_problem_details(response: requests.Response) -> str | None:
+    """Extract the title and detail of a PEP 847 error response (RFC 9457)."""
+    if response.ok:
+        return None
+
+    content_type = response.headers.get("Content-Type", "").split(";")[0].strip()
+    if content_type.lower() != "application/problem+json":
+        return None
+
+    body = bytearray()
+    try:
+        for chunk in response.iter_content(CONTENT_CHUNK_SIZE):
+            body.extend(chunk)
+            if len(body) > 64 * 1024:
+                return None
+        problem = json.loads(body)
+    except (ValueError, RecursionError, requests.RequestException):
+        return None
+
+    if not isinstance(problem, dict):
+        return None
+
+    parts = []
+    for field in ("title", "detail"):
+        value = problem.get(field)
+        if not isinstance(value, str):
+            continue
+        text = "".join(c if c.isprintable() else " " for c in value)
+        if text.strip():
+            parts.append(" ".join(text.split()))
+
+    return ": ".join(parts) or None
 
 
 def _path_segments(path: str) -> list[str]:
