@@ -90,11 +90,13 @@ def build_config_setting_normalizer(val: str) -> Mapping[str, str | Sequence[str
 
 @dataclasses.dataclass
 class PackageFilterPolicy:
-    policy: dataclasses.InitVar[str | list[str] | None]
+    policy: dataclasses.InitVar[str | list[str] | bool | None]
     packages: frozenset[str] = dataclasses.field(init=False)
 
-    def __post_init__(self, policy: str | list[str] | None) -> None:
-        if not policy:
+    def __post_init__(self, policy: str | list[str] | bool | None) -> None:
+        if isinstance(policy, bool):
+            policy = self.normalize(str(policy).lower())
+        elif not policy:
             policy = []
         elif isinstance(policy, str):
             policy = self.normalize(policy)
