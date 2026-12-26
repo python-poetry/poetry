@@ -4969,6 +4969,40 @@ def test_solver_can_resolve_transitive_extras(
     )
 
 
+def test_solver_preserves_markers_for_dependency_extras(
+    solver: Solver, repo: Repository, package: ProjectPackage
+) -> None:
+    package.add_dependency(Factory.create_dependency("pkg-b", ">=1.0"))
+    repo.add_package(
+        PackageInfo(
+            name="pkg-b",
+            version="1.0.0",
+            requires_dist=[
+                "pkg-c[opt]>=1.0; sys_platform == 'darwin'",
+                "pkg-c>=1.0; python_version >= '3.11'",
+            ],
+        ).to_package()
+    )
+    repo.add_package(
+        PackageInfo(
+            name="pkg-c",
+            version="1.0.0",
+            requires_dist=["pkg-d>=1.0; extra == 'opt'"],
+        ).to_package()
+    )
+    repo.add_package(PackageInfo(name="pkg-d", version="1.0.0").to_package())
+
+    solved = solver.solve().get_solved_packages()
+
+    pkg_c_info = next(
+        info for candidate, info in solved.items() if candidate.name == "pkg-c"
+    )
+    marker = pkg_c_info.get_marker({MAIN_GROUP})
+    assert marker.validate({"sys_platform": "darwin", "python_version": "3.10"})
+    assert marker.validate({"sys_platform": "linux", "python_version": "3.11"})
+    assert not marker.validate({"sys_platform": "linux", "python_version": "3.10"})
+
+
 def test_solver_can_resolve_for_packages_with_missing_extras(
     solver: Solver, repo: Repository, package: ProjectPackage
 ) -> None:

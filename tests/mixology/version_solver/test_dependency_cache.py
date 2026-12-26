@@ -120,6 +120,36 @@ def test_solver_dependency_cache_pulls_from_prior_level_cache(
     assert cache._search_for_cached.cache_info().misses == 1
 
 
+def test_solver_dependency_cache_preserves_markers_for_features(
+    repo: Repository, provider: Provider
+) -> None:
+    dependency_bare = Factory.create_dependency(
+        "demo", {"version": ">=0.1.0", "markers": "python_version >= '3.11'"}
+    )
+    dependency_features = Factory.create_dependency(
+        "demo",
+        {
+            "version": ">=0.1.0",
+            "extras": ["foo"],
+            "markers": "sys_platform == 'darwin'",
+        },
+    )
+    add_to_repo(repo, "demo", "1.0.0")
+
+    cache = DependencyCache(provider)
+    cache._search_for_cached.cache_clear()
+
+    cache.search_for(dependency_bare, 0)
+    packages = cache.search_for(dependency_features, 1)
+
+    assert packages[0].dependency.marker == dependency_features.marker
+    assert (
+        packages[0].dependency.transitive_marker
+        == dependency_features.transitive_marker
+    )
+    assert packages[0].dependency.extras == frozenset({"foo"})
+
+
 def test_solver_dependency_cache_respects_subdirectories(
     root: ProjectPackage, provider: Provider, repo: Repository
 ) -> None:

@@ -145,10 +145,14 @@ class DependencyCache:
             self._cached_dependencies_by_level[decision_level].append(key)
 
         if dependency.features and packages:
-            # Use the cached dependency so that a possible explicit source is set.
-            return PackageCollection(
-                packages[0].dependency.with_features(dependency.features), packages
+            # Use the cached dependency so that a possible explicit source is set,
+            # but keep the markers of the dependency being searched.
+            cached_dependency = packages[0].dependency.with_features(
+                dependency.features
             )
+            cached_dependency.marker = dependency.marker
+            cached_dependency.transitive_marker = dependency.transitive_marker
+            return PackageCollection(cached_dependency, packages)
 
         return packages
 
