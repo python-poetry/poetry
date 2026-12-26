@@ -70,7 +70,20 @@ class RequirementsParser:
 
     def parse(self, requirement: str) -> DependencySpec:
         requirement = requirement.strip()
+        specification = self._parse(requirement)
 
+        # Poetry Core tolerates legacy metadata and normalizes >=1.0.* to >=1.0.
+        if "version" in specification and re.search(
+            r"(?:[<>]=?|~=?|\^)\s*[\w.!+-]*\.\*", requirement.partition(";")[0]
+        ):
+            raise ValueError(
+                f"Invalid dependency specification '{requirement}': "
+                "The .* suffix can only be used with == or !=."
+            )
+
+        return specification
+
+    def _parse(self, requirement: str) -> DependencySpec:
         specification = self._parse_pep508(requirement)
 
         if specification is not None:
