@@ -365,6 +365,26 @@ poetry config --local installer.build-config-settings.grpcio \
 
 {{% /note %}}
 
+#### Recovering settings for package names with dots
+
+Older versions of `poetry config` could store settings for `zope.interface` under `zope`.
+Since `zope` is also a valid package name, `poetry config --migrate` cannot tell which
+package you meant. Check the `[installer.build-config-settings]` section of your project's
+`poetry.toml` or your global `config.toml` and back up the file before editing it.
+
+For example, if `CC` was meant for `zope.interface`, check for an existing value under
+`zope-interface` before setting it. Use the intended value and verify the result.
+Omit `--local` for global settings.
+
+```bash
+poetry config --local installer.build-config-settings.zope-interface '{"CC": "gcc"}'
+poetry config --local installer.build-config-settings.zope-interface
+```
+
+Remove only the misplaced options from `zope` in the same file. Use
+`poetry config --local installer.build-config-settings.zope --unset` only if **all**
+of its options were meant for `zope.interface`. Keep any settings that belong to `zope`.
+
 ### `requests.max-retries`
 
 **Type**: `int`
