@@ -110,14 +110,16 @@ def test_short_version_show(tester: CommandTester) -> None:
     assert tester.io.fetch_output() == "1.2.3\n"
 
 
-def test_version_update(tester: CommandTester) -> None:
-    tester.execute("2.0.0")
-    assert tester.io.fetch_output() == "Bumping version from 1.2.3 to 2.0.0\n"
-
-
-def test_short_version_update(tester: CommandTester) -> None:
-    tester.execute("--short 2.0.0")
-    assert tester.io.fetch_output() == "2.0.0\n"
+@pytest.mark.parametrize(
+    "args, expected",
+    [
+        pytest.param("2.0.0", "Bumping version from 1.2.3 to 2.0.0\n", id="normal"),
+        pytest.param("--short 2.0.0", "2.0.0\n", id="short"),
+    ],
+)
+def test_version_update(tester: CommandTester, args: str, expected: str) -> None:
+    tester.execute(args)
+    assert tester.io.fetch_output() == expected
 
 
 def test_phase_version_update(tester: CommandTester) -> None:
