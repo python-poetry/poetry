@@ -4,6 +4,7 @@ import json
 import os
 import re
 
+from copy import deepcopy
 from pathlib import Path
 from typing import TYPE_CHECKING
 from typing import Any
@@ -147,6 +148,102 @@ def test_config_get_from_environment_variable_nested(
             )
 
     assert config.get("virtualenvs.options") == expected
+
+
+def test_config_merges_repositories_from_environment(config: Config) -> None:
+    config.merge(
+        {
+            "repositories": {
+                "foo": {"url": "https://file.example/", "extra": "keep"},
+                "my.repo": {"url": "https://other.example/"},
+            }
+        }
+    )
+    raw = deepcopy(config.raw())
+    with isolated_environment(
+        {
+            "POETRY_REPOSITORIES_FOO_URL": "https://override.example/",
+            "POETRY_REPOSITORIES_BAR_URL": "https://bar.example/",
+        }
+    ):
+        expected = {
+            "foo": {"url": "https://override.example/", "extra": "keep"},
+            "my.repo": {"url": "https://other.example/"},
+            "bar": {"url": "https://bar.example/"},
+        }
+        assert config.get("repositories") == expected
+        assert config.get(["repositories", "foo"]) == expected["foo"]
+        assert config.get(["repositories", "foo", "url"]) == expected["foo"]["url"]
+        assert config.all()["repositories"] == expected
+        assert config.raw() == raw
+
+    assert config.get("repositories") == raw["repositories"]
+    assert config.get("repositories.bar") is None
+
+
+def test_config_get_environment_only_repository(config: Config) -> None:
+    os.environ["POETRY_REPOSITORIES_BAR_URL"] = "https://bar.example/"
+    expected = {"url": "https://bar.example/"}
+    assert config.get(["repositories", "bar"]) == expected
+    assert config.get("repositories.bar") == expected
+    assert config.get("repositories.unknown") is None
+    assert config.get("repositories.unknown", {}) == {}
+
+
+def test_config_all_environment_only_repositories(config: Config) -> None:
+    config.merge({"host": "repo.example"})
+    os.environ["POETRY_REPOSITORIES_REPO1_URL"] = "https://{host}/"
+    os.environ["POETRY_REPOSITORIES_REPO1_URL_URL"] = "https://second.example/"
+    os.environ["POETRY_REPOSITORIES_FOO_URL_EXTRA"] = "https://ignored.example/"
+
+    expected = {
+        "repo1": {"url": "https://repo.example/"},
+        "repo1-url": {"url": "https://second.example/"},
+    }
+    assert config.all()["repositories"] == expected
+    assert config.get("repositories") == expected
+    assert config.get("repositories.repo1.url") == expected["repo1"]["url"]
+    assert "repositories" not in config.raw()
+
+
+@pytest.mark.parametrize("name", ["my-repo", "my_repo"])
+def test_config_preserves_repository_name_from_file(config: Config, name: str) -> None:
+    config.merge({"repositories": {name: {"extra": "keep"}}})
+    os.environ["POETRY_REPOSITORIES_MY_REPO_URL"] = "https://repo.example/"
+
+    expected = {"url": "https://repo.example/", "extra": "keep"}
+    assert config.get("repositories") == {name: expected}
+    assert config.get(["repositories", name]) == expected
+    assert config.all()["repositories"] == {name: expected}
+
+
+def test_config_missing_repositories(config: Config) -> None:
+    assert config.get("repositories") is None
+    assert config.get("repositories", {}) == {}
+    assert config.get("repositories", "{cache-dir}") == config.get("cache-dir")
+    assert "repositories" not in config.all()
+
+
+def test_config_repositories_without_environment() -> None:
+    config = Config(use_environment=False)
+    repositories = {"foo": {"url": "https://file.example/"}}
+    config.merge({"repositories": repositories})
+    os.environ["POETRY_REPOSITORIES_FOO_URL"] = "https://override.example/"
+    os.environ["POETRY_REPOSITORIES_BAR_URL"] = "https://bar.example/"
+
+    assert config.get("repositories") == repositories
+    assert config.get("repositories.foo.url") == "https://file.example/"
+    assert config.get("repositories.bar") is None
+    assert config.all()["repositories"] == repositories
+
+
+def test_config_all_build_config_settings_from_environment(config: Config) -> None:
+    os.environ["POETRY_INSTALLER_BUILD_CONFIG_SETTINGS_DEMO"] = '{"build.option":"x"}'
+
+    assert config.all()["installer"]["build-config-settings"] == {
+        "demo": {"build.option": "x"}
+    }
+    assert config.raw()["installer"]["build-config-settings"] == {}
 
 
 @pytest.mark.parametrize(
