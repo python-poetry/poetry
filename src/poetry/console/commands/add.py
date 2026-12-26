@@ -299,18 +299,18 @@ The add command adds required packages to your <comment>pyproject.toml</> and in
                 self.line_error("\nNo changes were applied.")
                 return 1
 
-            with contextlib.suppress(ValueError):
-                self.poetry.package.dependency_group(group).remove_dependency(
-                    constraint_name
-                )
-
             dependency = Factory.create_dependency(
                 constraint_name,
                 constraint,
                 groups=[group],
                 root_dir=self.poetry.file.path.parent,
             )
-            self.poetry.package.add_dependency(dependency)
+            if not use_project_section:
+                with contextlib.suppress(ValueError):
+                    self.poetry.package.dependency_group(group).remove_dependency(
+                        constraint_name
+                    )
+                self.poetry.package.add_dependency(dependency)
 
             if use_project_section or use_groups_section:
                 pep_section = (
@@ -346,10 +346,8 @@ The add command adds required packages to your <comment>pyproject.toml</> and in
                 else:
                     poetry_section[constraint_name] = poetry_constraint
 
-            if optional:
+            if optional and not use_project_section:
                 extra_name = canonicalize_name(optional)
-                # _in_extras must be set after converting the dependency to PEP 508
-                # and adding it to the project section to avoid a redundant extra marker
                 dependency._in_extras = [extra_name]
                 self._add_dependency_to_extras(dependency, extra_name)
 
@@ -372,6 +370,19 @@ The add command adds required packages to your <comment>pyproject.toml</> and in
 
         if groups_content and group != MAIN_GROUP:
             content.install(("dependency-groups", group), groups_content[group])
+
+        if use_project_section:
+            # The same package can be listed in [project.dependencies] and in several
+            # extras, and only one of these entries has been changed. Thus, we cannot
+            # just replace the dependency by name in the package. Reload the main
+            # dependencies so that we lock exactly what is written to pyproject.toml.
+            Factory._configure_package_dependencies(
+                package=self.poetry.package,
+                project=project_content,
+                tool_poetry=content.get("tool", {}).get("poetry", {}),
+                dependency_groups={},
+                with_groups=False,
+            )
 
         self.poetry.locker.set_pyproject_data(content)
         self.installer.set_locker(self.poetry.locker)
