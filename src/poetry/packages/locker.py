@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import re
 import tomllib
 import warnings
@@ -31,6 +30,7 @@ from poetry.__version__ import __version__
 from poetry.packages.transitive_package_info import TransitivePackageInfo
 from poetry.packages.transitive_package_info import group_sort_key
 from poetry.toml.file import TOMLFile
+from poetry.utils.helpers import get_relative_path
 
 
 if TYPE_CHECKING:
@@ -623,11 +623,9 @@ class Locker:
             url = package.source_url
             if package.source_type in ["file", "directory"]:
                 # The lock file should only store paths relative to the root project
-                url = Path(
-                    os.path.relpath(
-                        Path(url).resolve(),
-                        Path(self.lock.parent).resolve(),
-                    )
+                # (unless there is no relative path, e.g. to another drive on Windows).
+                url = get_relative_path(
+                    Path(url).resolve(), Path(self.lock.parent).resolve()
                 ).as_posix()
 
             data["source"] = Table.section()

@@ -1828,6 +1828,26 @@ content-hash = "115cf985d932e9bf5f540555bbdd75decbb62cac81e399375fc19f6277f8c1d8
             assert content == expected
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows drives")
+@pytest.mark.parametrize("source_type", ["file", "directory"])
+def test_lock_file_keeps_absolute_path_on_different_drive(
+    locker: Locker,
+    root: ProjectPackage,
+    transitive_info: TransitivePackageInfo,
+    source_type: str,
+) -> None:
+    drive = "Y:" if locker.lock.drive.upper() == "Z:" else "Z:"
+    source_url = f"{drive}/libs/local-package"
+    package_local = Package(
+        "local-package", "1.2.3", source_type=source_type, source_url=source_url
+    )
+
+    locker.set_lock_data(root, {package_local: transitive_info})
+
+    assert locker.lock_data["package"][0]["source"]["url"] == source_url
+    assert locker.locked_repository().packages[0].source_url == source_url
+
+
 def test_lockfile_is_not_rewritten_if_only_poetry_version_changed(
     locker: Locker, root: ProjectPackage
 ) -> None:

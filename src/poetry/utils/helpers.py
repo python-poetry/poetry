@@ -115,12 +115,25 @@ def merge_dicts(d1: dict[str, Any], d2: dict[str, Any]) -> None:
             d1[k] = d2[k]
 
 
+def get_relative_path(path: str | Path, root: Path) -> Path:
+    """
+    Return the path relative to root.
+
+    On Windows, there is no relative path between different drives or network shares.
+    In this case, the path is returned unchanged.
+    """
+    try:
+        return Path(os.path.relpath(path, root))
+    except ValueError:
+        return Path(path)
+
+
 def get_package_version_display_string(
     package: Package, root: Path | None = None
 ) -> str:
     if package.source_type in ["file", "directory"] and root:
         assert package.source_url is not None
-        path = Path(os.path.relpath(package.source_url, root)).as_posix()
+        path = get_relative_path(package.source_url, root).as_posix()
         return f"{package.version} {path}"
 
     pretty_version: str = package.full_pretty_version

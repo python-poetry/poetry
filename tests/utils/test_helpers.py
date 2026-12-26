@@ -9,6 +9,8 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from poetry.core.packages.package import Package
+
 from poetry.utils._compat import WINDOWS
 from poetry.utils.download import Downloader
 from poetry.utils.download import HTTPRangeRequestSupportedError
@@ -18,6 +20,7 @@ from poetry.utils.helpers import ensure_path
 from poetry.utils.helpers import extractall
 from poetry.utils.helpers import get_file_hash
 from poetry.utils.helpers import get_highest_priority_hash_type
+from poetry.utils.helpers import get_package_version_display_string
 from poetry.utils.helpers import merge_dicts
 
 
@@ -128,6 +131,26 @@ def test_guaranteed_hash(
 )
 def test_highest_priority_hash_type(hash_types: set[str], expected: str | None) -> None:
     assert get_highest_priority_hash_type(hash_types, "Blah") == expected
+
+
+@pytest.mark.parametrize(
+    ("source_url", "expected"),
+    [
+        ("C:/projects/libs/foo", "1.0 ../libs/foo"),
+        ("D:/libs/foo", "1.0 D:/libs/foo"),
+        ("//server/share/libs/foo", "1.0 //server/share/libs/foo"),
+    ],
+)
+@pytest.mark.skipif(not WINDOWS, reason="Windows drives")
+def test_get_package_version_display_string_different_drive(
+    source_url: str, expected: str
+) -> None:
+    package = Package("foo", "1.0", source_type="directory", source_url=source_url)
+
+    assert (
+        get_package_version_display_string(package, root=Path("C:/projects/app"))
+        == expected
+    )
 
 
 def test_ensure_path_converts_string(tmp_path: Path) -> None:
