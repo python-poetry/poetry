@@ -269,11 +269,11 @@ class PasswordManager:
     def delete_http_password(self, repo_name: str) -> None:
         auth = self.get_http_auth(repo_name)
 
-        if auth.username is None:
+        if auth.username is None and auth.password is None:
             return
 
         with suppress(PoetryKeyringError):
-            self.keyring.delete_password(repo_name, auth.username)
+            self.keyring.delete_password(repo_name, auth.username or "")
 
         self._config.auth_config_source.remove_property(["http-basic", repo_name])
 
