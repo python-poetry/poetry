@@ -55,8 +55,9 @@ if TYPE_CHECKING:
 
 
 def _package_get_name(package: Package) -> str | None:
-    if url := package.repository_url:
-        return Git.get_name_from_source_url(url)
+    if url := package.source_url:
+        # Names that only differ in case share a directory on some file systems.
+        return Git.get_name_from_source_url(url).casefold()
     return None
 
 
@@ -189,9 +190,18 @@ class Executor:
                 #
                 # We need to explicitly check source type here, see:
                 # https://github.com/python-poetry/poetry-core/pull/98
-                is_parallel_unsafe = operation.job_type == "uninstall" or (
-                    operation.package.develop
-                    and operation.package.source_type in {"directory", "git"}
+                is_parallel_unsafe = (
+                    operation.job_type == "uninstall"
+                    or (
+                        operation.package.develop
+                        and operation.package.source_type in {"directory", "git"}
+                    )
+                    # Removing the old version deletes a source directory
+                    # that another git operation may be using.
+                    or (
+                        isinstance(operation, Update)
+                        and operation.initial_package.source_type == "git"
+                    )
                 )
                 # Skipped operations are safe to execute in parallel
                 if operation.skipped:
