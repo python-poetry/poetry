@@ -24,6 +24,34 @@ _PACKAGE_BAZ.add_dependency(Factory.create_dependency("quix", "*"))
 _PACKAGE_QUIX = Package("quix", "0.5.0")
 _PACKAGE_QUIX.add_dependency(Factory.create_dependency("baz", "*"))
 
+# multiple versions of the same package with different transitive dependencies (#9634)
+_PACKAGE_SPHINX_7 = Package("sphinx", "7.4.7")
+_PACKAGE_SPHINX_7.add_dependency(
+    Factory.create_dependency("importlib-metadata", ">=6.0")
+)
+_PACKAGE_SPHINX_8 = Package("sphinx", "8.0.0")
+_PACKAGE_IMPORTLIB_METADATA = Package("importlib-metadata", "8.0.0")
+
+_PACKAGE_MULTI_A1 = Package("a", "1.0.0")
+_PACKAGE_MULTI_A1.add_dependency(Factory.create_dependency("b", "*"))
+_PACKAGE_MULTI_A2 = Package("a", "2.0.0")
+_PACKAGE_MULTI_A2.add_dependency(Factory.create_dependency("c", "*"))
+_PACKAGE_MULTI_B1 = Package("b", "1.0.0")
+_PACKAGE_MULTI_B1.add_dependency(Factory.create_dependency("d", "*"))
+_PACKAGE_MULTI_B2 = Package("b", "2.0.0")
+_PACKAGE_MULTI_C = Package("c", "1.0.0")
+_PACKAGE_MULTI_D = Package("d", "1.0.0")
+_PACKAGE_MULTI_D.add_dependency(Factory.create_dependency("a", "*"))
+
+_PACKAGE_VARIANT_1 = Package(
+    "variant", "1.0.0", source_type="url", source_url="https://example.org/a.whl"
+)
+_PACKAGE_VARIANT_1.add_dependency(Factory.create_dependency("foo", "*"))
+_PACKAGE_VARIANT_2 = Package(
+    "variant", "1.0.0", source_type="url", source_url="https://example.org/b.whl"
+)
+_PACKAGE_VARIANT_2.add_dependency(Factory.create_dependency("spam", "*"))
+
 
 @pytest.mark.parametrize(
     ["packages", "extras", "extra_names", "expected_extra_package_names"],
@@ -60,6 +88,40 @@ _PACKAGE_QUIX.add_dependency(Factory.create_dependency("baz", "*"))
             {"group0": ["baz"], "group1": ["quix"]},
             ["group0", "group1"],
             {"baz", "quix"},
+        ),
+        # Multiple versions of the same package must all be traversed (#9634)
+        (
+            [_PACKAGE_SPHINX_7, _PACKAGE_SPHINX_8, _PACKAGE_IMPORTLIB_METADATA],
+            {"sphinx": ["sphinx"]},
+            ["sphinx"],
+            {"sphinx", "importlib-metadata"},
+        ),
+        (
+            [_PACKAGE_SPHINX_8, _PACKAGE_SPHINX_7, _PACKAGE_IMPORTLIB_METADATA],
+            {"sphinx": ["sphinx"]},
+            ["sphinx"],
+            {"sphinx", "importlib-metadata"},
+        ),
+        # Multi-version traversal across multiple levels with cycles
+        (
+            [
+                _PACKAGE_MULTI_A1,
+                _PACKAGE_MULTI_A2,
+                _PACKAGE_MULTI_B1,
+                _PACKAGE_MULTI_B2,
+                _PACKAGE_MULTI_C,
+                _PACKAGE_MULTI_D,
+            ],
+            {"ex": ["a"]},
+            ["ex"],
+            {"a", "b", "c", "d"},
+        ),
+        # Multiple entries sharing the same name and version from different sources
+        (
+            [_PACKAGE_VARIANT_1, _PACKAGE_VARIANT_2, _PACKAGE_FOO, _PACKAGE_SPAM],
+            {"ex": ["variant"]},
+            ["ex"],
+            {"variant", "foo", "spam"},
         ),
     ],
 )

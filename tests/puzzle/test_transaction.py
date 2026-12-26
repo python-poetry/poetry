@@ -607,3 +607,40 @@ def test_calculate_operations_extras_no_redundant_uninstall(extra: str) -> None:
         ),
         ops,
     )
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_calculate_operations_extras_multiple_versions(reverse: bool) -> None:
+    extra_name = canonicalize_name("sphinx")
+    package = ProjectPackage("root", "1.0")
+    dep_sphinx = Dependency("sphinx", "*", optional=True)
+    dep_sphinx._in_extras = [extra_name]
+    package.add_dependency(dep_sphinx)
+    package.extras = {extra_name: [dep_sphinx]}
+
+    sphinx_7 = Package("sphinx", "7.4.7")
+    sphinx_7.optional = True
+    sphinx_7.add_dependency(Dependency("importlib-metadata", ">=6.0"))
+    sphinx_8 = Package("sphinx", "8.0.0")
+    sphinx_8.optional = True
+    importlib_metadata = Package("importlib-metadata", "8.0.0")
+    importlib_metadata.optional = True
+
+    entries = [
+        (sphinx_7, get_transitive_info(1)),
+        (sphinx_8, get_transitive_info(1)),
+        (importlib_metadata, get_transitive_info(2)),
+    ]
+    if reverse:
+        entries.reverse()
+
+    transaction = Transaction([], dict(entries), [], package)
+
+    check_operations(
+        transaction.calculate_operations(extras={extra_name}),
+        [
+            {"job": "install", "package": importlib_metadata},
+            {"job": "install", "package": sphinx_7},
+            {"job": "install", "package": sphinx_8},
+        ],
+    )
