@@ -210,10 +210,15 @@ class Authenticator:
         return url
 
     def request(
-        self, method: str, url: str, raise_for_status: bool = True, **kwargs: Any
+        self,
+        method: str,
+        url: str,
+        raise_for_status: bool = True,
+        repository_name: str | None = None,
+        **kwargs: Any,
     ) -> requests.Response:
         headers = kwargs.get("headers")
-        credential = self.get_credentials_for_url(url)
+        credential = self.get_credentials_for_url(url, repository_name)
 
         auth = None
         if credential.username is not None or credential.password is not None:
@@ -306,8 +311,10 @@ class Authenticator:
 
         return 0.5 * attempt
 
-    def get(self, url: str, **kwargs: Any) -> requests.Response:
-        return self.request("get", url, **kwargs)
+    def get(
+        self, url: str, *, repository_name: str | None = None, **kwargs: Any
+    ) -> requests.Response:
+        return self.request("get", url, repository_name=repository_name, **kwargs)
 
     def head(self, url: str, **kwargs: Any) -> requests.Response:
         kwargs.setdefault("allow_redirects", False)
@@ -319,9 +326,9 @@ class Authenticator:
     def _get_credentials_for_repository(
         self, repository: AuthenticatorRepositoryConfig
     ) -> HTTPAuthCredential:
-        # cache repository credentials by repository url to avoid multiple keyring
-        # backend queries when packages are being downloaded from the same source
-        key = repository.url
+        # Cache by name because repositories may share a URL but use different
+        # credentials.
+        key = repository.name
 
         if key not in self._credentials:
             self._credentials[key] = repository.get_http_credentials(
@@ -365,9 +372,20 @@ class Authenticator:
 
         return self._credentials[key]
 
-    def get_credentials_for_url(self, url: str) -> HTTPAuthCredential:
+    def get_credentials_for_url(
+        self, url: str, repository_name: str | None = None
+    ) -> HTTPAuthCredential:
         parsed_url = urllib.parse.urlsplit(url)
         netloc = parsed_url.netloc
+
+        if repository_name:
+            repository = self.configured_repositories.get(repository_name)
+            if (
+                repository is not None
+                and repository.netloc == netloc
+                and not (repository.scheme == "https" and parsed_url.scheme != "https")
+            ):
+                return self._get_credentials_for_repository(repository)
 
         if url not in self._credentials:
             if "@" not in netloc:
