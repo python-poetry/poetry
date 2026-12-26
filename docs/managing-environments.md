@@ -185,8 +185,9 @@ poetry env remove 3.7
 poetry env remove test-O3eWbxRl-py3.7
 ```
 
-If an environment's Python interpreter is no longer available, use the full
-environment name shown by `poetry env list` (for example, `test-O3eWbxRl-py3.7`).
+If a cached virtual environment's Python interpreter is no longer available, use
+the full name shown by `poetry env list` (for example, `test-O3eWbxRl-py3.7`).
+This removes only the named environment, even if the project also has a `.venv`.
 
 You can delete more than one environment at a time.
 

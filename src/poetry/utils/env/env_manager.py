@@ -298,14 +298,14 @@ class EnvManager:
             for venv in venvs:
                 if venv.path.name == python:
                     # Exact virtualenv name
+                    self.remove_venv(venv.path)
+
                     if self.envs_file.exists():
                         # The interpreter may be missing or resolve to a different
                         # Python on PATH. Use the same version key as activate().
                         minor = venv.path.name.removeprefix(f"{self.base_env_name}-py")
                         if minor:
                             self.envs_file.remove_section(self.base_env_name, minor)
-
-                    self.remove_venv(venv.path)
 
                     return venv
 
