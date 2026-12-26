@@ -562,18 +562,10 @@ class Executor:
         self._io.write_line("")
 
     def _execute_install(self, operation: Install | Update) -> int:
-        status_code = self._install(operation)
-
-        self._save_url_reference(operation)
-
-        return status_code
+        return self._install(operation)
 
     def _execute_update(self, operation: Install | Update) -> int:
-        status_code = self._update(operation)
-
-        self._save_url_reference(operation)
-
-        return status_code
+        return self._update(operation)
 
     def _execute_uninstall(self, operation: Uninstall) -> int:
         op_msg = self.get_operation_message(operation)
@@ -585,9 +577,10 @@ class Executor:
     def _install(self, operation: Install | Update) -> int:
         package = operation.package
 
+        git_checkout = None
         cleanup_archive: bool = False
         if package.source_type == "git":
-            archive = self._prepare_git_archive(operation)
+            archive, git_checkout = self._prepare_git_archive(operation)
             cleanup_archive = operation.package.develop
         elif package.source_type == "file":
             archive = self._prepare_archive(operation)
@@ -621,6 +614,7 @@ class Executor:
             if cleanup_archive:
                 archive.unlink()
 
+        self._save_url_reference(package, git_checkout=git_checkout)
         return 0
 
     def _update(self, operation: Install | Update) -> int:
@@ -650,7 +644,11 @@ class Executor:
             raise
 
     def _prepare_archive(
-        self, operation: Install | Update, *, output_dir: Path | None = None
+        self,
+        operation: Install | Update,
+        *,
+        source: Path | None = None,
+        output_dir: Path | None = None,
     ) -> Path:
         package = operation.package
         operation_message = self.get_operation_message(operation)
@@ -662,10 +660,10 @@ class Executor:
         self._write(operation, message)
 
         assert package.source_url is not None
-        archive = Path(package.source_url)
+        archive = source if source is not None else Path(package.source_url)
         if package.source_subdirectory:
             archive = archive / package.source_subdirectory
-        if not Path(package.source_url).is_absolute() and package.root_dir:
+        if not archive.is_absolute() and package.root_dir:
             archive = package.root_dir / archive
 
         self._populate_hashes_dict(archive, package)
@@ -679,7 +677,9 @@ class Executor:
             build_constraints=self._build_constraints.get(name),
         )
 
-    def _prepare_git_archive(self, operation: Install | Update) -> Path:
+    def _prepare_git_archive(
+        self, operation: Install | Update
+    ) -> tuple[Path, Path | None]:
         package = operation.package
         assert package.source_url is not None
 
@@ -693,7 +693,7 @@ class Executor:
                 env=self._env,
             )
             if cached_archive is not None:
-                return cached_archive
+                return cached_archive, None
 
         operation_message = self.get_operation_message(operation)
 
@@ -708,33 +708,26 @@ class Executor:
             revision=package.source_resolved_reference or package.source_reference,
         )
 
-        # Now we just need to install from the source directory
-        original_url = package.source_url
-        package._source_url = str(source.path)
+        checkout = Path(source.path)
 
         output_dir = None
         if package.source_resolved_reference and not package.develop:
             output_dir = self._artifact_cache.get_cache_directory_for_git(
-                original_url,
+                package.source_url,
                 package.source_resolved_reference,
                 package.source_subdirectory,
             )
 
-        try:
-            archive = self._prepare_archive(operation, output_dir=output_dir)
-        except Exception:
-            # always reset source_url in case of an error for correct output
-            package._source_url = original_url
-            raise
-        if not package.develop:
-            package._source_url = original_url
+        archive = self._prepare_archive(
+            operation, source=checkout, output_dir=output_dir
+        )
 
         if output_dir is not None and output_dir.is_dir():
             # Mark directories with cached git packages, to distinguish from
             # "normal" cache
             (output_dir / ".created_from_git_dependency").touch()
 
-        return archive
+        return archive, checkout
 
     def _download(self, operation: Install | Update) -> Path:
         link = self._chooser.choose_for(operation.package)
@@ -881,15 +874,12 @@ class Executor:
             not operation.skipped or self._dry_run or self._verbose or not self._enabled
         )
 
-    def _save_url_reference(self, operation: Operation) -> None:
+    def _save_url_reference(
+        self, package: Package, *, git_checkout: Path | None
+    ) -> None:
         """
         Create and store a PEP-610 `direct_url.json` file, if needed.
         """
-        if operation.job_type not in {"install", "update"}:
-            return
-
-        package = operation.package
-
         if not package.source_url or package.source_type == "legacy":
             return
 
@@ -898,7 +888,7 @@ class Executor:
         if package.source_type == "git" and not package.develop:
             url_reference = self._create_git_url_reference(package)
         elif package.source_type in ("directory", "git"):
-            url_reference = self._create_directory_url_reference(package)
+            url_reference = self._create_directory_url_reference(package, git_checkout)
         elif package.source_type == "url":
             url_reference = self._create_url_url_reference(package)
         elif package.source_type == "file":
@@ -948,7 +938,9 @@ class Executor:
             "archive_info": archive_info,
         }
 
-    def _create_directory_url_reference(self, package: Package) -> dict[str, Any]:
+    def _create_directory_url_reference(
+        self, package: Package, directory: Path | None = None
+    ) -> dict[str, Any]:
         dir_info = {}
 
         if package.develop:
@@ -956,12 +948,12 @@ class Executor:
 
         assert package.source_url is not None
         return {
-            "url": self._path_to_file_url(package.source_url),
+            "url": self._path_to_file_url(directory or package.source_url),
             "dir_info": dir_info,
         }
 
     @staticmethod
-    def _path_to_file_url(path: str) -> str:
+    def _path_to_file_url(path: Path | str) -> str:
         source = Path(path)
         if not source.is_absolute():
             source = source.resolve()

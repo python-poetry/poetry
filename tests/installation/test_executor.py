@@ -1296,6 +1296,9 @@ def test_executor_should_write_pep610_url_references_for_git(
         assert (prepare_spy.spy_return.parent / ".created_from_git_dependency").exists()
 
 
+@pytest.mark.parametrize(
+    ("repository", "subdirectory"), [("demo", None), ("subdirectories", "two")]
+)
 def test_executor_should_write_pep610_url_references_for_editable_git(
     tmp_venv: VirtualEnv,
     pool: RepositoryPool,
@@ -1304,10 +1307,12 @@ def test_executor_should_write_pep610_url_references_for_editable_git(
     io: BufferedIO,
     wheel: Path,
     mocker: MockerFixture,
-    fixture_dir: FixtureDirGetter,
+    repository: str,
+    subdirectory: str | None,
 ) -> None:
     source_resolved_reference = "123456"
-    source_url = "https://github.com/demo/demo.git"
+    source_url = f"https://github.com/demo/{repository}.git"
+    checkout = tmp_venv.path / "src" / repository
 
     package = Package(
         "demo",
@@ -1316,6 +1321,7 @@ def test_executor_should_write_pep610_url_references_for_editable_git(
         source_reference="master",
         source_resolved_reference=source_resolved_reference,
         source_url=source_url,
+        source_subdirectory=subdirectory,
         develop=True,
     )
 
@@ -1326,19 +1332,22 @@ def test_executor_should_write_pep610_url_references_for_editable_git(
 
     executor = Executor(tmp_venv, pool, config, io)
     executor._chef = chef
-    executor.execute([Install(package)])
-    assert package.source_url is not None
+    assert executor.execute([Install(package)]) == 0
+    assert package.source_url == source_url
     verify_installed_distribution(
         tmp_venv,
         package,
         {
             "dir_info": {"editable": True},
-            "url": Path(package.source_url).as_uri(),
+            "url": checkout.as_uri(),
         },
     )
 
     cache_spy.assert_not_called()
     prepare_spy.assert_called_once()
+    assert prepare_spy.call_args.args[0] == (
+        checkout / subdirectory if subdirectory else checkout
+    )
     assert not prepare_spy.spy_return.exists(), "editable git should not be cached"
     assert not (prepare_spy.spy_return.parent / ".created_from_git_dependency").exists()
 
