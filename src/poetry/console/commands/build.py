@@ -83,6 +83,7 @@ class BuildHandler:
         Determines if an isolated build is required.
 
         An isolated build is required if:
+        - The build backend is not the installed `poetry-core` backend.
         - The package has a build script.
         - There are multiple build system dependencies.
         - The build dependency is not `poetry-core`.
@@ -91,7 +92,8 @@ class BuildHandler:
 
         :returns: True if an isolated build is required, False otherwise.
         """
-        if not self._has_build_backend_defined():
+        build_system = self.poetry.pyproject.data.get("build-system", {})
+        if "build-backend" not in build_system:
             self.io.write_error_line(
                 "<warning><b>WARNING</>: No build backend defined. Please define one in the <c1>pyproject.toml</>.\n"
                 "Falling back to using the built-in `poetry-core` version.\n"
@@ -101,7 +103,9 @@ class BuildHandler:
             return False
 
         if (
-            self.poetry.package.build_script
+            build_system["build-backend"] != "poetry.core.masonry.api"
+            or build_system.get("backend-path")
+            or self.poetry.package.build_script
             or len(self.poetry.build_system_dependencies) != 1
         ):
             return True
@@ -122,9 +126,6 @@ class BuildHandler:
             return self._isolated_build
 
         return self._build
-
-    def _has_build_backend_defined(self) -> bool:
-        return "build-backend" in self.poetry.pyproject.data.get("build-system", {})
 
     def build(self, options: BuildOptions) -> int:
         if not self.poetry.is_package_mode:

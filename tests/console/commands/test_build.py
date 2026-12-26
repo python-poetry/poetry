@@ -265,6 +265,8 @@ def test_prepare_formats(fmt: str | None, expected_formats: list[str]) -> None:
     [
         ("core_in_range", False),
         ("core_not_in_range", True),
+        ("custom_backend", True),
+        ("in_tree_backend", True),
         ("has_build_script", True),
         ("multiple_build_deps", True),
         ("no_core", True),
