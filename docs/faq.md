@@ -266,6 +266,27 @@ The two key options we are using here are `--no-root` (skips installing the proj
 [More information on the options available for `poetry install`]({{< relref "cli#install" >}}).
 
 
+### Is it safe to run Poetry in an untrusted project?
+
+No. Poetry trusts the project it is run in, and any command,
+including seemingly read-only ones such as `poetry --version` or `poetry show`,
+may execute code controlled by that project. For example:
+
+- `.poetry/plugins` can contain plugins that are loaded by almost every command.
+- `pyproject.toml` can require plugins, define a build backend or a build script,
+  and choose dependencies and package sources.
+- Dependencies can execute code when they are built,
+  which may already happen when running `poetry lock`.
+- `poetry.toml` can change Poetry's configuration, for example,
+  the location of the cache and virtual environments.
+- `.venv` can contain a manipulated Python interpreter.
+
+This list is not exhaustive, and options like `--no-plugins` do not make it safe.
+
+Review the project, including hidden files, before running Poetry, or use an isolated environment
+without access to credentials, such as a disposable container or virtual machine.
+
+
 ### My requests are timing out!
 
 Poetry's default HTTP request timeout is 15 seconds, the same as `pip`.

@@ -192,6 +192,14 @@ Defaults to one of the following directories:
 - Windows: `C:\Users\<username>\AppData\Local\pypoetry\Cache`
 - Unix:    `~/.cache/pypoetry`
 
+{{% warning %}}
+Poetry trusts the contents of its cache directory.
+Do not share it with untrusted users.
+In CI, make sure that jobs running untrusted code cannot write to a cache
+that is restored by trusted jobs, and avoid restoring caches in jobs
+that publish packages or have access to sensitive credentials.
+{{% /warning %}}
+
 ### `data-dir`
 
 **Type**: `string`
