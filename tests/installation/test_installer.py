@@ -3441,3 +3441,60 @@ def test_partial_update_preserves_installed_extra_variant(
     else:
         assert installer.executor.updates == []
     assert installer.executor.removals == []
+
+
+@pytest.mark.parametrize("platform", ["darwin", "linux"])
+def test_partial_update_with_same_build_on_two_indexes(
+    installer: Installer,
+    installed: CustomInstalledRepository,
+    package: ProjectPackage,
+    pool: RepositoryPool,
+    repo: Repository,
+    locker: Locker,
+    env: NullEnv,
+    platform: str,
+) -> None:
+    env.marker_env["sys_platform"] = platform
+    repo.add_package(get_package("torch", "2.6.0+cpu"))
+    package.add_dependency(
+        Factory.create_dependency(
+            "torch", {"version": "2.6.0+cpu", "markers": "extra != 'cuda'"}
+        )
+    )
+    deps = []
+    for name, condition in [("mirror-a", "=="), ("mirror-b", "!=")]:
+        index = Repository(name)
+        pool.add_repository(index)
+        index.add_package(
+            Package(
+                "torch",
+                "2.6.0+cuda",
+                source_type="legacy",
+                source_url=f"https://{name}.example.org/simple",
+                source_reference=name,
+            )
+        )
+        dep = Factory.create_dependency(
+            "torch",
+            {
+                "version": "2.6.0+cuda",
+                "markers": f"extra == 'cuda' and sys_platform {condition} 'darwin'",
+                "source": name,
+            },
+        )
+        package.add_dependency(dep)
+        deps.append(dep)
+    package.extras = {canonicalize_name("cuda"): deps}
+    installed.add_package(get_package("torch", "2.6.0+cuda"))
+    installer.extras(["cuda"])
+    assert installer.run() == 0
+    locker.locked()
+
+    installer.extras([])
+    package.add_dependency(get_dependency("other", "1.0"))
+    repo.add_package(get_package("other", "1.0"))
+    installer.whitelist(["other"])
+    assert installer.run() == 0
+    assert isinstance(installer.executor, TestExecutor)
+    assert installer.executor.installations == [get_package("other", "1.0")]
+    assert installer.executor.updates == []
