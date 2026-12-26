@@ -13,6 +13,25 @@ if TYPE_CHECKING:
     from cleo.io.inputs.option import Option
 
 
+def build_output_dir_args(dist_dir: str) -> str:
+    r"""
+    Return the `--output` argument handed to the `build` command.
+
+    The argument string is parsed by cleo's own tokenizer, so the directory is
+    quoted to be kept as a single argument (it may contain spaces). Inside the
+    quotes, a backslash escapes the next character: a directory that still ends
+    with a separator (e.g. a Windows root passed as `--dist-dir C:\`) would
+    escape the closing quote and leave a literal quote in the path (see #11199).
+    Dropping the separator is not an option for a drive or share root, so a `.`
+    is appended instead, which denotes the same directory.
+    """
+    escaped_dist_dir = str(Path(dist_dir)).replace('"', '\\"')
+    if escaped_dist_dir.endswith("\\"):
+        escaped_dist_dir += "."
+
+    return f'--output "{escaped_dist_dir}"'
+
+
 class PublishCommand(Command):
     name = "publish"
     description = "Publishes a package to a remote repository."
@@ -88,11 +107,7 @@ the config command.
                         f"ready for publishing in {dist_dir}. Build anyway!</warning>"
                     )
 
-            # The build command is called with an argument string that cleo parses
-            # using its own tokenizer, so the output directory has to be quoted to
-            # be kept as a single argument (e.g. it may contain spaces).
-            escaped_dist_dir = dist_dir.replace('"', '\\"')
-            exit_code = self.call("build", args=f'--output "{escaped_dist_dir}"')
+            exit_code = self.call("build", args=build_output_dir_args(dist_dir))
             if exit_code:
                 return exit_code
 
