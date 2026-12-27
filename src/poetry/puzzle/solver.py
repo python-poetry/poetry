@@ -528,7 +528,11 @@ def merge_override_packages(
                     ).union(override_marker.intersect(marker))
         for duplicate_package, _, _ in remaining:
             for dep in duplicate_package.requires:
-                if dep not in package.requires:
+                # The same requirement can apply under different markers.
+                if not any(
+                    existing == dep and existing.marker == dep.marker
+                    for existing in package.requires
+                ):
                     package.add_dependency(dep)
     return result
 

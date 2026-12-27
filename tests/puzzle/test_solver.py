@@ -2507,6 +2507,43 @@ def test_solver_conditional_transitive_conflict_without_root_requirement(
     )
 
 
+def test_solver_keeps_same_requirement_under_different_markers_when_split(
+    solver: Solver, repo: Repository, package: ProjectPackage, io: NullIO
+) -> None:
+    """
+    The requirements of the root package on "gate" split the solve by platform,
+    so that each run only sees one of the requirements of "a" on "t".
+    """
+    for version, platform in (("1.0", "linux"), ("2.0", "win32")):
+        package.add_dependency(
+            get_dependency("gate", {"version": version, "platform": platform})
+        )
+        repo.add_package(get_package("gate", version))
+    package.add_dependency(get_dependency("a", "*"))
+    package_a = get_package("a", "1.0")
+    for platform in ("linux", "win32"):
+        package_a.add_dependency(
+            get_dependency("t", {"version": "1.0", "platform": platform})
+        )
+    package_t = get_package("t", "1.0")
+    repo.add_package(package_a)
+    repo.add_package(package_t)
+
+    locked = list(solver.solve().get_solved_packages())
+
+    locked_a = next(p for p in locked if p.name == "a")
+    assert {dep.to_pep_508() for dep in locked_a.requires} == {
+        't (==1.0) ; sys_platform == "linux"',
+        't (==1.0) ; sys_platform == "win32"',
+    }
+    # The dependency must be found on both platforms when installing from the lock.
+    locked_pool = RepositoryPool([Repository("locked", locked)])
+    for platform in ("linux", "win32"):
+        installer = Solver(package, locked_pool, [], locked, io)
+        with installer.use_environment(MockEnv(platform=platform)):
+            assert package_t in installer.solve().get_solved_packages()
+
+
 def test_solver_conditional_transitive_conflict_nested_independent_splits(
     solver: Solver, repo: Repository, package: ProjectPackage
 ) -> None:
