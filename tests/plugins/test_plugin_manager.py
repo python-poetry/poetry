@@ -86,8 +86,10 @@ def pool(repo: Repository) -> RepositoryPool:
 
 
 @pytest.fixture
-def poetry(fixture_dir: FixtureDirGetter, config: Config) -> Poetry:
-    project_path = fixture_dir("simple_project")
+def poetry(fixture_dir: FixtureDirGetter, config: Config, tmp_path: Path) -> Poetry:
+    # Use a copy because some tests create and remove the project's plugin cache.
+    project_path = tmp_path / "simple_project"
+    shutil.copytree(fixture_dir("simple_project"), project_path)
     poetry = Poetry(
         project_path / "pyproject.toml",
         {},
@@ -255,13 +257,22 @@ def test_ensure_plugins_no_plugins_no_output(poetry: Poetry, io: BufferedIO) -> 
     assert io.fetch_error() == ""
 
 
+def test_ensure_plugins_no_plugins_verbose(poetry: Poetry, io: BufferedIO) -> None:
+    PluginManager.ensure_project_plugins(poetry, io, verbose=True)
+
+    assert not (poetry.pyproject_path.parent / ProjectPluginCache.PATH).exists()
+    assert io.fetch_output() == "No project plugins defined.\n\n"
+    assert io.fetch_error() == ""
+
+
+@pytest.mark.parametrize("verbose", [False, True])
 def test_ensure_plugins_no_plugins_existing_cache_is_removed(
-    poetry: Poetry, io: BufferedIO
+    poetry: Poetry, io: BufferedIO, verbose: bool
 ) -> None:
     plugin_path = poetry.pyproject_path.parent / ProjectPluginCache.PATH
     plugin_path.mkdir(parents=True)
 
-    PluginManager.ensure_project_plugins(poetry, io)
+    PluginManager.ensure_project_plugins(poetry, io, verbose=verbose)
 
     assert not plugin_path.exists()
     assert io.fetch_output() == (
@@ -270,15 +281,16 @@ def test_ensure_plugins_no_plugins_existing_cache_is_removed(
     assert io.fetch_error() == ""
 
 
+@pytest.mark.parametrize("verbose", [False, True])
 @pytest.mark.parametrize("debug_out", [False, True])
-def test_ensure_plugins_no_output_if_fresh(
-    poetry_with_plugins: Poetry, io: BufferedIO, debug_out: bool
+def test_ensure_plugins_output_if_fresh(
+    poetry_with_plugins: Poetry, io: BufferedIO, debug_out: bool, verbose: bool
 ) -> None:
     io.set_verbosity(Verbosity.DEBUG if debug_out else Verbosity.NORMAL)
     cache = ProjectPluginCache(poetry_with_plugins, io)
     cache._write_config()
 
-    cache.ensure_plugins()
+    cache.ensure_plugins(verbose=verbose)
 
     assert cache._config_file.exists()
     assert (
@@ -286,14 +298,15 @@ def test_ensure_plugins_no_output_if_fresh(
         and cache._gitignore_file.read_text(encoding="utf-8") == "*"
     )
     assert io.fetch_output() == (
-        "The project's plugin cache is up to date.\n\n" if debug_out else ""
+        "The project's plugin cache is up to date.\n\n" if debug_out or verbose else ""
     )
     assert io.fetch_error() == ""
 
 
+@pytest.mark.parametrize("verbose", [False, True])
 @pytest.mark.parametrize("debug_out", [False, True])
 def test_ensure_plugins_ignore_irrelevant_markers(
-    poetry_with_plugins: Poetry, io: BufferedIO, debug_out: bool
+    poetry_with_plugins: Poetry, io: BufferedIO, debug_out: bool, verbose: bool
 ) -> None:
     io.set_verbosity(Verbosity.DEBUG if debug_out else Verbosity.NORMAL)
     poetry_with_plugins.local_config["requires-plugins"] = {
@@ -301,7 +314,7 @@ def test_ensure_plugins_ignore_irrelevant_markers(
     }
     cache = ProjectPluginCache(poetry_with_plugins, io)
 
-    cache.ensure_plugins()
+    cache.ensure_plugins(verbose=verbose)
 
     assert cache._config_file.exists()
     assert (
@@ -310,7 +323,7 @@ def test_ensure_plugins_ignore_irrelevant_markers(
     )
     assert io.fetch_output() == (
         "No relevant project plugins for Poetry's environment defined.\n\n"
-        if debug_out
+        if debug_out or verbose
         else ""
     )
     assert io.fetch_error() == ""
