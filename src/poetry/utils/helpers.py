@@ -177,7 +177,7 @@ def pluralize(count: int, word: str = "") -> str:
 
 def _get_win_folder_from_registry(csidl_name: str) -> str:
     if sys.platform != "win32":
-        raise RuntimeError("Method can only be called on Windows")
+        raise RuntimeError("Method can only be called on Windows.")
 
     import winreg as _winreg
 
@@ -200,7 +200,7 @@ def _get_win_folder_from_registry(csidl_name: str) -> str:
 
 def _get_win_folder_with_ctypes(csidl_name: str) -> str:
     if sys.platform != "win32":
-        raise RuntimeError("Method can only be called on Windows")
+        raise RuntimeError("Method can only be called on Windows.")
 
     import ctypes
 
@@ -214,7 +214,7 @@ def _get_win_folder_with_ctypes(csidl_name: str) -> str:
     buf = ctypes.create_unicode_buffer(1024)
     ctypes.windll.shell32.SHGetFolderPathW(None, csidl_const, None, 0, buf)
 
-    # Downgrade to short path name if it has highbit chars. See
+    # Downgrade to short path name if have highbit chars. See
     # <http://bugs.activestate.com/show_bug.cgi?id=85099>.
     has_high_char = False
     for c in buf:
@@ -240,7 +240,7 @@ def get_win_folder(csidl_name: str) -> Path:
 
         return Path(_get_win_folder(csidl_name))
 
-    raise RuntimeError("Method can only be called on Windows")
+    raise RuntimeError("Method can only be called on Windows.")
 
 
 def get_real_windows_path(path: Path) -> Path:
@@ -378,7 +378,7 @@ def extractall(source: Path, dest: Path, zip: bool) -> None:
                             )
                         # A link member that resolves to the destination directory itself
                         # would replace it with a (sym)link, redirecting the destination
-                        # for all remaining members.
+                        # for all subsequent members.
                         if target_path == dest_path:
                             raise ValueError(
                                 f"Refusing to extract {member.name}: "
