@@ -4889,6 +4889,36 @@ def test_solver_cannot_choose_another_version_for_url_dependencies(
         solver.solve()
 
 
+def test_solver_uses_repository_where_url_dependency_does_not_support_python(
+    solver: Solver,
+    repo: Repository,
+    package: ProjectPackage,
+    pool: RepositoryPool,
+    io: NullIO,
+    mocker: MockerFixture,
+) -> None:
+    set_package_python_versions(solver.provider, ">=3.9")
+    url = "https://example.org/a-2.0-py3-none-any.whl"
+    package.add_dependency(get_dependency("a", {"url": url, "python": "<3.12"}))
+    package.add_dependency(get_dependency("a", {"version": "*", "python": ">=3.12"}))
+    direct = Package("a", "2.0", source_type="url", source_url=url)
+    direct.python_versions = "<3.12"
+    mocker.patch("poetry.puzzle.provider.Provider._search_for_url", return_value=direct)
+    other = get_package("a", "1.0")
+    repo.add_package(other)
+    expected = {
+        direct: parse_marker("python_version < '3.12'"),
+        other: parse_marker("python_version >= '3.12'"),
+    }
+
+    solved = solver.solve().get_solved_packages()
+    assert {p: info.markers[MAIN_GROUP] for p, info in solved.items()} == expected
+
+    # The locked package from the URL must not be used for Python >= 3.12 either.
+    relocked = Solver(package, pool, [], list(solved), io).solve().get_solved_packages()
+    assert {p: info.markers[MAIN_GROUP] for p, info in relocked.items()} == expected
+
+
 @pytest.mark.parametrize("explicit_source", [True, False])
 def test_solver_cannot_choose_url_dependency_for_explicit_source(
     solver: Solver,
