@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import itertools
+
 from typing import TYPE_CHECKING
 
 import pytest
@@ -379,6 +381,27 @@ def test_propagate_markers_for_groups_with_extra(
     assert result[a].groups == {"main", "dev"}
     assert tm(result[package]) == {}
     assert tm(result[a]) == {"main": 'extra == "foo"', "dev": ""}
+
+
+def test_propagate_markers_through_multiple_cycles(
+    package: ProjectPackage, solver: Solver
+) -> None:
+    packages = [Package(name, "1") for name in "abcd"]
+    package.add_dependency(dep("a", 'sys_platform == "linux"'))
+    package.add_dependency(dep("d", 'sys_platform == "win32"'))
+    package.add_dependency(dep("d", 'sys_platform == "darwin"', groups=["dev"]))
+    for left, right in itertools.pairwise(packages):
+        left.add_dependency(dep(right.name))
+        right.add_dependency(dep(left.name))
+
+    result = solver._aggregate_solved_packages(packages)
+
+    for p in packages:
+        marker = result[p].markers[MAIN_GROUP]
+        assert marker.validate({"sys_platform": "linux"})
+        assert marker.validate({"sys_platform": "win32"})
+        assert not marker.validate({"sys_platform": "darwin"})
+        assert result[p].markers[DEV_GROUP] == parse_marker('sys_platform == "darwin"')
 
 
 def test_propagate_markers_with_cycle(package: ProjectPackage, solver: Solver) -> None:

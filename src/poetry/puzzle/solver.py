@@ -426,9 +426,11 @@ def calculate_markers(
 
     # calculate markers from lowest to highest depth
     # (start with depth 0 because the root package has depth -1)
-    has_incomplete_markers = True
-    while has_incomplete_markers:
-        has_incomplete_markers = False
+    # In a cycle, a newly reached environment can take several passes to
+    # reach every package. No simple path has more than len(packages) - 1 edges.
+    has_cycle = False
+    for _ in range(len(packages) - 1):
+        changed = False
         for depth in range(max_depth + 1):
             for package in packages_by_depth[depth]:
                 transitive_info = packages[package]
@@ -441,8 +443,7 @@ def calculate_markers(
                         # If parent has groups, we need to intersect its per-group
                         # markers with each edge marker and union into child's groups.
                         if parent_info.groups != set(parent_info.markers):
-                            # there is a cycle -> we need one more iteration
-                            has_incomplete_markers = True
+                            has_cycle = True
                             continue
                         for group in parent_info.groups:
                             for edge_marker in group_markers.values():
@@ -465,7 +466,11 @@ def calculate_markers(
                                     transitive_marker[group] = transitive_marker[
                                         group
                                     ].union(edge_marker)
-                transitive_info.markers = transitive_marker
+                if transitive_info.markers != transitive_marker:
+                    transitive_info.markers = transitive_marker
+                    changed = True
+        if not has_cycle or not changed:
+            break
 
 
 def merge_override_packages(
