@@ -396,11 +396,10 @@ def test_propagate_markers_through_multiple_cycles(
 
     result = solver._aggregate_solved_packages(packages)
 
+    expected = parse_marker('sys_platform == "linux" or sys_platform == "win32"')
     for p in packages:
         marker = result[p].markers[MAIN_GROUP]
-        assert marker.validate({"sys_platform": "linux"})
-        assert marker.validate({"sys_platform": "win32"})
-        assert not marker.validate({"sys_platform": "darwin"})
+        assert get_marker_structure(marker) == get_marker_structure(expected)
         assert result[p].markers[DEV_GROUP] == parse_marker('sys_platform == "darwin"')
 
 
