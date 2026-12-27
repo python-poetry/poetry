@@ -2584,6 +2584,122 @@ def test_solver_conditional_transitive_conflict_nested_independent_splits(
     )
 
 
+@pytest.mark.parametrize("narrow_requirement_first", [False, True])
+def test_solver_considers_all_dependencies_if_package_is_required_by_later_package(
+    solver: Solver,
+    repo: Repository,
+    package: ProjectPackage,
+    narrow_requirement_first: bool,
+) -> None:
+    """
+    When "b" is selected, only the requirement for Python < 3.11 is known,
+    so that its dependency "c" seems to be irrelevant.
+    However, "a", which is selected later on, requires "b" for all Python versions.
+    """
+    requirements = [
+        Factory.create_dependency("a", "*"),
+        Factory.create_dependency(
+            "b", {"version": "*", "markers": "python_version < '3.11'"}
+        ),
+    ]
+    if narrow_requirement_first:
+        requirements.reverse()
+    for requirement in requirements:
+        package.add_dependency(requirement)
+
+    package_a = get_package("a", "1.0")
+    package_a.add_dependency(Factory.create_dependency("b", "*"))
+    package_b = get_package("b", "1.0")
+    package_b.add_dependency(
+        Factory.create_dependency(
+            "c", {"version": "*", "markers": "python_version >= '3.11'"}
+        )
+    )
+    package_c = get_package("c", "1.0")
+    for pkg in (package_a, package_b, package_c):
+        repo.add_package(pkg)
+
+    transaction = solver.solve()
+
+    check_solver_result(
+        transaction,
+        [
+            {"job": "install", "package": package_c},
+            {"job": "install", "package": package_b},
+            {"job": "install", "package": package_a},
+        ],
+    )
+    solved_packages = transaction.get_solved_packages()
+    assert {
+        pkg.name: str(info.get_marker({MAIN_GROUP}))
+        for pkg, info in solved_packages.items()
+    } == {"a": "", "b": "", "c": 'python_version >= "3.11"'}
+
+
+def test_solver_splits_if_package_cannot_be_installed_in_all_required_environments(
+    solver: Solver, repo: Repository, package: ProjectPackage
+) -> None:
+    """
+    "b" does not support Python 3.12. The latest version of "a" requires it
+    for all Python versions, so that it can only be used for Python < 3.12.
+    """
+    set_package_python_versions(solver.provider, ">=3.9,<3.13")
+    package.add_dependency(Factory.create_dependency("a", "*"))
+    package.add_dependency(
+        Factory.create_dependency(
+            "b", {"version": "*", "markers": "python_version < '3.12'"}
+        )
+    )
+
+    package_a1 = get_package("a", "1.0")
+    package_a2 = get_package("a", "2.0")
+    package_a2.add_dependency(Factory.create_dependency("b", "*"))
+    package_b = get_package("b", "1.0")
+    package_b.python_versions = "<3.12"
+    for pkg in (package_a1, package_a2, package_b):
+        repo.add_package(pkg)
+
+    solved_packages = solver.solve().get_solved_packages()
+
+    assert {
+        (pkg.name, pkg.version.text): str(info.get_marker({MAIN_GROUP}))
+        for pkg, info in solved_packages.items()
+    } == {
+        ("a", "1.0"): 'python_version == "3.12"',
+        ("a", "2.0"): 'python_version < "3.12"',
+        ("b", "1.0"): 'python_version < "3.12"',
+    }
+
+
+def test_solver_fails_if_package_required_by_later_package_has_conflicting_dependency(
+    solver: Solver, repo: Repository, package: ProjectPackage
+) -> None:
+    """
+    "b" requires "a" for all Python versions, but "a" requires another version of "b"
+    for Python >= 3.12, so that there is no solution for Python >= 3.12.
+    """
+    package.add_dependency(
+        Factory.create_dependency(
+            "a", {"version": "*", "markers": "python_version < '3.12'"}
+        )
+    )
+    package.add_dependency(Factory.create_dependency("b", "*"))
+
+    package_a = get_package("a", "1.0")
+    package_a.add_dependency(
+        Factory.create_dependency(
+            "b", {"version": "2.0", "markers": "python_version >= '3.12'"}
+        )
+    )
+    package_b = get_package("b", "1.0")
+    package_b.add_dependency(Factory.create_dependency("a", "*"))
+    for pkg in (package_a, package_b):
+        repo.add_package(pkg)
+
+    with pytest.raises(SolverProblemError):
+        solver.solve()
+
+
 def test_solver_conditional_transitive_conflict_overlapping_markers_still_fails(
     solver: Solver, repo: Repository, package: ProjectPackage
 ) -> None:
