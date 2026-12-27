@@ -184,3 +184,24 @@ def test_parse_dependency_specification(
         RequirementsParser(artifact_cache=artifact_cache).parse(requirement)
         in expected_variants
     )
+
+
+@pytest.mark.parametrize(
+    "requirement",
+    [
+        "demo[a][b]",
+        "demo[a][b]@1.0.0",
+        "demo[a][b]>=1.0.0",
+        "demo[,]",
+        "demo[a,,b]",
+        "demo[a,b,]",
+        "demo[a,,b]@1.0.0",
+        "demo[ ]",
+        "demo[a:b]@1.0.0",
+    ],
+)
+def test_parse_dependency_specification_invalid_extras(
+    requirement: str, artifact_cache: ArtifactCache
+) -> None:
+    with pytest.raises(ValueError, match="Invalid dependency specification"):
+        RequirementsParser(artifact_cache=artifact_cache).parse(requirement)
