@@ -10,6 +10,7 @@ import time
 
 from collections import defaultdict
 from pathlib import Path
+from pathlib import PureWindowsPath
 from typing import TYPE_CHECKING
 from typing import Any
 from typing import Generic
@@ -265,6 +266,7 @@ class ArtifactCache:
                 or link.filename in {".", ".."}
                 or "/" in link.filename
                 or "\\" in link.filename
+                or PureWindowsPath(link.filename).drive
             ):
                 raise ValueError(f"Invalid filename: '{link.filename}'")
             cached_archive = cache_dir / link.filename
