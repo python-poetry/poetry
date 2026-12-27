@@ -378,6 +378,7 @@ def test_get_cached_archive_for_link_invalid_filename(
 ) -> None:
     cache = ArtifactCache(cache_dir=tmp_path)
     link = mocker.Mock(filename=filename, url="https://example.com/demo.whl")
+    mocker.patch.object(cache, "get_cache_directory_for_link", return_value=tmp_path)
     mocker.patch.object(cache, "_get_cached_archive", return_value=None)
     download_mock = mocker.Mock()
 
