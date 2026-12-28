@@ -239,7 +239,9 @@ class Git:
 
     @staticmethod
     def get_name_from_source_url(url: str) -> str:
-        return url.rstrip("/").rsplit("/", 1)[-1].removesuffix(".git")
+        # like git, use the name of the parent directory for "path/to/repo/.git"
+        url = url.rstrip("/").removesuffix("/.git").rstrip("/")
+        return url.rsplit("/", 1)[-1].removesuffix(".git")
 
     @classmethod
     def _fetch_remote_refs(cls, url: str, local: Repo) -> FetchPackResult:
@@ -528,10 +530,22 @@ class Git:
         clean: bool = False,
     ) -> Repo:
         source_root = source_root or cls.get_default_source_root()
-        source_root.mkdir(parents=True, exist_ok=True)
 
         name = name or cls.get_name_from_source_url(url=url)
         target = source_root / name
+        # The target may be removed below, so it must be a direct child of the source
+        # root. Names that only consist of dots and spaces are never valid because
+        # Windows ignores trailing dots and spaces.
+        if not name.strip(". ") or target.parent != source_root:
+            raise PoetryRuntimeError.create(
+                reason=(
+                    f"<error>Failed to clone <info>{url}</>,"
+                    f" '{name}' is not a valid directory name.</>"
+                ),
+                info=[ERROR_MESSAGE_NOTE],
+            )
+
+        source_root.mkdir(parents=True, exist_ok=True)
         refspec = GitRefSpec(branch=branch, revision=revision, tag=tag)
 
         if target.exists():
