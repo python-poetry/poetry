@@ -117,4 +117,15 @@ patch, minor, major, prepatch, preminor, premajor, prerelease.
         else:
             new = Version.parse(rule)
 
+        if (
+            rule in {"premajor", "preminor", "prepatch"}
+            and parsed.pre is not None
+            and new <= parsed
+        ):
+            # The current version is already a prerelease of the release
+            # this rule would bump to, so resetting it to the first
+            # prerelease would keep it the same or move it backwards.
+            # Bump the existing prerelease instead, like "prerelease" does.
+            new = Version(parsed.epoch, parsed.release, parsed.pre.next())
+
         return new
