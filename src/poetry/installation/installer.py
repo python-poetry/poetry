@@ -190,22 +190,21 @@ class Installer:
                 raise ValueError(f"Extra [{extra}] is not specified.")
 
         locked_repository = self._locker.locked_repository()
+        # A local archive can be rebuilt at the same path with new metadata or
+        # hash. Exclude only the file packages from the locked candidates, not
+        # every package with the same name (other markers may use a registry).
         solver = Solver(
             self._package,
             self._pool,
             locked_repository.packages,
-            locked_repository.packages,
+            [p for p in locked_repository.packages if p.source_type != "file"],
             self._io,
         )
 
-        # Always re-solve directory and file dependencies, otherwise we can't
-        # determine if anything has changed (and the lock file contains an
-        # invalid version). A local file (e.g. a wheel) may have been rebuilt
-        # in place with different metadata and a different hash.
+        # Always re-solve directory dependencies, otherwise we can't determine
+        # if anything has changed (and the lock file contains an invalid version).
         use_latest = [
-            p.name
-            for p in locked_repository.packages
-            if p.source_type in {"directory", "file"}
+            p.name for p in locked_repository.packages if p.source_type == "directory"
         ]
 
         with solver.provider.use_source_root(

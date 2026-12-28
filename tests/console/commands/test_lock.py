@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import zipfile
+
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -167,11 +168,13 @@ def test_lock_always_updates_path_dependencies(
     assert {p.name for p in packages} == {"quix", "sampleproject"}
 
 
+@pytest.mark.parametrize("registry_variant", [False, True])
 def test_lock_always_updates_file_dependencies(
     command_tester_factory: CommandTesterFactory,
     project_factory: ProjectFactory,
     repo: DummyRepository,
     tmp_path: Path,
+    registry_variant: bool,
 ) -> None:
     """
     The lock file contains a variant of the file dependency "demo" that does
@@ -180,6 +183,9 @@ def test_lock_always_updates_file_dependencies(
     rebuilt in place with different metadata (and a different hash).
     """
     repo.add_package(get_package("sampleproject", "1.3.1"))
+    if registry_variant:
+        repo.add_package(get_package("demo", "0.2.0"))
+        repo.add_package(get_package("demo", "0.3.0"))
 
     source = tmp_path / "project-with-file-dependency"
     source.mkdir()
@@ -232,6 +238,28 @@ def test_lock_always_updates_file_dependencies(
         'python-versions = "^3.8"\n'
         'content-hash = "placeholder"\n'
     )
+    if registry_variant:
+        project_path = source / "pyproject.toml"
+        project_path.write_text(
+            project_path.read_text(encoding="utf-8").replace(
+                'demo = { file = "demo-0.1.0-py3-none-any.whl" }',
+                'demo = [{ file = "demo-0.1.0-py3-none-any.whl", '
+                "markers = \"sys_platform == 'win32'\" }, "
+                '{ version = "*", markers = "sys_platform != \'win32\'" }]',
+            ),
+            encoding="utf-8",
+        )
+        lock_content = lock_content.replace(
+            "[metadata]",
+            "[[package]]\n"
+            'name = "demo"\n'
+            'version = "0.2.0"\n'
+            'description = ""\n'
+            "optional = false\n"
+            'python-versions = "*"\n'
+            "files = []\n\n"
+            "[metadata]",
+        )
     poetry = project_factory(
         name="foobar", source=source, poetry_lock_content=lock_content
     )
@@ -257,6 +285,10 @@ def test_lock_always_updates_file_dependencies(
 
     packages = locker.locked_repository().packages
     assert {p.name for p in packages} == {"demo", "sampleproject"}
+    if registry_variant:
+        assert [
+            str(p.version) for p in packages if p.name == "demo" and not p.source_type
+        ] == ["0.2.0"]
 
 
 @pytest.mark.parametrize("regenerate", [True, False])
