@@ -1290,6 +1290,7 @@ def test_executor_should_write_pep610_url_references_for_git(
             url=package.source_url,
             source_root=mocker.ANY,
             revision=source_resolved_reference,
+            clean=False,
         )
         prepare_spy.assert_called_once()
         assert prepare_spy.spy_return.exists(), "cached file should not be deleted"
@@ -1340,6 +1341,69 @@ def test_executor_should_write_pep610_url_references_for_editable_git(
     cache_spy.assert_not_called()
     prepare_spy.assert_called_once()
     assert not prepare_spy.spy_return.exists(), "editable git should not be cached"
+    assert not (prepare_spy.spy_return.parent / ".created_from_git_dependency").exists()
+
+
+def test_executor_should_not_use_git_cache_when_disable_cache_is_true(
+    tmp_venv: VirtualEnv,
+    pool: RepositoryPool,
+    config: Config,
+    artifact_cache: ArtifactCache,
+    io: BufferedIO,
+    wheel: Path,
+    mocker: MockerFixture,
+    fixture_dir: FixtureDirGetter,
+) -> None:
+    link_cached = fixture_dir("distributions") / "demo-0.1.2-py2.py3-none-any.whl"
+    cache_mock = mocker.patch(
+        "poetry.utils.cache.ArtifactCache.get_cached_archive_for_git",
+        return_value=link_cached,
+    )
+    clone_spy = mocker.spy(Git, "clone")
+
+    source_resolved_reference = "123456"
+    source_url = "https://github.com/demo/demo.git"
+
+    package = Package(
+        "demo",
+        "0.1.2",
+        source_type="git",
+        source_reference="master",
+        source_resolved_reference=source_resolved_reference,
+        source_url=source_url,
+    )
+
+    chef = Chef(artifact_cache, tmp_venv, Factory.create_pool(config))
+    chef.set_directory_wheel(wheel)
+    prepare_spy = mocker.spy(chef, "prepare")
+
+    executor = Executor(tmp_venv, pool, config, io, disable_cache=True)
+    executor._chef = chef
+    executor.execute([Install(package)])
+    verify_installed_distribution(
+        tmp_venv,
+        package,
+        {
+            "vcs_info": {
+                "vcs": "git",
+                "requested_revision": "master",
+                "commit_id": source_resolved_reference,
+            },
+            "url": package.source_url,
+        },
+    )
+
+    cache_mock.assert_not_called()
+    clone_spy.assert_called_once_with(
+        url=package.source_url,
+        source_root=mocker.ANY,
+        revision=source_resolved_reference,
+        clean=True,
+    )
+    prepare_spy.assert_called_once()
+    assert not prepare_spy.spy_return.exists(), (
+        "git archive should not be cached when disable_cache is True"
+    )
     assert not (prepare_spy.spy_return.parent / ".created_from_git_dependency").exists()
 
 

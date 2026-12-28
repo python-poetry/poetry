@@ -92,6 +92,7 @@ class Executor:
             self._max_workers = 1
 
         self._artifact_cache = pool.artifact_cache
+        self._disable_cache = disable_cache
         self._authenticator = Authenticator(
             config, self._io, disable_cache=disable_cache, pool_size=self._max_workers
         )
@@ -588,7 +589,7 @@ class Executor:
         cleanup_archive: bool = False
         if package.source_type == "git":
             archive = self._prepare_git_archive(operation)
-            cleanup_archive = operation.package.develop
+            cleanup_archive = operation.package.develop or self._disable_cache
         elif package.source_type == "file":
             archive = self._prepare_archive(operation)
         elif package.source_type == "directory":
@@ -683,7 +684,11 @@ class Executor:
         package = operation.package
         assert package.source_url is not None
 
-        if package.source_resolved_reference and not package.develop:
+        if (
+            package.source_resolved_reference
+            and not package.develop
+            and not self._disable_cache
+        ):
             # Only cache git archives when we know precise reference hash,
             # otherwise we might get stale archives
             cached_archive = self._artifact_cache.get_cached_archive_for_git(
@@ -706,6 +711,7 @@ class Executor:
             url=package.source_url,
             source_root=self._env.path / "src",
             revision=package.source_resolved_reference or package.source_reference,
+            clean=self._disable_cache,
         )
 
         # Now we just need to install from the source directory
@@ -713,7 +719,11 @@ class Executor:
         package._source_url = str(source.path)
 
         output_dir = None
-        if package.source_resolved_reference and not package.develop:
+        if (
+            package.source_resolved_reference
+            and not package.develop
+            and not self._disable_cache
+        ):
             output_dir = self._artifact_cache.get_cache_directory_for_git(
                 original_url,
                 package.source_resolved_reference,
