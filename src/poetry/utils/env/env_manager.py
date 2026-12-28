@@ -160,19 +160,20 @@ class EnvManager:
 
         # Create if needed
         if not venv.exists() or create:
-            in_venv = bool(os.environ.get("VIRTUAL_ENV"))
-            if in_venv or not venv.exists():
+            if not venv.exists():
                 create = True
-
-            if venv.exists():
-                # We need to check if the patch version is correct
+            else:
+                # Check the actual virtualenv patch version before recreating,
+                # since envs.toml may be stale.
                 _venv = VirtualEnv(venv)
-                current_patch = ".".join(str(v) for v in _venv.version_info[:3])
-
-                if python_instance.patch_version.to_string() != current_patch:
+                if _venv.is_sane():
+                    current_patch = ".".join(str(v) for v in _venv.version_info[:3])
+                    create = python_instance.patch_version.to_string() != current_patch
+                else:
                     create = True
 
-            self.create_venv(python=python_instance, force=create)
+            if create:
+                self.create_venv(python=python_instance, force=True)
 
         # Activate
         envs[self.base_env_name] = {
