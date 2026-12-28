@@ -1,5 +1,26 @@
 # Change Log
 
+## [2.5.4] - 2026-12-28
+
+### Changed
+
+- Fail if an abbreviated commit hash of a git dependency is ambiguous or if the commit is not part of a branch or tag ([#11437](https://github.com/python-poetry/poetry/pull/11437)).
+
+### Fixed
+
+- Fix an issue where `poetry install` installed a different commit of a git dependency if the remote had a tag or branch named like the locked commit hash ([#11438](https://github.com/python-poetry/poetry/pull/11438)).
+- Fix an issue where an abbreviated commit hash of a git dependency was resolved to a commit from a pull request with the same prefix ([#11437](https://github.com/python-poetry/poetry/pull/11437)).
+- Fix an issue where the submodules of the default branch were used instead of the submodules of the requested revision of a git dependency if `system-git-client` was enabled ([#11436](https://github.com/python-poetry/poetry/pull/11436)).
+- Fix an issue where an existing clone of a git dependency was reused even though its submodules were missing or outdated ([#11436](https://github.com/python-poetry/poetry/pull/11436)).
+- Fix an issue where a git dependency with a symlink as submodule path could modify an unrelated git repository ([#11435](https://github.com/python-poetry/poetry/pull/11435)).
+- Fix an issue where a git dependency whose URL ended with `/..` caused the virtual environment to be deleted ([#11434](https://github.com/python-poetry/poetry/pull/11434)).
+- Fix an issue where the directory name for the clone of a git dependency was wrong if the repository name ended with `git`, e.g. `legit` ([#11330](https://github.com/python-poetry/poetry/pull/11330)).
+
+### Docs
+
+- Recommend full commit hashes for git dependencies ([#11437](https://github.com/python-poetry/poetry/pull/11437)).
+
+
 ## [2.5.3] - 2026-12-08
 
 ### Fixed
@@ -2895,7 +2916,8 @@ Initial release
 
 
 
-[Unreleased]: https://github.com/python-poetry/poetry/compare/2.5.3...main
+[Unreleased]: https://github.com/python-poetry/poetry/compare/2.5.4...main
+[2.5.4]: https://github.com/python-poetry/poetry/releases/tag/2.5.4
 [2.5.3]: https://github.com/python-poetry/poetry/releases/tag/2.5.3
 [2.5.2]: https://github.com/python-poetry/poetry/releases/tag/2.5.2
 [2.5.1]: https://github.com/python-poetry/poetry/releases/tag/2.5.1
