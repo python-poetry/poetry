@@ -238,12 +238,11 @@ class PasswordManager:
             return None
 
     def delete_pypi_token(self, repo_name: str) -> None:
-        if not self.use_keyring:
-            return self._config.auth_config_source.remove_property(
-                ["pypi-token", repo_name]
-            )
+        if self.use_keyring:
+            with suppress(PoetryKeyringError):
+                self.keyring.delete_password(repo_name, "__token__")
 
-        self.keyring.delete_password(repo_name, "__token__")
+        self._config.auth_config_source.remove_property(["pypi-token", repo_name])
 
     def get_http_auth(self, repo_name: str) -> HTTPAuthCredential:
         username = self._config.get(["http-basic", repo_name, "username"])
