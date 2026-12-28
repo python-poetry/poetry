@@ -422,6 +422,73 @@ def test_clone_annotated_tag(tmp_path: Path) -> None:
 
 
 @pytest.mark.skip_git_mock
+def test_clone_ignores_submodule_path_that_is_a_symlink(
+    tmp_path: Path, temp_repo: TempRepoFixture
+) -> None:
+    from dulwich import porcelain
+    from dulwich.index import IndexEntry
+    from dulwich.objects import Blob
+
+    # unrelated repository that must not be changed
+    other_path = tmp_path / "other-repo"
+    other_path.mkdir()
+    other_repo = Repo.init(str(other_path))
+    (other_path / "file").touch()
+    porcelain.add(other_repo, str(other_path / "file"))
+    porcelain.commit(
+        other_repo,
+        message=b"Initial commit",
+        author=b"Test <test@example.com>",
+        committer=b"Test <test@example.com>",
+        sign=False,
+    )
+    other_refs = other_repo.get_refs()
+
+    # repository with a symlink to the unrelated repository as submodule path
+    source_path = tmp_path / "source-repo"
+    source_path.mkdir()
+    repo = Repo.init(str(source_path))
+    gitmodules = source_path / ".gitmodules"
+    gitmodules.write_text(
+        f'[submodule "link"]\n\tpath = link\n\turl = {temp_repo.path.as_uri()}\n',
+        encoding="utf-8",
+    )
+    porcelain.add(repo, str(gitmodules))
+    # Write the index entry directly, so that creating the repository
+    # does not require the permission to create symlinks.
+    link_blob = Blob.from_string(str(other_path).encode())
+    repo.object_store.add_object(link_blob)
+    index = repo.open_index()
+    index[b"link"] = IndexEntry(
+        ctime=0,
+        mtime=0,
+        dev=0,
+        ino=0,
+        mode=0o120000,
+        uid=0,
+        gid=0,
+        size=len(link_blob.data),
+        sha=link_blob.id,
+    )
+    index.write()
+    porcelain.commit(
+        repo,
+        message=b"Add symlink as submodule",
+        author=b"Test <test@example.com>",
+        committer=b"Test <test@example.com>",
+        sign=False,
+    )
+
+    source_root_dir = tmp_path / "clone-root"
+    cloned_repo = Git.clone(
+        url=source_path.as_uri(), source_root=source_root_dir, name="clone-test"
+    )
+
+    assert Git.get_revision(cloned_repo) == repo.head().decode()
+    assert other_repo.get_refs() == other_refs
+
+
+@pytest.mark.skip_git_mock
 def test_clone_nested_annotated_tags(tmp_path: Path) -> None:
     """Test cloning at a tag that points to another tag (nested tags)."""
     from dulwich import porcelain
