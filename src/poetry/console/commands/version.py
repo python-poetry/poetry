@@ -57,6 +57,16 @@ patch, minor, major, prepatch, preminor, premajor, prerelease.
                 self.poetry.package.pretty_version, version, self.option("next-phase")
             )
 
+            content = self.poetry.file.read()
+            project_content = content.get("project", {})
+            poetry_content = content.get("tool", {}).get("poetry", {})
+            if "version" not in project_content and "version" not in poetry_content:
+                self.line_error(
+                    "<error>Cannot update the version because pyproject.toml "
+                    "does not declare a version.</error>"
+                )
+                return 1
+
             if self.option("short"):
                 self.line(version.to_string())
             else:
@@ -66,11 +76,8 @@ patch, minor, major, prepatch, preminor, premajor, prerelease.
                 )
 
             if not self.option("dry-run"):
-                content = self.poetry.file.read()
-                project_content = content.get("project", {})
                 if "version" in project_content:
                     project_content["version"] = version.text
-                poetry_content = content.get("tool", {}).get("poetry", {})
                 if "version" in poetry_content:
                     poetry_content["version"] = version.text
 

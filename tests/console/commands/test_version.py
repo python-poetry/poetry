@@ -9,6 +9,7 @@ from poetry.console.commands.version import VersionCommand
 
 if TYPE_CHECKING:
     from cleo.testers.command_tester import CommandTester
+    from pytest_mock import MockerFixture
 
     from poetry.poetry import Poetry
     from tests.types import CommandTesterFactory
@@ -118,6 +119,36 @@ def test_version_update(tester: CommandTester) -> None:
 def test_short_version_update(tester: CommandTester) -> None:
     tester.execute("--short 2.0.0")
     assert tester.io.fetch_output() == "2.0.0\n"
+
+
+@pytest.mark.parametrize("args", ["2.0.0", "--short 2.0.0", "--dry-run 2.0.0"])
+def test_version_update_without_declared_version(
+    project_factory: ProjectFactory,
+    command_tester_factory: CommandTesterFactory,
+    args: str,
+) -> None:
+    pyproject_content = "[tool.poetry]\npackage-mode = false\n"
+    project = project_factory("versionless", pyproject_content=pyproject_content)
+    tester = command_tester_factory("version", poetry=project)
+
+    assert tester.execute(args) == 1
+    assert tester.io.fetch_output() == ""
+    assert "pyproject.toml does not declare a version" in tester.io.fetch_error()
+    assert project.file.path.read_text(encoding="utf-8") == pyproject_content
+
+
+def test_version_update_with_broken_stdout(
+    tester: CommandTester, mocker: MockerFixture
+) -> None:
+    assert isinstance(tester.command, VersionCommand)
+    pyproject = tester.command.poetry.file.path
+    original = pyproject.read_bytes()
+    mocker.patch.object(tester.io, "write_line", side_effect=BrokenPipeError)
+
+    with pytest.raises(BrokenPipeError):
+        tester.execute("patch")
+
+    assert pyproject.read_bytes() == original
 
 
 def test_phase_version_update(tester: CommandTester) -> None:
