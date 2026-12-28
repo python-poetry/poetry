@@ -353,8 +353,8 @@ def test_clone_short_sha_ignores_pull_request_with_same_prefix(
 
     if reuse_clone:
         # a full sha fetches all refs including the pull request
-        existing = clone(temp_repo.middle_commit)
-        assert existing[pull_request.encode()].id == pull_request.encode()
+        with clone(temp_repo.middle_commit) as existing:
+            assert existing[pull_request.encode()].id == pull_request.encode()
 
     assert Git.get_revision(clone(expected[:5])) == expected
 
