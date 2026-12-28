@@ -320,8 +320,91 @@ class Git:
                 ],
             )
 
+        if (target / ".gitmodules").exists():
+            Git._update_submodules_legacy(url, target)
+
         repo = Repo(str(target))
         return repo
+
+    @staticmethod
+    def _update_submodules_legacy(url: str, target: Path) -> None:
+        """
+        Helper method to clone the submodules of an already checked out repository
+        using the system git client.
+        """
+        from poetry.vcs.git.system import SystemGit
+
+        error: CalledProcessError | None = None
+        mismatched: list[str] = []
+        try:
+            SystemGit.update_submodules(target)
+            # Git checks out a branch instead of the recorded commit if the default
+            # branch of the submodule is named like the commit.
+            mismatched = Git._get_mismatched_submodules(target)
+        except CalledProcessError as e:
+            error = e
+
+        if error or mismatched:
+            # Do not keep the clone. Otherwise, it would be reused the next time
+            # because the revision of the parent repository is correct.
+            remove_directory(target, force=True)
+
+            info = [ERROR_MESSAGE_NOTE]
+            if mismatched:
+                info.append(
+                    "The following submodules are not at the recorded commit:\n"
+                    + "\n".join(mismatched)
+                )
+            raise PoetryRuntimeError.create(
+                reason=f"<error>Failed to clone the submodules of <info>{url}</>.</>",
+                exception=error,
+                info=info,
+            )
+
+    @classmethod
+    def _has_valid_submodules(cls, path: Path) -> bool:
+        """
+        Helper method to check if all submodules (recursively) are cloned
+        and at the recorded commit.
+        """
+        try:
+            return not cls._get_mismatched_submodules(path, allow_missing=False)
+        except (NotGitRepository, AssertionError, KeyError):
+            # something is wrong with a submodule
+            return False
+
+    @classmethod
+    def _get_mismatched_submodules(
+        cls, path: Path, *, allow_missing: bool = True
+    ) -> list[str]:
+        """
+        Helper method to find submodules (recursively) whose checked out commit
+        is not the commit that is recorded in the parent repository.
+        """
+        mismatched = []
+        for submodule in cls._get_submodules(cls.as_repo(path)):
+            submodule_path = path / submodule.path
+            if not (submodule_path / ".git").exists():
+                # not cloned, for example because of "update = none"
+                if not allow_missing:
+                    mismatched.append(f"- {submodule_path}: missing")
+                continue
+            revision = cls.get_revision(cls.as_repo(submodule_path))
+            expected = submodule.revision
+            with cls.as_repo(submodule_path) as repo, contextlib.suppress(KeyError):
+                # usually a commit, but it may also be the id of an annotated tag
+                tag_or_commit = ObjectID(expected.encode("utf-8"))
+                expected = peel_sha(repo.object_store, tag_or_commit)[1].id.decode()
+            if revision != expected:
+                mismatched.append(
+                    f"- {submodule_path}: {revision} instead of {expected}"
+                )
+            mismatched.extend(
+                cls._get_mismatched_submodules(
+                    submodule_path, allow_missing=allow_missing
+                )
+            )
+        return mismatched
 
     @classmethod
     def _clone(cls, url: str, refspec: GitRefSpec, target: Path) -> Repo:
@@ -588,7 +671,10 @@ class Git:
                         and current_sha.startswith(refspec.revision)
                     ):
                         # if revision is used short-circuit remote fetch head matches
-                        return current_repo
+                        if cls._has_valid_submodules(target):
+                            return current_repo
+                        # submodules are missing or outdated, clone again
+                        remove_directory(target, force=True)
 
         try:
             if not cls.is_using_legacy_client():
