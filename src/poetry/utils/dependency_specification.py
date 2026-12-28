@@ -103,14 +103,16 @@ class RequirementsParser:
         # poetry-core normalizes constraints from legacy metadata. Check the
         # original CLI input before that normalization hides invalid specifiers.
         constraints = requirement.partition(" #")[0].partition(";")[0]
-        for op, version in re.findall(r"(~=|[<>]=?|==|!=)\s*([\w.!+*-]+)", constraints):
+        for op, version in re.findall(
+            r"(~=|[<>]=?|={1,3}|!=|[@~^])\s*([\w*][\w.!+*-]*)", constraints
+        ):
             if "+" in version:
-                if op not in {"==", "!="}:
+                if op not in {"==", "!=", "=", "@"}:
                     raise ValueError(
                         f"Invalid specifier '{op}{version}': Local version labels"
                         " can only be used with == or !=."
                     )
-                if version.endswith(".*"):
+                if "*" in version:
                     raise ValueError(
                         f"Invalid specifier '{op}{version}': A local version label"
                         " cannot be combined with a wildcard."
