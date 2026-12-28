@@ -19,7 +19,10 @@ class PublishCommand(Command):
 
     options: ClassVar[list[Option]] = [
         option(
-            "repository", "r", "The repository to publish the package to.", flag=False
+            "repository",
+            "r",
+            "The repository name or upload URL to publish the package to.",
+            flag=False,
         ),
         option("username", "u", "The username to access the repository.", flag=False),
         option("password", "p", "The password to access the repository.", flag=False),
@@ -53,8 +56,7 @@ class PublishCommand(Command):
 By default, it will upload to PyPI but if you pass the --repository option it will
 upload to it instead.
 
-The --repository option should match the name of a configured repository using
-the config command.
+The --repository option accepts a configured repository name or an HTTP(S) upload URL.
 """
 
     loggers: ClassVar[list[str]] = ["poetry.publishing.publisher"]

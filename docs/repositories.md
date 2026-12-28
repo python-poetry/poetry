@@ -437,7 +437,16 @@ configuration unlike [package sources](#package-sources). Poetry, today, only su
 [Legacy Upload API](https://docs.pypi.org/api/upload/) when publishing
 your project.
 
-These are configured using the [`config`]({{< relref "cli#config" >}}) command, under the
+For a single publish, you can pass the upload URL directly to `--repository`:
+
+```bash
+poetry publish --repository https://test.pypi.org/legacy/
+```
+
+When you pass a URL, Poetry does not look up credentials or certificates by repository name.
+Use the [publish options]({{< relref "cli#publish" >}}) to supply them if needed.
+
+To reuse a repository by name, configure it using the [`config`]({{< relref "cli#config" >}}) command, under the
 `repositories` key.
 
 ```bash

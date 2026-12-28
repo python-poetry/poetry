@@ -766,7 +766,7 @@ Older versions from previous builds as well as artifacts of other packages are i
 #### Options
 
 * `--repository (-r)`: The repository to register the package to (default: `pypi`).
-Should match a repository name set by the [`config`](#config) command.
+Accepts a repository name set by the [`config`](#config) command or an HTTP(S) upload URL.
 * `--username (-u)`: The username to access the repository.
 * `--password (-p)`: The password to access the repository.
 * `--cert`: Certificate authority to access the repository.

@@ -276,3 +276,44 @@ def test_publish_normalizes_legacy_repository_url(
         dry_run=False,
         skip_existing=False,
     )
+
+
+def test_publish_url_does_not_use_named_repository_settings(
+    fixture_dir: FixtureDirGetter, mocker: MockerFixture, config: Config
+) -> None:
+    poetry = Factory().create_poetry(fixture_dir("sample_project"))
+    poetry._config = config
+    auth = mocker.patch("poetry.publishing.uploader.Uploader.auth")
+    upload = mocker.patch("poetry.publishing.uploader.Uploader.upload")
+    authenticator = mocker.patch("poetry.publishing.publisher.Authenticator")
+    publisher = Publisher(poetry, NullIO())
+
+    url = "https://packages.example.org/upload/"
+    publisher.publish(url, None, None)
+
+    assert not authenticator.return_value.mock_calls
+    auth.assert_called_once_with(None, None)
+    upload.assert_called_once_with(
+        url, cert=True, client_cert=None, dry_run=False, skip_existing=False
+    )
+
+
+@pytest.mark.parametrize(
+    "repository",
+    [
+        "ftp://example.org",
+        "https:///upload",
+        "https://[",
+        "https://invalid host/upload",
+        "https://example.org:invalid",
+        "https://user@example.org",
+    ],
+)
+def test_publish_rejects_invalid_repository_url(
+    fixture_dir: FixtureDirGetter, repository: str, mocker: MockerFixture
+) -> None:
+    poetry = Factory().create_poetry(fixture_dir("sample_project"))
+    upload = mocker.patch("poetry.publishing.uploader.Uploader.upload")
+    with pytest.raises(PoetryError, match="repository URL"):
+        Publisher(poetry, NullIO()).publish(repository, None, None)
+    upload.assert_not_called()

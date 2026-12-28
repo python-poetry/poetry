@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from typing import NoReturn
 from unittest.mock import PropertyMock
+from urllib.parse import urlsplit
 
 import pytest
 import requests
@@ -308,3 +309,37 @@ def test_publish_aborts_when_build_fails(
 
     assert exit_code == 1
     publisher_publish.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("repository", "url"),
+    [
+        ("https://packages.example.org/legacy", "https://packages.example.org/legacy/"),
+        ("https://packages.example.org", "https://packages.example.org/"),
+        ("http://localhost:8080/upload/", "http://localhost:8080/upload/"),
+        (
+            "https://packages.example.org/legacy?region=eu",
+            "https://packages.example.org/legacy/?region=eu",
+        ),
+    ],
+)
+def test_publish_to_repository_url(
+    app_tester: ApplicationTester,
+    http: responses.RequestsMock,
+    repository: str,
+    url: str,
+) -> None:
+    http.post(url, status=200)
+    exit_code = app_tester.execute(
+        f"publish --repository {repository} --username foo --password bar"
+    )
+
+    assert exit_code == 0
+    output = app_tester.io.fetch_output()
+    assert (
+        f"Publishing simple-project (1.2.3) to {urlsplit(repository).netloc}\n"
+        in output
+    )
+    assert repository not in output
+    assert len(http.calls) == 2
+    assert all(call.request.url == url for call in http.calls)
