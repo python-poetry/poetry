@@ -9,7 +9,9 @@ import threading
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import wait
+from contextlib import ExitStack
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
 from typing import Any
 
@@ -586,29 +588,30 @@ class Executor:
     def _install(self, operation: Install | Update) -> int:
         package = operation.package
 
-        cleanup_archive: bool = False
-        if package.source_type == "git":
-            archive = self._prepare_git_archive(operation)
-            cleanup_archive = operation.package.develop or self._disable_cache
-        elif package.source_type == "file":
-            archive = self._prepare_archive(operation)
-        elif package.source_type == "directory":
-            archive = self._prepare_archive(operation)
-            cleanup_archive = True
-        elif package.source_type == "url":
-            assert package.source_url is not None
-            archive = self._download_link(operation, Link(package.source_url))
-        else:
-            archive = self._download(operation)
+        with ExitStack() as stack:
+            if package.source_type == "git":
+                work_dir = None
+                if package.develop or self._disable_cache:
+                    work_dir = Path(stack.enter_context(TemporaryDirectory()))
+                archive = self._prepare_git_archive(operation, work_dir=work_dir)
+            elif package.source_type == "file":
+                archive = self._prepare_archive(operation)
+            elif package.source_type == "directory":
+                archive = self._prepare_archive(operation)
+                stack.callback(archive.unlink)
+            elif package.source_type == "url":
+                assert package.source_url is not None
+                archive = self._download_link(operation, Link(package.source_url))
+            else:
+                archive = self._download(operation)
 
-        operation_message = self.get_operation_message(operation)
-        message = (
-            f"  <fg=blue;options=bold>-</> {operation_message}:"
-            " <info>Installing...</info>"
-        )
-        self._write(operation, message)
+            operation_message = self.get_operation_message(operation)
+            message = (
+                f"  <fg=blue;options=bold>-</> {operation_message}:"
+                " <info>Installing...</info>"
+            )
+            self._write(operation, message)
 
-        try:
             if operation.job_type == "update":
                 # Uninstall the old version first. If this fails, the install is
                 # aborted so the new version is not installed over the old one.
@@ -618,9 +621,6 @@ class Executor:
                     return result_code
 
             self._wheel_installer.install(archive)
-        finally:
-            if cleanup_archive:
-                archive.unlink()
 
         return 0
 
@@ -680,20 +680,21 @@ class Executor:
             build_constraints=self._build_constraints.get(name),
         )
 
-    def _prepare_git_archive(self, operation: Install | Update) -> Path:
+    def _prepare_git_archive(
+        self, operation: Install | Update, *, work_dir: Path | None
+    ) -> Path:
         package = operation.package
         assert package.source_url is not None
 
-        if (
-            package.source_resolved_reference
-            and not package.develop
-            and not self._disable_cache
-        ):
+        cache_reference = (
+            package.source_resolved_reference if work_dir is None else None
+        )
+        if cache_reference:
             # Only cache git archives when we know precise reference hash,
             # otherwise we might get stale archives
             cached_archive = self._artifact_cache.get_cached_archive_for_git(
                 package.source_url,
-                package.source_resolved_reference,
+                cache_reference,
                 package.source_subdirectory,
                 env=self._env,
             )
@@ -707,26 +708,24 @@ class Executor:
         )
         self._write(operation, message)
 
+        # Editable wheels still need their source checkout after installation.
+        isolated_source = work_dir is not None and not package.develop
         source = Git.clone(
             url=package.source_url,
-            source_root=self._env.path / "src",
+            source_root=work_dir if isolated_source else self._env.path / "src",
             revision=package.source_resolved_reference or package.source_reference,
-            clean=self._disable_cache,
+            name="source" if isolated_source else None,
         )
 
         # Now we just need to install from the source directory
         original_url = package.source_url
         package._source_url = str(source.path)
 
-        output_dir = None
-        if (
-            package.source_resolved_reference
-            and not package.develop
-            and not self._disable_cache
-        ):
+        output_dir = work_dir
+        if cache_reference:
             output_dir = self._artifact_cache.get_cache_directory_for_git(
                 original_url,
-                package.source_resolved_reference,
+                cache_reference,
                 package.source_subdirectory,
             )
 
@@ -739,7 +738,7 @@ class Executor:
         if not package.develop:
             package._source_url = original_url
 
-        if output_dir is not None and output_dir.is_dir():
+        if cache_reference and output_dir is not None and output_dir.is_dir():
             # Mark directories with cached git packages, to distinguish from
             # "normal" cache
             (output_dir / ".created_from_git_dependency").touch()
