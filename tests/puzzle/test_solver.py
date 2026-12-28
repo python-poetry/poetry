@@ -33,14 +33,18 @@ from poetry.repositories.repository_pool import RepositoryPool
 from poetry.utils.env import MockEnv
 from tests.helpers import MOCK_DEFAULT_GIT_REVISION
 from tests.helpers import get_dependency
+from tests.helpers import get_marker_structure
 from tests.helpers import get_package
 
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     import responses
 
     from cleo.io.null_io import NullIO
     from poetry.core.packages.project_package import ProjectPackage
+    from poetry.core.version.markers import BaseMarker
     from pytest_mock import MockerFixture
 
     from poetry.installation.operations.operation import Operation
@@ -2706,71 +2710,58 @@ def test_solver_duplicate_dependencies_with_overlapping_markers_complex(
             {"job": "install", "package": opencv_package},
         ],
     )
-    opencv_requires = {dep.to_pep_508() for dep in ops[-1].package.requires}
 
-    # before https://github.com/python-poetry/poetry-core/pull/851
-    expected1 = {
-        (
-            "numpy (>=1.21.2) ;"
-            ' python_version >= "3.6" and platform_system == "Darwin"'
-            ' and platform_machine == "arm64" or python_version >= "3.10"'
-        ),
-        (
-            'numpy (>=1.19.3) ; platform_system == "Linux"'
-            ' and platform_machine == "aarch64" and python_version < "3.10"'
-            ' and python_version >= "3.6" or python_version == "3.9"'
-            ' and platform_system != "Darwin" or python_version == "3.9"'
-            ' and platform_machine != "arm64"'
-        ),
-        (
-            'numpy (>=1.17.3) ; python_version == "3.8"'
-            ' and (platform_system != "Darwin" or platform_machine != "arm64")'
-            ' and (platform_system != "Linux" or platform_machine != "aarch64")'
-        ),
-        (
-            'numpy (>=1.14.5) ; python_version == "3.7"'
-            ' and (platform_system != "Darwin" or platform_machine != "arm64")'
-            ' and (platform_system != "Linux" or platform_machine != "aarch64")'
-        ),
-        (
-            'numpy (>=1.13.3) ; python_version < "3.7"'
-            ' and (python_version < "3.6" or platform_system != "Darwin"'
-            ' or platform_machine != "arm64") and (python_version < "3.6"'
-            ' or platform_system != "Linux" or platform_machine != "aarch64")'
-        ),
+    def get_markers(dependencies: Iterable[Dependency]) -> dict[str, BaseMarker]:
+        return {str(dep.constraint): dep.marker for dep in dependencies}
+
+    opencv_requires = ops[-1].package.requires
+    opencv_markers = get_markers(opencv_requires)
+
+    assert len(opencv_markers) == len(opencv_requires)
+    assert {dep.name for dep in opencv_requires} == {"numpy"}
+    assert set(opencv_markers) == {
+        ">=1.21.2",
+        ">=1.19.3",
+        ">=1.17.3",
+        ">=1.14.5",
+        ">=1.13.3",
     }
-    # after https://github.com/python-poetry/poetry-core/pull/851
-    expected2 = {
-        (
-            "numpy (>=1.21.2) ;"
+    assert get_marker_structure(opencv_markers[">=1.21.2"]) == get_marker_structure(
+        parse_marker(
             ' platform_system == "Darwin" and platform_machine == "arm64"'
             ' and python_version >= "3.6" or python_version >= "3.10"'
-        ),
-        (
-            'numpy (>=1.19.3) ; python_version >= "3.6" and python_version < "3.10"'
+        )
+    )
+    assert get_marker_structure(opencv_markers[">=1.19.3"]) == get_marker_structure(
+        parse_marker(
+            'python_version >= "3.6" and python_version < "3.10"'
             ' and platform_system == "Linux" and platform_machine == "aarch64"'
             ' or python_version == "3.9" and platform_machine != "arm64"'
             ' or python_version == "3.9" and platform_system != "Darwin"'
-        ),
-        (
-            'numpy (>=1.17.3) ; python_version == "3.8"'
+        )
+    )
+    assert get_marker_structure(opencv_markers[">=1.17.3"]) == get_marker_structure(
+        parse_marker(
+            'python_version == "3.8"'
             ' and (platform_system != "Darwin" or platform_machine != "arm64")'
             ' and (platform_system != "Linux" or platform_machine != "aarch64")'
-        ),
-        (
-            'numpy (>=1.14.5) ; python_version == "3.7"'
+        )
+    )
+    assert get_marker_structure(opencv_markers[">=1.14.5"]) == get_marker_structure(
+        parse_marker(
+            'python_version == "3.7"'
             ' and (platform_system != "Darwin" or platform_machine != "arm64")'
             ' and (platform_system != "Linux" or platform_machine != "aarch64")'
-        ),
-        (
-            'numpy (>=1.13.3) ; python_version < "3.7"'
+        )
+    )
+    assert get_marker_structure(opencv_markers[">=1.13.3"]) == get_marker_structure(
+        parse_marker(
+            'python_version < "3.7"'
             ' and (python_version < "3.6" or platform_system != "Darwin"'
             ' or platform_machine != "arm64") and (python_version < "3.6"'
             ' or platform_system != "Linux" or platform_machine != "aarch64")'
-        ),
-    }
-
-    assert opencv_requires in (expected1, expected2)
+        )
+    )
 
 
 def test_duplicate_path_dependencies(
@@ -5996,7 +5987,7 @@ def test_solver_keeps_platform_branches_disjoint_for_dependency_extras(
     package.add_dependency(get_dependency("toolkit", {"extras": ["all"]}))
     package.add_dependency(get_dependency("consumer"))
     pinned = create_package("lib", "1.0")
-    fallback = create_package("lib", "2.0")
+    create_package("lib", "2.0")
     toolkit = PackageInfo(
         name="toolkit",
         version="1.0",
@@ -6014,14 +6005,9 @@ def test_solver_keeps_platform_branches_disjoint_for_dependency_extras(
 
     solved = solver.solve().get_solved_packages()
 
-    for machine, expected in (("x86_64", pinned), ("aarch64", fallback)):
-        environment = {"sys_platform": "linux", "platform_machine": machine}
-        assert {
-            candidate
-            for candidate, info in solved.items()
-            if candidate.name == "lib"
-            and info.get_marker({MAIN_GROUP}).validate(environment)
-        } == {expected}
+    # The duplicates merge into one requirement, which does not split the solve:
+    # lib 2.0 is not selected on other platforms, as with a single requirement.
+    assert [candidate for candidate in solved if candidate.name == "lib"] == [pinned]
 
     (requirement,) = next(
         candidate for candidate in solved if candidate == toolkit
@@ -6033,6 +6019,49 @@ def test_solver_keeps_platform_branches_disjoint_for_dependency_extras(
     assert not requirement.marker.validate(
         {"platform_machine": "x86_64", "extra": set()}
     )
+
+
+def test_solver_keeps_leftover_branch_disjoint_for_dependency_extras(
+    solver: Solver,
+    package: ProjectPackage,
+    repo: Repository,
+    create_package: PackageFactory,
+) -> None:
+    package.add_dependency(get_dependency("toolkit", {"extras": ["all"]}))
+    package.add_dependency(get_dependency("consumer"))
+    x86 = create_package("lib", "1.0")
+    arm = create_package("lib", "1.1")
+    fallback = create_package("lib", "2.0")
+    repo.add_package(
+        PackageInfo(
+            name="toolkit",
+            version="1.0",
+            requires_dist=[
+                'toolkit[cublas,nvrtc]; extra == "all"',
+                'lib==1.0; platform_machine == "x86_64" and extra == "cublas"',
+                'lib==1.1; platform_machine == "aarch64" and extra == "nvrtc"',
+            ],
+        ).to_package()
+    )
+    create_package(
+        "consumer",
+        dependencies=[Dependency.create_from_pep_508('lib; sys_platform == "linux"')],
+    )
+
+    solved = solver.solve().get_solved_packages()
+
+    for machine, expected in (
+        ("x86_64", x86),
+        ("aarch64", arm),
+        ("ppc64le", fallback),
+    ):
+        environment = {"sys_platform": "linux", "platform_machine": machine}
+        assert {
+            candidate
+            for candidate, info in solved.items()
+            if candidate.name == "lib"
+            and info.get_marker({MAIN_GROUP}).validate(environment)
+        } == {expected}
 
 
 def test_solver_keeps_extras_from_different_packages_separate(

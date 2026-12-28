@@ -18,6 +18,7 @@ from poetry.puzzle.solver import PackageNode
 from poetry.puzzle.solver import Solver
 from poetry.puzzle.solver import depth_first_search
 from poetry.puzzle.solver import merge_override_packages
+from tests.helpers import get_marker_structure
 
 
 if TYPE_CHECKING:
@@ -481,12 +482,16 @@ def test_merge_override_packages_root_extras(package: ProjectPackage) -> None:
     )
     assert len(packages) == 1
     assert packages[a].groups == {"main"}
-    assert tm(packages[a]) == {
-        "main": (
+    transitive_markers = tm(packages[a])
+    assert set(transitive_markers) == {"main"}
+    assert get_marker_structure(
+        parse_marker(transitive_markers["main"])
+    ) == get_marker_structure(
+        parse_marker(
             'extra == "foo" and python_version < "3.9" and sys_platform == "win32"'
             ' or extra == "foo" and sys_platform == "linux" and python_version >= "3.9"'
         )
-    }
+    )
 
 
 def test_merge_override_packages_dependency_extras() -> None:
