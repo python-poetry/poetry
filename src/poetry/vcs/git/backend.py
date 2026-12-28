@@ -536,7 +536,7 @@ class Git:
         # The target may be removed below, so it must be a direct child of the source
         # root. Names that only consist of dots and spaces are never valid because
         # Windows ignores trailing dots and spaces.
-        if not name.strip(". ") or target.parent != source_root:
+        if not target.name.strip(". ") or target.parent != source_root:
             raise PoetryRuntimeError.create(
                 reason=(
                     f"<error>Failed to clone <info>{url}</>,"

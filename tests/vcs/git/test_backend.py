@@ -331,7 +331,7 @@ def test_clone_invalid_directory_name_does_not_remove_anything(
 
 
 @pytest.mark.skip_git_mock
-@pytest.mark.parametrize("name", ["..", "../other", "foo/../..", "/absolute"])
+@pytest.mark.parametrize("name", ["..", "./..", "../other", "foo/../..", "/absolute"])
 def test_clone_invalid_explicit_name(
     tmp_path: Path, temp_repo: TempRepoFixture, name: str
 ) -> None:
