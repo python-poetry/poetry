@@ -74,7 +74,11 @@ class Publisher:
         dry_run: bool = False,
         skip_existing: bool = False,
     ) -> None:
-        direct_url = repository_name is not None and "://" in repository_name
+        direct_url = (
+            repository_name is not None
+            and "://" in repository_name
+            and self._poetry.config.get(["repositories", repository_name]) is None
+        )
         if not repository_name:
             url = "https://upload.pypi.org/legacy/"
             repository_name = "pypi"

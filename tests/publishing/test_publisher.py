@@ -45,11 +45,15 @@ def test_publish_publishes_to_pypi_by_default(
 
 
 @pytest.mark.parametrize("fixture_name", ["sample_project", "with_source"])
+@pytest.mark.parametrize(
+    "repository", ["foo", "team://release", "https://alias.example"]
+)
 def test_publish_can_publish_to_given_repository(
     fixture_dir: FixtureDirGetter,
     mocker: MockerFixture,
     config: Config,
     fixture_name: str,
+    repository: str,
 ) -> None:
     uploader_version = "1.2.3+test"
     mocker.patch("poetry.publishing.uploader.Uploader.version", uploader_version)
@@ -58,8 +62,8 @@ def test_publish_can_publish_to_given_repository(
 
     config.merge(
         {
-            "repositories": {"foo": {"url": "http://foo.bar"}},
-            "http-basic": {"foo": {"username": "foo", "password": "bar"}},
+            "repositories": {repository: {"url": "http://foo.bar"}},
+            "http-basic": {repository: {"username": "foo", "password": "bar"}},
         }
     )
 
@@ -72,7 +76,7 @@ def test_publish_can_publish_to_given_repository(
     io = BufferedIO()
     publisher = Publisher(poetry, io)
 
-    publisher.publish("foo", None, None)
+    publisher.publish(repository, None, None)
 
     assert uploader_auth.call_args == [("foo", "bar")]
     assert uploader_upload.call_args == [
@@ -80,7 +84,10 @@ def test_publish_can_publish_to_given_repository(
         {"cert": True, "client_cert": None, "dry_run": False, "skip_existing": False},
     ]
     project_name = canonicalize_name(fixture_name)
-    assert f"Publishing {project_name} ({uploader_version}) to foo" in io.fetch_output()
+    assert (
+        f"Publishing {project_name} ({uploader_version}) to {repository}"
+        in io.fetch_output()
+    )
 
 
 def test_publish_raises_error_for_undefined_repository(
