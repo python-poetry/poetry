@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 from typing import Any
 from typing import ClassVar
 
+from packaging.utils import InvalidName
 from packaging.utils import NormalizedName
 from packaging.utils import canonicalize_name
 
@@ -140,13 +141,12 @@ class PackageFilterPolicy:
         names = policy.strip().split(",")
 
         for name in names:
-            if (
-                not name
-                or (cls.is_reserved(name) and len(names) == 1)
-                or re.match(r"^[a-zA-Z\d_-]+$", name)
-            ):
+            if not name or (cls.is_reserved(name) and len(names) == 1):
                 continue
-            return False
+            try:
+                canonicalize_name(name, validate=True)
+            except InvalidName:
+                return False
 
         return True
 
