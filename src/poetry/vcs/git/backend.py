@@ -362,7 +362,21 @@ class Git:
             )
 
     @classmethod
-    def _get_mismatched_submodules(cls, path: Path) -> list[str]:
+    def _has_valid_submodules(cls, path: Path) -> bool:
+        """
+        Helper method to check if all submodules (recursively) are cloned
+        and at the recorded commit.
+        """
+        try:
+            return not cls._get_mismatched_submodules(path, allow_missing=False)
+        except (NotGitRepository, AssertionError, KeyError):
+            # something is wrong with a submodule
+            return False
+
+    @classmethod
+    def _get_mismatched_submodules(
+        cls, path: Path, *, allow_missing: bool = True
+    ) -> list[str]:
         """
         Helper method to find submodules (recursively) whose checked out commit
         is not the commit that is recorded in the parent repository.
@@ -372,6 +386,8 @@ class Git:
             submodule_path = path / submodule.path
             if not (submodule_path / ".git").exists():
                 # not cloned, for example because of "update = none"
+                if not allow_missing:
+                    mismatched.append(f"- {submodule_path}: missing")
                 continue
             revision = cls.get_revision(cls.as_repo(submodule_path))
             expected = submodule.revision
@@ -383,7 +399,11 @@ class Git:
                 mismatched.append(
                     f"- {submodule_path}: {revision} instead of {expected}"
                 )
-            mismatched.extend(cls._get_mismatched_submodules(submodule_path))
+            mismatched.extend(
+                cls._get_mismatched_submodules(
+                    submodule_path, allow_missing=allow_missing
+                )
+            )
         return mismatched
 
     @classmethod
@@ -651,7 +671,10 @@ class Git:
                         and current_sha.startswith(refspec.revision)
                     ):
                         # if revision is used short-circuit remote fetch head matches
-                        return current_repo
+                        if cls._has_valid_submodules(target):
+                            return current_repo
+                        # submodules are missing or outdated, clone again
+                        remove_directory(target, force=True)
 
         try:
             if not cls.is_using_legacy_client():

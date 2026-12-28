@@ -9,11 +9,13 @@ from typing import cast
 import pytest
 
 from dulwich.client import FetchPackResult
+from dulwich.errors import NotGitRepository
 from dulwich.refs import HEADREF
 from dulwich.refs import Ref
 from dulwich.repo import Repo
 
 from poetry.console.exceptions import PoetryRuntimeError
+from poetry.utils.helpers import remove_directory
 from poetry.vcs.git.backend import Git
 from poetry.vcs.git.backend import GitRefSpec
 from poetry.vcs.git.backend import is_revision_sha
@@ -824,3 +826,108 @@ def test_clone_legacy_removes_clone_if_submodules_are_wrong(
         )
 
     assert not target.exists()
+
+
+@pytest.fixture(params=[False, True], ids=["dulwich", "system-git"])
+def git_client(
+    request: pytest.FixtureRequest,
+    mocker: MockerFixture,
+    allow_file_submodules: None,
+) -> None:
+    if request.param and shutil.which("git") is None:
+        pytest.skip("This test requires git cli")
+    mocker.patch.object(Git, "is_using_legacy_client", return_value=request.param)
+
+
+@pytest.fixture
+def repo_with_nested_submodule(tmp_path: Path, temp_repo: TempRepoFixture) -> Repo:
+    """A repository with a submodule "sub" that has a submodule "sub" itself."""
+    nested = Repo.init(str(tmp_path / "nested-repo"), mkdir=True)
+    revision = commit_submodule(nested, temp_repo.path.as_uri(), temp_repo.init_commit)
+    source = Repo.init(str(tmp_path / "source-repo"), mkdir=True)
+    commit_submodule(source, Path(nested.path).as_uri(), revision)
+    return source
+
+
+@pytest.mark.skip_git_mock
+@pytest.mark.usefixtures("git_client")
+def test_clone_reuses_clone_with_valid_submodules(
+    tmp_path: Path, repo_with_nested_submodule: Repo
+) -> None:
+    url = Path(repo_with_nested_submodule.path).as_uri()
+    revision = Git.get_revision(repo_with_nested_submodule)
+    source_root = tmp_path / "src"
+
+    target = Path(Git.clone(url=url, source_root=source_root, revision=revision).path)
+    # local changes must be kept
+    changed_file = target / "sub" / "sub" / "foo"
+    assert changed_file.is_file()
+    changed_file.write_text("changed", encoding="utf-8")
+
+    repo = Git.clone(url=url, source_root=source_root, revision=revision)
+
+    assert Path(repo.path) == target
+    assert changed_file.read_text(encoding="utf-8") == "changed"
+
+
+@pytest.mark.skip_git_mock
+@pytest.mark.usefixtures("git_client")
+@pytest.mark.parametrize("problem", ["outdated", "missing", "broken"])
+@pytest.mark.parametrize("path", ["sub", "sub/sub"])
+def test_clone_does_not_reuse_clone_with_invalid_submodules(
+    tmp_path: Path,
+    temp_repo: TempRepoFixture,
+    repo_with_nested_submodule: Repo,
+    path: str,
+    problem: str,
+) -> None:
+    url = Path(repo_with_nested_submodule.path).as_uri()
+    revision = Git.get_revision(repo_with_nested_submodule)
+    source_root = tmp_path / "src"
+
+    target = Path(Git.clone(url=url, source_root=source_root, revision=revision).path)
+    submodule_path = target / path
+    submodule_revision = Git.get_revision(Git.as_repo(submodule_path))
+    remove_directory(submodule_path, force=True)
+    if problem == "outdated":
+        # any other commit than the recorded one
+        Git.clone(
+            url=temp_repo.path.as_uri(),
+            source_root=submodule_path.parent,
+            name=submodule_path.name,
+            revision=temp_repo.head_commit,
+        )
+        assert Git.get_revision(Git.as_repo(submodule_path)) != submodule_revision
+    elif problem == "missing":
+        submodule_path.mkdir()
+    else:
+        # repository without any commit
+        Repo.init(str(submodule_path), mkdir=True)
+
+    repo = Git.clone(url=url, source_root=source_root, revision=revision)
+
+    assert Git.get_revision(repo) == revision
+    assert Git.get_revision(Git.as_repo(submodule_path)) == submodule_revision
+    assert (target / "sub" / "sub" / "foo").is_file()
+    assert not (target / "sub" / "sub" / "third").exists()
+
+
+@pytest.mark.skip_git_mock
+@pytest.mark.usefixtures("git_client")
+def test_clone_after_submodule_was_temporarily_unavailable(
+    tmp_path: Path, temp_repo: TempRepoFixture, repo_with_nested_submodule: Repo
+) -> None:
+    url = Path(repo_with_nested_submodule.path).as_uri()
+    revision = Git.get_revision(repo_with_nested_submodule)
+    source_root = tmp_path / "src"
+
+    git_dir = temp_repo.path / ".git"
+    unavailable = temp_repo.path / "unavailable"
+    git_dir.rename(unavailable)
+    with pytest.raises((PoetryRuntimeError, NotGitRepository)):
+        Git.clone(url=url, source_root=source_root, revision=revision)
+    unavailable.rename(git_dir)
+
+    repo = Git.clone(url=url, source_root=source_root, revision=revision)
+
+    assert (Path(repo.path) / "sub" / "sub" / "foo").is_file()
