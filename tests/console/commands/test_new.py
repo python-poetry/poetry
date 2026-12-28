@@ -253,6 +253,32 @@ def test_new_creates_structure_in_empty_existing_directory(
     assert (package_dir / "README.md").exists()
 
 
+def test_new_with_invalid_author_creates_nothing(
+    tester: CommandTester, tmp_path: Path
+) -> None:
+    package_dir = tmp_path / "my-package"
+
+    status = tester.execute(f"{package_dir} --author '<foo@example.com>'")
+
+    assert status == 1
+    assert "Invalid author string" in tester.io.fetch_error()
+    assert not package_dir.exists()
+
+
+def test_new_with_multiple_authors(tester: CommandTester, tmp_path: Path) -> None:
+    package_dir = tmp_path / "my-package"
+
+    tester.execute(f"{package_dir} --author 'Foo Bar <foo@example.com>' --author 'Baz'")
+
+    expected = """\
+authors = [
+    { name = "Foo Bar", email = "foo@example.com" },
+    { name = "Baz" },
+]
+"""
+    assert expected in (package_dir / "pyproject.toml").read_text(encoding="utf-8")
+
+
 def test_new_with_dot_in_empty_directory(tester: CommandTester, tmp_path: Path) -> None:
     """Test that poetry new . works in empty directory and creates structure."""
     import os

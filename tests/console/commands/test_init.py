@@ -1106,6 +1106,290 @@ def test_validate_author(author: str) -> None:
     InitCommand._validate_author(author, "")
 
 
+@pytest.fixture
+def git_config(mocker: MockerFixture) -> dict[str, str]:
+    """The git configuration seen by the command, empty unless a test fills it."""
+    config: dict[str, str] = {}
+    mocker.patch("poetry.core.vcs.git.GitConfig", return_value=config)
+    return config
+
+
+def interactive_inputs(*author_answers: str) -> str:
+    return "\n".join(
+        [
+            "my-package",  # Package name
+            "1.2.3",  # Version
+            "",  # Description
+            *author_answers,
+            "",  # License
+            ">=3.6",  # Python
+            "n",  # Interactive packages
+            "n",  # Interactive dev packages
+            "\n",  # Generate
+        ]
+    )
+
+
+@pytest.mark.parametrize(
+    ("author", "expected"),
+    [
+        ("Foo Bar <foo@example.com>", ("Foo Bar", "foo@example.com")),
+        ("Foo Bar", ("Foo Bar", None)),
+        ("Foo, Bar & Co.", ("Foo, Bar & Co.", None)),
+        ("  Foo Bar   <foo@example.com>  ", ("Foo Bar", "foo@example.com")),
+        ("Foo Bar<foo@example.com>", ("Foo Bar", "foo@example.com")),
+        ("Foo Bar < foo@example.com >", ("Foo Bar", "foo@example.com")),
+        (
+            "Foo <foo.bar+tag@sub.example.co.uk>",
+            ("Foo", "foo.bar+tag@sub.example.co.uk"),
+        ),
+        (
+            "Jose\u0301 Duarte <jose@example.com>",
+            ("Jos\u00e9 Duarte", "jose@example.com"),
+        ),
+    ],
+)
+def test_parse_author(author: str, expected: tuple[str, str | None]) -> None:
+    assert InitCommand._parse_author(author) == expected
+
+
+@pytest.mark.parametrize(
+    "author",
+    [
+        "",
+        "   ",
+        "<foo@example.com>",
+        "Foo Bar <foo@example.com",
+        "Foo Bar foo@example.com>",
+        "Foo Bar <foo@example.com> Jr.",
+        "Foo <a@example.com>, Bar <b@example.com>",
+        "Foo <a@example.com> Bar <b@example.com>",
+        "Foo <a@example.com>; Bar",
+        "Foo\nBar <foo@example.com>",
+    ],
+)
+def test_parse_author_rejects_invalid_format(author: str) -> None:
+    with pytest.raises(ValueError, match="Invalid author string"):
+        InitCommand._parse_author(author)
+
+
+@pytest.mark.parametrize(
+    "email",
+    [
+        "",
+        " ",
+        "not an email",
+        "foo",
+        "foo@",
+        "@example.com",
+        "foo@localhost",
+        "foo@example.",
+        "foo@@example.com",
+        "foo bar@example.com",
+        "a@example.com, b@example.com",
+        ".foo@example.com",
+        "foo.@example.com",
+        "foo..bar@example.com",
+    ],
+)
+def test_parse_author_rejects_invalid_email(email: str) -> None:
+    with pytest.raises(ValueError, match="Invalid author email"):
+        InitCommand._parse_author(f"Foo Bar <{email}>")
+
+
+@pytest.mark.parametrize("answer", ["", None, "  ", "n", "N", "no", "No", " n "])
+def test_validate_author_skips(answer: str | None) -> None:
+    assert InitCommand._validate_author(answer) is None
+
+
+def test_validate_author_uses_and_normalizes_default() -> None:
+    default = "Foo Bar <foo@example.com>"
+
+    assert InitCommand._validate_author("", default) == default
+    assert InitCommand._validate_author(None, default) == default
+    assert InitCommand._validate_author("n", default) is None
+    assert (
+        InitCommand._validate_author(" Baz  <baz@example.com> ", default)
+        == "Baz <baz@example.com>"
+    )
+
+
+@pytest.mark.parametrize(
+    ("author", "error"),
+    [
+        ("Foo Bar <foo@example.com", "Invalid author string"),
+        ("<foo@example.com>", "Invalid author string"),
+        ("Foo Bar <not an email>", 'Invalid author email "not an email"'),
+    ],
+)
+def test_noninteractive_rejects_invalid_author(
+    tester: CommandTester, source_dir: Path, author: str, error: str
+) -> None:
+    status = tester.execute(f"--name my-package --author '{author}'", interactive=False)
+
+    assert status == 1
+    output = tester.io.fetch_error()
+    assert f"--author '{author}': {error}" in output
+    assert "Must be in the format: John Smith <john@example.com>" in output
+    assert not (source_dir / "pyproject.toml").exists()
+
+
+def test_rejects_several_authors_in_one_option(
+    tester: CommandTester, source_dir: Path
+) -> None:
+    status = tester.execute(
+        "--name my-package --author 'Foo <a@example.com>, Bar <b@example.com>'",
+        interactive=False,
+    )
+
+    assert status == 1
+    assert "Use --author once per author to add several." in tester.io.fetch_error()
+    assert not (source_dir / "pyproject.toml").exists()
+
+
+def test_invalid_author_option_is_rejected_before_any_prompt(
+    tester: CommandTester, source_dir: Path
+) -> None:
+    status = tester.execute("--author 'Foo <a@example.com> <b@example.com>'")
+
+    assert status == 1
+    assert tester.io.fetch_output() == ""
+    assert "Package name" not in tester.io.fetch_error()
+    assert not (source_dir / "pyproject.toml").exists()
+
+
+def test_noninteractive_multiple_authors(
+    tester: CommandTester, source_dir: Path
+) -> None:
+    status = tester.execute(
+        "--name my-package --python '>=3.6' "
+        "--author 'Foo Bar  <foo@example.com>' "
+        "--author 'Baz' "
+        "--author 'Qux<qux@example.com>'",
+        interactive=False,
+    )
+
+    expected = """\
+authors = [
+    { name = "Foo Bar", email = "foo@example.com" },
+    { name = "Baz" },
+    { name = "Qux", email = "qux@example.com" },
+]
+"""
+    assert status == 0
+    assert expected in (source_dir / "pyproject.toml").read_text(encoding="utf-8")
+
+
+def test_interactive_multiple_authors_are_not_prompted(
+    tester: CommandTester, git_config: dict[str, str]
+) -> None:
+    tester.execute(
+        "--author 'Foo Bar <foo@example.com>' --author 'Baz <baz@example.com>'",
+        inputs=interactive_inputs(),
+    )
+
+    expected = """\
+authors = [
+    { name = "Foo Bar", email = "foo@example.com" },
+    { name = "Baz", email = "baz@example.com" },
+]
+"""
+    assert expected in tester.io.fetch_output()
+    assert "Author [" not in tester.io.fetch_error()
+
+
+def test_interactive_author_without_default_can_be_skipped_with_enter(
+    tester: CommandTester, git_config: dict[str, str]
+) -> None:
+    tester.execute(inputs=interactive_inputs(""))
+
+    assert (
+        '{ name = "Your Name", email = "you@example.com" }' in tester.io.fetch_output()
+    )
+    assert tester.io.fetch_error().count("Author [n to skip]: ") == 1
+
+
+def test_interactive_author_is_asked_again_until_valid(
+    tester: CommandTester, git_config: dict[str, str]
+) -> None:
+    tester.execute(
+        inputs=interactive_inputs(
+            "Foo <a@example.com>, Bar <b@example.com>",
+            "Foo Bar <not an email>",
+            "Foo Bar  <foo@example.com>",
+        )
+    )
+
+    assert '{ name = "Foo Bar", email = "foo@example.com" }' in tester.io.fetch_output()
+
+    errors = tester.io.fetch_error()
+    assert errors.count("Author [n to skip]: ") == 3
+    assert "Invalid author string" in errors
+    assert 'Invalid author email "not an email"' in errors
+
+
+def test_interactive_single_author_option_is_the_prompt_default(
+    tester: CommandTester, git_config: dict[str, str]
+) -> None:
+    tester.execute(
+        "--author ' Foo Bar <foo@example.com>'", inputs=interactive_inputs("")
+    )
+
+    assert '{ name = "Foo Bar", email = "foo@example.com" }' in tester.io.fetch_output()
+    assert "Author [Foo Bar <foo@example.com>, n to skip]: " in tester.io.fetch_error()
+
+
+@pytest.mark.parametrize(
+    ("config", "expected"),
+    [
+        (
+            {"user.name": "Git User", "user.email": "git@example.com"},
+            '{ name = "Git User", email = "git@example.com" }',
+        ),
+        ({"user.name": "Git User"}, '{ name = "Git User" }'),
+        # an unusable email is dropped rather than written to pyproject.toml
+        (
+            {"user.name": "Git User", "user.email": "git@localhost"},
+            '{ name = "Git User" }',
+        ),
+        # an unusable name leaves no default at all
+        (
+            {"user.name": "Git <User>", "user.email": "git@example.com"},
+            '{ name = "Your Name", email = "you@example.com" }',
+        ),
+        ({}, '{ name = "Your Name", email = "you@example.com" }'),
+    ],
+)
+def test_noninteractive_author_from_git_config(
+    tester: CommandTester,
+    source_dir: Path,
+    git_config: dict[str, str],
+    config: dict[str, str],
+    expected: str,
+) -> None:
+    git_config.update(config)
+
+    status = tester.execute("--name my-package", interactive=False)
+
+    content = (source_dir / "pyproject.toml").read_text(encoding="utf-8")
+    assert status == 0
+    assert f"authors = [\n    {expected},\n]\n" in content
+
+
+def test_author_option_takes_precedence_over_git_config(
+    tester: CommandTester, source_dir: Path, git_config: dict[str, str]
+) -> None:
+    git_config.update({"user.name": "Git User", "user.email": "git@example.com"})
+
+    tester.execute(
+        "--name my-package --author 'Foo Bar <foo@example.com>'", interactive=False
+    )
+
+    content = (source_dir / "pyproject.toml").read_text(encoding="utf-8")
+    assert '{ name = "Foo Bar", email = "foo@example.com" }' in content
+    assert "Git User" not in content
+
+
 @pytest.mark.parametrize(
     "package_name, include",
     (
