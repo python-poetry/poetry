@@ -34,6 +34,8 @@ from poetry.utils.helpers import remove_directory
 
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from dulwich.client import FetchPackResult
     from dulwich.client import GitClient
 
@@ -135,16 +137,22 @@ class GitRefSpec:
 
         if self.revision and self.is_sha_short:
             # revision is a short sha, resolve to full sha
-            short_sha = self.revision.encode("utf-8")
-            for sha in remote_refs.refs.values():
-                if sha is not None and sha.startswith(short_sha):
-                    self.revision = sha.decode("utf-8")
-                    return
-
-            # no heads with such SHA, let's check all objects
-            for sha in repo.object_store.iter_prefix(short_sha):
-                self.revision = sha.decode("utf-8")
-                return
+            # (only branches and tags have been fetched, see Git._clone)
+            matches = [
+                sha.decode("utf-8")
+                for sha in repo.object_store.iter_prefix(self.revision.encode("utf-8"))
+                if repo.object_store[sha].type_name not in {b"blob", b"tree"}
+            ]
+            if len(matches) > 1:
+                raise PoetryRuntimeError.create(
+                    reason=(
+                        f"<error>The abbreviated revision '{self.revision}' is"
+                        " ambiguous, use the full commit hash instead.</>"
+                    ),
+                    info=["Matching revisions:\n- " + "\n- ".join(sorted(matches))],
+                )
+            if matches:
+                self.revision = matches[0]
 
     def _set_head(self, remote_refs: FetchPackResult, repo: Repo) -> None:
         """
@@ -245,9 +253,13 @@ class Git:
         return url.rsplit("/", 1)[-1].removesuffix(".git")
 
     @classmethod
-    def _fetch_remote_refs(cls, url: str, local: Repo) -> FetchPackResult:
+    def _fetch_remote_refs(
+        cls, url: str, local: Repo, *, only_branches_and_tags: bool = False
+    ) -> FetchPackResult:
         """
         Helper method to fetch remote refs.
+
+        If `only_branches_and_tags` is set, the objects of other refs are not fetched.
         """
         client: GitClient
         path: str
@@ -267,11 +279,20 @@ class Git:
             url, config=config, username=username, password=password
         )
 
+        def determine_wants(
+            refs: Mapping[Ref, ObjectID], depth: int | None = None
+        ) -> list[ObjectID]:
+            if only_branches_and_tags:
+                refs = {
+                    ref: sha
+                    for ref, sha in refs.items()
+                    if ref == b"HEAD" or ref.startswith((b"refs/heads/", b"refs/tags/"))
+                }
+            return local.object_store.determine_wants_all(refs, depth)
+
         with local:
             result: FetchPackResult = client.fetch(
-                path,
-                local,
-                determine_wants=local.object_store.determine_wants_all,
+                path, local, determine_wants=determine_wants
             )
             return result
 
@@ -419,7 +440,11 @@ class Git:
         else:
             local = Repo(str(target))
 
-        remote_refs = cls._fetch_remote_refs(url=url, local=local)
+        # Everyone can add commits to a public GitHub repository by opening a pull
+        # request. Do not fetch them if we have to search for a commit by its prefix.
+        remote_refs = cls._fetch_remote_refs(
+            url=url, local=local, only_branches_and_tags=refspec.is_sha_short
+        )
 
         logger.debug(
             "Cloning <c2>%s</> at '<c2>%s</>' to <c1>%s</>", url, refspec.key, target
@@ -674,6 +699,10 @@ class Git:
                         if cls._has_valid_submodules(target):
                             return current_repo
                         # submodules are missing or outdated, clone again
+                        remove_directory(target, force=True)
+                    elif refspec.is_sha_short:
+                        # the local copy may contain commits that are neither part of
+                        # a branch nor a tag, do not search for a short sha in there
                         remove_directory(target, force=True)
 
         try:

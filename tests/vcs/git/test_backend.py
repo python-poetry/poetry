@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import itertools
 import shutil
 
 from pathlib import Path
@@ -262,6 +263,156 @@ def test_clone_success(tmp_path: Path, temp_repo: TempRepoFixture) -> None:
 
     target_dir = source_root_dir / "clone-test"
     assert (target_dir / ".git").is_dir()
+
+
+def create_commits_with_same_prefix(temp_repo: TempRepoFixture) -> tuple[str, str]:
+    """
+    Create two children of the init commit whose ids start with the same 5 characters.
+
+    The first one has the content of the init commit,
+    the second one has the content of the head commit.
+    """
+    from dulwich.objects import Commit
+
+    object_store = temp_repo.repo.object_store
+    init_commit = temp_repo.repo[temp_repo.init_commit.encode()]
+    head_commit = temp_repo.repo[temp_repo.head_commit.encode()]
+    assert isinstance(init_commit, Commit)
+    assert isinstance(head_commit, Commit)
+
+    commits: tuple[dict[bytes, Commit], dict[bytes, Commit]] = ({}, {})
+    for i in itertools.count():
+        for tree, own, other in (
+            (init_commit.tree, commits[0], commits[1]),
+            (head_commit.tree, commits[1], commits[0]),
+        ):
+            commit = Commit()
+            commit.tree = tree
+            commit.parents = [init_commit.id]
+            commit.author = commit.committer = b"User <user@example.com>"
+            commit.author_time = commit.commit_time = 0
+            commit.author_timezone = commit.commit_timezone = 0
+            commit.message = str(i).encode()
+            prefix = commit.id[:5]
+            own[prefix] = commit
+            if prefix in other:
+                first, second = commits[0][prefix], commits[1][prefix]
+                object_store.add_object(first)
+                object_store.add_object(second)
+                return first.id.decode(), second.id.decode()
+
+    raise AssertionError("unreachable")
+
+
+@pytest.mark.skip_git_mock
+@pytest.mark.parametrize("ref_type", ["branch", "ancestor", "tag", "annotated-tag"])
+@pytest.mark.parametrize("reuse_clone", [False, True])
+def test_clone_short_sha_ignores_pull_request_with_same_prefix(
+    tmp_path: Path, temp_repo: TempRepoFixture, ref_type: str, reuse_clone: bool
+) -> None:
+    from dulwich import porcelain
+
+    repo = temp_repo.repo
+    expected, pull_request = create_commits_with_same_prefix(temp_repo)
+    repo[Ref(b"refs/pull/1/head")] = pull_request.encode()
+    if ref_type == "tag":
+        repo[Ref(b"refs/tags/v2")] = expected.encode()
+    elif ref_type == "annotated-tag":
+        porcelain.tag_create(
+            repo,
+            b"v2",
+            author=b"User <user@example.com>",
+            message=b"v2",
+            annotated=True,
+            objectish=expected.encode(),
+            sign=False,
+        )
+    else:
+        branch = Ref(b"refs/heads/feature")
+        repo[branch] = expected.encode()
+        if ref_type == "ancestor":
+            repo.get_worktree().commit(
+                message=b"child",
+                committer=b"User <user@example.com>",
+                author=b"User <user@example.com>",
+                ref=branch,
+                no_verify=True,
+                sign=False,
+            )
+            assert repo.refs[branch] != expected.encode()
+
+    source_root_dir = tmp_path / "test-repo"
+
+    def clone(revision: str) -> Repo:
+        return Git.clone(
+            url=temp_repo.path.as_uri(),
+            revision=revision,
+            name="clone-test",
+            source_root=source_root_dir,
+        )
+
+    if reuse_clone:
+        # a full sha fetches all refs including the pull request
+        existing = clone(temp_repo.middle_commit)
+        assert existing[pull_request.encode()].id == pull_request.encode()
+
+    assert Git.get_revision(clone(expected[:5])) == expected
+
+
+@pytest.mark.skip_git_mock
+def test_clone_short_sha_only_in_pull_request_fails(
+    tmp_path: Path, temp_repo: TempRepoFixture
+) -> None:
+    _, pull_request = create_commits_with_same_prefix(temp_repo)
+    ref = Ref(b"refs/pull/1/head")
+    temp_repo.repo[ref] = pull_request.encode()
+
+    with pytest.raises(PoetryRuntimeError, match="verify ref exists on remote"):
+        Git.clone(
+            url=temp_repo.path.as_uri(),
+            revision=pull_request[:5],
+            name="clone-test",
+            source_root=tmp_path / "test-repo",
+        )
+
+
+@pytest.mark.skip_git_mock
+def test_clone_short_sha_reuses_matching_clone(
+    tmp_path: Path, temp_repo: TempRepoFixture, mocker: MockerFixture
+) -> None:
+    fetch = mocker.spy(Git, "_fetch_remote_refs")
+
+    for _ in range(2):
+        repo = Git.clone(
+            url=temp_repo.path.as_uri(),
+            revision=temp_repo.middle_commit[:6],
+            name="clone-test",
+            source_root=tmp_path / "test-repo",
+        )
+        assert Git.get_revision(repo) == temp_repo.middle_commit
+
+    assert fetch.call_count == 1
+
+
+@pytest.mark.skip_git_mock
+def test_clone_ambiguous_short_sha_fails(
+    tmp_path: Path, temp_repo: TempRepoFixture
+) -> None:
+    first, second = create_commits_with_same_prefix(temp_repo)
+    temp_repo.repo[Ref(b"refs/heads/first")] = first.encode()
+    temp_repo.repo[Ref(b"refs/heads/second")] = second.encode()
+
+    with pytest.raises(PoetryRuntimeError, match="is ambiguous") as exc_info:
+        Git.clone(
+            url=temp_repo.path.as_uri(),
+            revision=first[:5],
+            name="clone-test",
+            source_root=tmp_path / "test-repo",
+        )
+
+    text = exc_info.value.get_text(debug=True)
+    assert first in text
+    assert second in text
 
 
 @pytest.mark.skip_git_mock
