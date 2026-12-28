@@ -3049,6 +3049,27 @@ def test_solver_can_resolve_git_dependencies(
     assert op.package.source_resolved_reference.startswith("9cf87a2")
 
 
+@pytest.mark.parametrize("transitive", [False, True])
+def test_solver_rejects_direct_origin_with_unsatisfied_constraint(
+    solver: Solver, repo: Repository, package: ProjectPackage, transitive: bool
+) -> None:
+    # The version of the package in the git repository is 0.1.2.
+    demo = Factory.create_dependency(
+        "demo", {"git": "https://github.com/demo/demo.git"}
+    ).with_constraint(">=2")
+    repo.add_package(get_package("pendulum", "2.0.3"))
+    if transitive:
+        parent = get_package("parent", "1.0")
+        parent.add_dependency(demo)
+        repo.add_package(parent)
+        package.add_dependency(get_dependency("parent"))
+    else:
+        package.add_dependency(demo)
+
+    with pytest.raises(SolverProblemError, match=r"demo \(>=2\) @ git"):
+        solver.solve()
+
+
 def test_solver_can_resolve_git_dependencies_with_extras(
     solver: Solver, repo: Repository, package: ProjectPackage
 ) -> None:

@@ -24,6 +24,7 @@ from poetry.packages import PackageCollection
 
 
 if TYPE_CHECKING:
+    from poetry.core.constraints.version import VersionConstraint
     from poetry.core.packages.package import Package
     from poetry.core.packages.project_package import ProjectPackage
     from poetry.core.version.markers import BaseMarker
@@ -98,14 +99,13 @@ class DependencyCache:
     def _search_for(
         self,
         dependency: Dependency,
-        key: DependencyCacheKey,
+        source_key: DependencyCacheKey,
+        constraint: VersionConstraint,
     ) -> list[DependencyPackage]:
-        cache_entries = self._cache[key]
+        cache_entries = self._cache[source_key]
         if cache_entries:
             packages = [
-                p
-                for p in cache_entries[-1]
-                if dependency.constraint.allows(p.package.version)
+                p for p in cache_entries[-1] if constraint.allows(p.package.version)
             ]
         else:
             packages = None
@@ -133,7 +133,7 @@ class DependencyCache:
         if direct_origin := self._provider.get_reusable_direct_origin(dependency):
             return PackageCollection(dependency, [direct_origin])
 
-        key = (
+        source_key = (
             dependency.name,
             dependency.source_type,
             dependency.source_url,
@@ -143,12 +143,18 @@ class DependencyCache:
 
         # We could always use dependency.without_features() here,
         # but for performance reasons we only do it if necessary.
+        #
+        # The candidate cache is keyed by source. The LRU cache also needs
+        # the version constraint, since direct-origin dependencies compare
+        # equal regardless of their constraints.
         packages = self._search_for_cached(
-            dependency.without_features() if dependency.features else dependency, key
+            dependency.without_features() if dependency.features else dependency,
+            source_key,
+            dependency.constraint,
         )
-        if not self._cache[key] or self._cache[key][-1] is not packages:
-            self._cache[key].append(packages)
-            self._cached_dependencies_by_level[decision_level].append(key)
+        if not self._cache[source_key] or self._cache[source_key][-1] is not packages:
+            self._cache[source_key].append(packages)
+            self._cached_dependencies_by_level[decision_level].append(source_key)
 
         if dependency.features and packages:
             # Use the cached dependency so that a possible explicit source is set.
@@ -161,8 +167,8 @@ class DependencyCache:
     def clear_level(self, level: int) -> None:
         if level in self._cached_dependencies_by_level:
             self._search_for_cached.cache_clear()
-            for key in self._cached_dependencies_by_level.pop(level):
-                self._cache[key].pop()
+            for source_key in self._cached_dependencies_by_level.pop(level):
+                self._cache[source_key].pop()
 
 
 class VersionSolver:
