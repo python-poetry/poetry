@@ -18,6 +18,7 @@ from poetry.utils.helpers import ensure_path
 from poetry.utils.helpers import extractall
 from poetry.utils.helpers import get_file_hash
 from poetry.utils.helpers import get_highest_priority_hash_type
+from poetry.utils.helpers import is_dir_writable
 from poetry.utils.helpers import merge_dicts
 
 
@@ -42,6 +43,28 @@ def test_directory_restores_working_directory_after_error(tmp_path: Path) -> Non
         raise RuntimeError("expected failure")
 
     assert Path.cwd() == cwd
+
+
+def test_is_dir_writable_does_not_create_by_default(tmp_path: Path) -> None:
+    path = tmp_path / "missing"
+
+    assert not is_dir_writable(path)
+    assert not path.exists()
+
+
+def test_is_dir_writable_creates_missing_parents(tmp_path: Path) -> None:
+    path = tmp_path / "parent" / "child"
+
+    assert is_dir_writable(path, create=True)
+    assert path.is_dir()
+
+
+def test_is_dir_writable_handles_file_as_parent(tmp_path: Path) -> None:
+    parent = tmp_path / "file"
+    parent.touch()
+
+    assert not is_dir_writable(parent / "child", create=True)
+    assert parent.is_file()
 
 
 def test_merge_dicts_merges_nested_mappings() -> None:
