@@ -35,7 +35,9 @@ class PublishCommand(Command):
         option(
             "dist-dir",
             None,
-            "Dist directory where built artifact are stored. Default is `dist`.",
+            "Directory containing the artifacts to publish. Relative paths are"
+            " resolved from the directory containing pyproject.toml."
+            " Default is `dist`.",
             default="dist",
             flag=False,
         ),
