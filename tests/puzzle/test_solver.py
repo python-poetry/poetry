@@ -2536,7 +2536,8 @@ def test_solver_keeps_same_requirement_under_different_markers_when_split(
         't (==1.0) ; sys_platform == "linux"',
         't (==1.0) ; sys_platform == "win32"',
     }
-    # The dependency must be found on both platforms when installing from the lock.
+    # The dependency must be found on both platforms
+    # when installing with re-resolving from the lock.
     locked_pool = RepositoryPool([Repository("locked", locked)])
     for platform in ("linux", "win32"):
         installer = Solver(package, locked_pool, [], locked, io)
