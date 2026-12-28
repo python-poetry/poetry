@@ -403,6 +403,25 @@ def test_propagate_markers_through_multiple_cycles(
         assert result[p].markers[DEV_GROUP] == parse_marker('sys_platform == "darwin"')
 
 
+def test_propagate_markers_into_cycle_from_deeper_parent(
+    package: ProjectPackage, solver: Solver
+) -> None:
+    a, b, c, d = (Package(name, "1") for name in "abcd")
+    package.add_dependency(dep("a", 'sys_platform == "linux"'))
+    package.add_dependency(dep("b", 'sys_platform == "win32"'))
+    a.add_dependency(dep("d"))
+    d.add_dependency(dep("a"))
+    b.add_dependency(dep("c"))
+    c.add_dependency(dep("d"))
+
+    result = solver._aggregate_solved_packages([a, b, c, d])
+
+    expected = parse_marker('sys_platform == "linux" or sys_platform == "win32"')
+    for p in (a, d):
+        marker = result[p].markers[MAIN_GROUP]
+        assert get_marker_structure(marker) == get_marker_structure(expected)
+
+
 def test_propagate_markers_with_cycle(package: ProjectPackage, solver: Solver) -> None:
     a = Package("a", "1")
     b = Package("b", "1")
