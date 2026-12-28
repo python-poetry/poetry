@@ -109,6 +109,8 @@ def test_get_name_from_source_url(url: str) -> None:
         ("https://github.com/demo/legit.git", "legit"),
         ("https://github.com/demo/foo-git", "foo-git"),
         ("git@github.com:demo/foo-git.git", "foo-git"),
+        ("file:///path/to/demo/.git", "demo"),
+        ("file:///path/to/demo/.git/", "demo"),
     ],
 )
 def test_get_name_from_source_url_ending_in_git(url: str, expected: str) -> None:
@@ -305,6 +307,57 @@ def test_clone_existing_locked_tag(tmp_path: Path, temp_repo: TempRepoFixture) -
         f"Try again later or remove the {tag_ref_lock} manually"
         " if you are sure no other process is holding it."
     )
+
+
+@pytest.mark.skip_git_mock
+@pytest.mark.parametrize(
+    "url_suffix", ["/..", "/../", "/.", "/...", "/.. ", "/../.git", "/...git"]
+)
+def test_clone_invalid_directory_name_does_not_remove_anything(
+    tmp_path: Path, temp_repo: TempRepoFixture, url_suffix: str
+) -> None:
+    env_dir = tmp_path / "env"
+    source_root_dir = env_dir / "src"
+    other_clone = source_root_dir / "other"
+    other_clone.mkdir(parents=True)
+    env_file = env_dir / "pyvenv.cfg"
+    env_file.touch()
+
+    with pytest.raises(PoetryRuntimeError, match="is not a valid directory name"):
+        Git.clone(url=temp_repo.path.as_uri() + url_suffix, source_root=source_root_dir)
+
+    assert env_file.exists()
+    assert other_clone.exists()
+
+
+@pytest.mark.skip_git_mock
+@pytest.mark.parametrize("name", ["..", "./..", "../other", "foo/../..", "/absolute"])
+def test_clone_invalid_explicit_name(
+    tmp_path: Path, temp_repo: TempRepoFixture, name: str
+) -> None:
+    source_root_dir = tmp_path / "src"
+
+    with pytest.raises(PoetryRuntimeError, match="is not a valid directory name"):
+        Git.clone(url=temp_repo.path.as_uri(), name=name, source_root=source_root_dir)
+
+    assert not source_root_dir.exists()
+
+
+@pytest.mark.skip_git_mock
+def test_clone_url_ending_in_dot_git_keeps_other_clones(
+    tmp_path: Path, temp_repo: TempRepoFixture
+) -> None:
+    source_root_dir = tmp_path / "src"
+    other_clone = source_root_dir / "other"
+    other_clone.mkdir(parents=True)
+
+    repo = Git.clone(
+        url=(temp_repo.path / ".git").as_uri(), source_root=source_root_dir
+    )
+
+    assert Git.get_revision(repo) == temp_repo.head_commit
+    assert (source_root_dir / temp_repo.path.name / "foo").is_file()
+    assert other_clone.exists()
 
 
 @pytest.mark.skip_git_mock
