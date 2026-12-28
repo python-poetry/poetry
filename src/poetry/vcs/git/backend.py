@@ -22,6 +22,7 @@ from dulwich.errors import NotGitRepository
 from dulwich.file import FileLocked
 from dulwich.index import IndexEntry
 from dulwich.object_store import peel_sha
+from dulwich.objects import S_ISGITLINK
 from dulwich.objects import ObjectID
 from dulwich.protocol import PEELED_TAG_SUFFIX
 from dulwich.refs import Ref
@@ -492,6 +493,18 @@ class Git:
                     continue
 
                 assert isinstance(entry, IndexEntry)
+
+                if not S_ISGITLINK(entry.mode):
+                    # Like git, only consider paths that are recorded as submodules.
+                    # In particular, never clone into the target of a symlink.
+                    logger.debug(
+                        "Skip submodule %s in %s, path %s is not a submodule",
+                        name,
+                        repo.path,
+                        path,
+                    )
+                    continue
+
                 revision = entry.sha.decode("utf-8")
 
             submodules.append(
