@@ -430,6 +430,53 @@ def test_propagate_markers_with_cycle(package: ProjectPackage, solver: Solver) -
     }
 
 
+def test_propagate_markers_with_cycle_unrelated_package_keeps_marker_order(
+    package: ProjectPackage, solver: Solver
+) -> None:
+    """An unrelated package must not turn "A or B" into "B or A"."""
+    a = Package("a", "1")
+    b = Package("b", "1")
+    c = Package("c", "1")
+    unrelated = Package("unrelated", "1")
+    package.add_dependency(dep("c", 'sys_platform == "win32"'))
+    package.add_dependency(dep("b", 'os_name == "nt"'))
+    a.add_dependency(dep("b"))
+    b.add_dependency(dep("a", 'os_name == "nt"'))
+    b.add_dependency(dep("c"))
+    c.add_dependency(dep("b", 'os_name == "nt"'))
+    c.add_dependency(dep("a"))
+
+    result = solver._aggregate_solved_packages([package, a, b, c])
+    package.add_dependency(dep("unrelated"))
+    new_result = solver._aggregate_solved_packages([package, a, b, c, unrelated])
+
+    assert [tm(new_result[p]) for p in (a, b, c)] == [tm(result[p]) for p in (a, b, c)]
+
+
+def test_propagate_markers_with_cycle_unrelated_package_keeps_marker_structure(
+    package: ProjectPackage, solver: Solver
+) -> None:
+    """An unrelated package must not result in differently structured markers."""
+    a = Package("a", "1")
+    b = Package("b", "1")
+    c = Package("c", "1")
+    unrelated = Package("unrelated", "1")
+    package.add_dependency(dep("b", 'sys_platform == "win32"'))
+    package.add_dependency(dep("c", 'sys_platform == "linux"'))
+    a.add_dependency(dep("c"))
+    a.add_dependency(dep("b"))
+    b.add_dependency(dep("c", 'sys_platform == "linux"'))
+    b.add_dependency(dep("a", 'platform_machine != "arm64"'))
+    c.add_dependency(dep("b", 'platform_machine != "arm64"'))
+    c.add_dependency(dep("a", 'sys_platform == "linux"'))
+
+    result = solver._aggregate_solved_packages([package, a, b, c])
+    package.add_dependency(dep("unrelated"))
+    new_result = solver._aggregate_solved_packages([package, a, b, c, unrelated])
+
+    assert [tm(new_result[p]) for p in (a, b, c)] == [tm(result[p]) for p in (a, b, c)]
+
+
 def test_merge_override_packages_restricted(package: ProjectPackage) -> None:
     """Markers of dependencies should be intersected with override markers."""
     a = Package("a", "1")
