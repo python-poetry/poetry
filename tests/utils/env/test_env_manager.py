@@ -66,7 +66,9 @@ def check_output_wrapper(
                             version.major,
                             version.minor,
                             version.patch,
-                        ]
+                        ],
+                        "platform_python_implementation": "CPython",
+                        "free_threading": False,
                     },
                     "paths": {},
                 }
@@ -256,6 +258,8 @@ def test_activate_activates_existing_virtualenv_no_envs_file(
     config.merge({"virtualenvs": {"path": str(tmp_path)}})
 
     mocked_python_register("3.7.1")
+    mocker.patch("poetry.utils.env.VirtualEnv.is_sane", return_value=True)
+    mocker.patch("subprocess.check_output", side_effect=check_output_wrapper())
     m = mocker.patch("poetry.utils.env.EnvManager.build_venv", side_effect=build_venv)
 
     env = manager.activate("python3.7")
@@ -294,6 +298,8 @@ def test_activate_activates_same_virtualenv_with_envs_file(
     config.merge({"virtualenvs": {"path": str(tmp_path)}})
 
     mocked_python_register("3.7.1")
+    mocker.patch("poetry.utils.env.VirtualEnv.is_sane", return_value=True)
+    mocker.patch("subprocess.check_output", side_effect=check_output_wrapper())
     m = mocker.patch("poetry.utils.env.EnvManager.create_venv")
 
     env = manager.activate("python3.7")
@@ -500,6 +506,255 @@ def test_activate_recreates_sane_venv_when_patch_differs(
     assert envs[venv_name]["patch"] == "3.7.1"
 
 
+def test_activate_rejects_unsupported_python_even_when_sane_venv_matches(
+    tmp_path: Path,
+    manager: EnvManager,
+    poetry: Poetry,
+    config: Config,
+    mocker: MockerFixture,
+    venv_name: str,
+    monkeypatch: pytest.MonkeyPatch,
+    mocked_python_register: MockedPythonRegister,
+) -> None:
+    monkeypatch.delenv("VIRTUAL_ENV", raising=False)
+
+    envs_file = TOMLFile(tmp_path / "envs.toml")
+    doc = tomlrt.Document()
+    doc[venv_name] = {"minor": "3.7", "patch": "3.7.0"}
+    envs_file.write(doc)
+
+    venv_dir = tmp_path / f"{venv_name}-py3.7"
+    venv_dir.mkdir()
+    config.merge({"virtualenvs": {"path": str(tmp_path)}})
+    poetry.package.python_versions = ">=3.11"
+
+    mocked_python_register("3.7.1")
+    mocker.patch("poetry.utils.env.VirtualEnv.is_sane", return_value=True)
+    mocker.patch(
+        "poetry.utils.env.VirtualEnv.marker_env",
+        new_callable=mocker.PropertyMock,
+        return_value={
+            "version_info": (3, 7, 1),
+            "platform_python_implementation": "CPython",
+            "free_threading": False,
+        },
+    )
+
+    with pytest.raises(NoCompatiblePythonVersionFoundError):
+        manager.activate("python3.7")
+
+    assert envs_file.read()[venv_name] == {"minor": "3.7", "patch": "3.7.0"}
+
+
+@pytest.mark.parametrize("with_pyvenv_cfg", [False, True])
+def test_activate_recreates_broken_venv_when_envs_toml_matches(
+    tmp_path: Path,
+    manager: EnvManager,
+    config: Config,
+    mocker: MockerFixture,
+    venv_name: str,
+    venv_flags_default: dict[str, bool],
+    monkeypatch: pytest.MonkeyPatch,
+    mocked_python_register: MockedPythonRegister,
+    with_pyvenv_cfg: bool,
+) -> None:
+    monkeypatch.delenv("VIRTUAL_ENV", raising=False)
+
+    envs_file = TOMLFile(tmp_path / "envs.toml")
+    doc = tomlrt.Document()
+    doc[venv_name] = {"minor": "3.7", "patch": "3.7.1"}
+    envs_file.write(doc)
+
+    venv_dir = tmp_path / f"{venv_name}-py3.7"
+    venv_dir.mkdir()
+    if with_pyvenv_cfg:
+        (venv_dir / "pyvenv.cfg").write_text("home = /usr/bin\n", encoding="utf-8")
+    config.merge({"virtualenvs": {"path": str(tmp_path)}})
+
+    mocked_python_register("3.7.1")
+    build_venv_m = mocker.patch(
+        "poetry.utils.env.EnvManager.build_venv", side_effect=build_venv
+    )
+    remove_venv_m = mocker.patch(
+        "poetry.utils.env.EnvManager.remove_venv", side_effect=EnvManager.remove_venv
+    )
+
+    env = manager.activate("python3.7")
+
+    remove_venv_m.assert_called_with(venv_dir)
+    build_venv_m.assert_called_with(
+        venv_dir,
+        executable=Path("/usr/bin/python3.7"),
+        flags=venv_flags_default,
+        prompt="simple-project-py3.7",
+    )
+    assert env.path == venv_dir
+
+
+def test_activate_recreates_older_patch_when_switching_minor_in_venv(
+    tmp_path: Path,
+    manager: EnvManager,
+    config: Config,
+    mocker: MockerFixture,
+    venv_name: str,
+    venv_flags_default: dict[str, bool],
+    monkeypatch: pytest.MonkeyPatch,
+    mocked_python_register: MockedPythonRegister,
+) -> None:
+    monkeypatch.setenv("VIRTUAL_ENV", str(tmp_path / "other-venv"))
+
+    envs_file = TOMLFile(tmp_path / "envs.toml")
+    doc = tomlrt.Document()
+    doc[venv_name] = {"minor": "3.6", "patch": "3.6.6"}
+    envs_file.write(doc)
+
+    venv_dir = tmp_path / f"{venv_name}-py3.7"
+    venv_dir.mkdir()
+    config.merge({"virtualenvs": {"path": str(tmp_path)}})
+
+    mocked_python_register("3.7.1")
+    mocker.patch("poetry.utils.env.VirtualEnv.is_sane", return_value=True)
+    mocker.patch(
+        "poetry.utils.env.VirtualEnv.marker_env",
+        new_callable=mocker.PropertyMock,
+        return_value={
+            "version_info": (3, 7, 0),
+            "platform_python_implementation": "CPython",
+            "free_threading": False,
+        },
+    )
+    build_venv_m = mocker.patch(
+        "poetry.utils.env.EnvManager.build_venv", side_effect=build_venv
+    )
+    remove_venv_m = mocker.patch(
+        "poetry.utils.env.EnvManager.remove_venv", side_effect=EnvManager.remove_venv
+    )
+
+    env = manager.activate("python3.7")
+
+    remove_venv_m.assert_called_with(venv_dir)
+    build_venv_m.assert_called_with(
+        venv_dir,
+        executable=Path("/usr/bin/python3.7"),
+        flags=venv_flags_default,
+        prompt="simple-project-py3.7",
+    )
+    assert env.path == venv_dir
+    assert envs_file.read()[venv_name] == {"minor": "3.7", "patch": "3.7.1"}
+
+
+@pytest.mark.parametrize(
+    ("existing_impl", "existing_ft", "requested_impl", "requested_ft"),
+    [
+        ("CPython", False, "PyPy", False),
+        ("CPython", False, "CPython", True),
+    ],
+)
+def test_activate_recreates_when_interpreter_variant_differs(
+    tmp_path: Path,
+    manager: EnvManager,
+    config: Config,
+    mocker: MockerFixture,
+    venv_name: str,
+    venv_flags_default: dict[str, bool],
+    monkeypatch: pytest.MonkeyPatch,
+    mocked_python_register: MockedPythonRegister,
+    existing_impl: str,
+    existing_ft: bool,
+    requested_impl: str,
+    requested_ft: bool,
+) -> None:
+    monkeypatch.delenv("VIRTUAL_ENV", raising=False)
+
+    envs_file = TOMLFile(tmp_path / "envs.toml")
+    doc = tomlrt.Document()
+    doc[venv_name] = {"minor": "3.7", "patch": "3.7.0"}
+    envs_file.write(doc)
+
+    venv_dir = tmp_path / f"{venv_name}-py3.7"
+    venv_dir.mkdir()
+    config.merge({"virtualenvs": {"path": str(tmp_path)}})
+
+    requested = mocked_python_register(
+        "3.7.1",
+        implementation=requested_impl,
+        free_threaded=requested_ft,
+    )
+    mocker.patch("poetry.utils.env.VirtualEnv.is_sane", return_value=True)
+    mocker.patch(
+        "poetry.utils.env.VirtualEnv.marker_env",
+        new_callable=mocker.PropertyMock,
+        return_value={
+            "version_info": (3, 7, 1),
+            "platform_python_implementation": existing_impl,
+            "free_threading": existing_ft,
+        },
+    )
+    build_venv_m = mocker.patch(
+        "poetry.utils.env.EnvManager.build_venv", side_effect=build_venv
+    )
+    remove_venv_m = mocker.patch(
+        "poetry.utils.env.EnvManager.remove_venv", side_effect=EnvManager.remove_venv
+    )
+
+    env = manager.activate("python3.7")
+
+    remove_venv_m.assert_called_with(venv_dir)
+    build_venv_m.assert_called_with(
+        venv_dir,
+        executable=requested.executable,
+        flags=venv_flags_default,
+        prompt="simple-project-py3.7",
+    )
+    assert env.path == venv_dir
+    assert envs_file.read()[venv_name] == {"minor": "3.7", "patch": "3.7.1"}
+
+
+def test_activate_in_project_venv_recreates_when_variant_differs(
+    manager: EnvManager,
+    poetry: Poetry,
+    config: Config,
+    mocker: MockerFixture,
+    venv_flags_default: dict[str, bool],
+    monkeypatch: pytest.MonkeyPatch,
+    mocked_python_register: MockedPythonRegister,
+) -> None:
+    monkeypatch.delenv("VIRTUAL_ENV", raising=False)
+    config.merge({"virtualenvs": {"in-project": True}})
+
+    venv_dir = poetry.file.path.parent / ".venv"
+    venv_dir.mkdir()
+
+    requested = mocked_python_register("3.7.1", implementation="PyPy")
+    mocker.patch("poetry.utils.env.VirtualEnv.is_sane", return_value=True)
+    mocker.patch(
+        "poetry.utils.env.VirtualEnv.marker_env",
+        new_callable=mocker.PropertyMock,
+        return_value={
+            "version_info": (3, 7, 1),
+            "platform_python_implementation": "CPython",
+            "free_threading": False,
+        },
+    )
+    build_venv_m = mocker.patch(
+        "poetry.utils.env.EnvManager.build_venv", side_effect=build_venv
+    )
+    remove_venv_m = mocker.patch(
+        "poetry.utils.env.EnvManager.remove_venv", side_effect=EnvManager.remove_venv
+    )
+
+    env = manager.activate("python3.7")
+
+    remove_venv_m.assert_called_with(venv_dir)
+    build_venv_m.assert_called_with(
+        venv_dir,
+        executable=requested.executable,
+        flags=venv_flags_default,
+        prompt="simple-project-py3.7",
+    )
+    assert env.path == venv_dir
+
+
 def test_activate_does_not_recreate_when_switching_minor(
     tmp_path: Path,
     manager: EnvManager,
@@ -524,6 +779,11 @@ def test_activate_does_not_recreate_when_switching_minor(
 
     mocked_python_register("3.7.1")
     mocked_python_register("3.6.6")
+    mocker.patch("poetry.utils.env.VirtualEnv.is_sane", return_value=True)
+    mocker.patch(
+        "subprocess.check_output",
+        side_effect=check_output_wrapper(Version.parse("3.6.6")),
+    )
 
     build_venv_m = mocker.patch(
         "poetry.utils.env.EnvManager.build_venv", side_effect=build_venv

@@ -126,6 +126,7 @@ def test_activate_does_not_activate_non_existing_virtualenv_with_unsupported_ver
 
 
 def test_get_prefers_explicitly_activated_virtualenvs_over_env_var(
+    mocker: MockerFixture,
     tester: CommandTester,
     current_python: PythonVersion,
     venv_cache: Path,
@@ -146,6 +147,7 @@ def test_get_prefers_explicitly_activated_virtualenvs_over_env_var(
     envs_file.write(doc)
 
     mocked_python_register(python_patch)
+    mocker.patch("poetry.utils.env.VirtualEnv.is_sane", return_value=True)
 
     tester.execute(python_minor)
 
