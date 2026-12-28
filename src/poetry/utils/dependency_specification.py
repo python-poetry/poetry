@@ -77,10 +77,18 @@ class RequirementsParser:
             return specification
 
         extras = []
-        extras_m = re.search(r"\[([\w\d,-_ ]+)\]$", requirement)
+        extras_m = re.search(r"\[([\w\-, ]+)\]$", requirement)
         if extras_m:
             extras = [e.strip() for e in extras_m.group(1).split(",")]
-            requirement, _ = requirement.split("[")
+            requirement = requirement[: extras_m.start()]
+            # A second bracketed group (``demo[a][b]``) or an empty extra
+            # (``demo[,]``) is malformed; reject it here instead of crashing
+            # on unpacking or recording empty extras.
+            if not all(extras) or "[" in requirement or "]" in requirement:
+                raise ValueError(
+                    f"Invalid dependency specification: {requirement}"
+                    f"[{extras_m.group(1)}]"
+                )
 
         specification = (
             self._parse_url(requirement)
@@ -196,10 +204,10 @@ class RequirementsParser:
 
         if " " in pair:
             name, version = pair.split(" ", 1)
-            extras_m = re.search(r"\[([\w\d,-_]+)\]$", name)
-            if extras_m:
-                extras = [e.strip() for e in extras_m.group(1).split(",")]
-                name, _ = name.split("[")
+            split = self._split_extras(name)
+            if split is None:
+                return None
+            name, extras = split
 
             require["name"] = name
             if version != "latest":
@@ -210,18 +218,18 @@ class RequirementsParser:
             )
             if m:
                 name, constraint = m.group(1), m.group(2)
-                extras_m = re.search(r"\[([\w\d,-_]+)\]$", name)
-                if extras_m:
-                    extras = [e.strip() for e in extras_m.group(1).split(",")]
-                    name, _ = name.split("[")
+                split = self._split_extras(name)
+                if split is None:
+                    return None
+                name, extras = split
 
                 require["name"] = name
                 require["version"] = constraint
             else:
-                extras_m = re.search(r"\[([\w\d,-_]+)\]$", pair)
-                if extras_m:
-                    extras = [e.strip() for e in extras_m.group(1).split(",")]
-                    pair, _ = pair.split("[")
+                split = self._split_extras(pair)
+                if split is None:
+                    return None
+                pair, extras = split
 
                 require["name"] = pair
 
@@ -229,3 +237,23 @@ class RequirementsParser:
             require["extras"] = extras
 
         return require
+
+    @staticmethod
+    def _split_extras(name: str) -> tuple[str, list[str]] | None:
+        """Split a trailing ``[extra,...]`` group off a package name.
+
+        Returns ``None`` for malformed extras: an empty extra or a second
+        bracketed group, as in ``demo[a,,b]`` or ``demo[a][b]``.
+        """
+        extras_m = re.search(r"\[([\w\-,]+)\]$", name)
+        if not extras_m:
+            # Brackets that do not form a valid extras group, as in
+            # ``demo[a:b]``, are malformed rather than part of the name.
+            if "[" in name or "]" in name:
+                return None
+            return name, []
+        extras = [e.strip() for e in extras_m.group(1).split(",")]
+        base = name[: extras_m.start()]
+        if not all(extras) or "[" in base or "]" in base:
+            return None
+        return base, extras
