@@ -5854,6 +5854,41 @@ def test_solver_does_not_drop_vcs_dependency_with_multiple_references(
         assert set(installer.solve().get_solved_packages()) == set(locked)
 
 
+def test_solver_falls_back_to_index_if_version_of_direct_origin_does_not_match(
+    solver: Solver, repo: Repository, package: ProjectPackage
+) -> None:
+    """
+    If a direct origin does not provide a matching version,
+    this must not rule out matching versions from the index.
+    """
+    # The version of the package in the git repository is 0.1.2.
+    other_git = get_package("other", "2.0")
+    other_git.add_dependency(
+        Factory.create_dependency(
+            "demo", {"git": "https://github.com/demo/demo.git"}
+        ).with_constraint(">=3")
+    )
+    other_index = get_package("other", "1.0")
+    other_index.add_dependency(get_dependency("demo", ">=3"))
+    demo = get_package("demo", "3.0")
+    repo.add_package(other_git)
+    repo.add_package(other_index)
+    repo.add_package(demo)
+    repo.add_package(get_package("pendulum", "2.0.3"))  # required by demo from git
+
+    package.add_dependency(get_dependency("other"))
+
+    transaction = solver.solve()
+
+    check_solver_result(
+        transaction,
+        [
+            {"job": "install", "package": demo},
+            {"job": "install", "package": other_index},
+        ],
+    )
+
+
 def test_solver_direct_origin_dependency_with_extras_requested_by_other_package(
     solver: Solver,
     repo: Repository,
