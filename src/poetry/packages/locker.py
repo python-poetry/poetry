@@ -94,10 +94,37 @@ class Locker:
         """
         Checks whether the lock file is still up to date with the current hash.
         """
+        return not self.get_stale_pyprojects()
+
+    def get_stale_pyprojects(self, *, include_directories: bool = False) -> list[Path]:
+        """Return changed manifests relative to the lock file."""
         with self.lock.open("rb") as f:
             lock = tomllib.load(f)
-        metadata = lock.get("metadata", {})
 
+        stale = []
+        if not self._is_root_fresh(lock.get("metadata", {})):
+            stale.append(Path("pyproject.toml"))
+
+        if not include_directories:
+            return stale
+
+        for package in lock.get("package", []):
+            source = package.get("source", {})
+            if source.get("type") != "directory":
+                continue
+
+            reference = source.get("resolved_reference", "")
+            if not reference.startswith("sha256:"):
+                continue
+
+            directory = Path(source["url"])
+            current = self.get_directory_content_hash(self.lock.parent / directory)
+            if current is not None and current != reference:
+                stale.append(directory / "pyproject.toml")
+
+        return stale
+
+    def _is_root_fresh(self, metadata: dict[str, Any]) -> bool:
         if "content-hash" in metadata:
             fresh: bool = self._content_hash == metadata["content-hash"]
             if not fresh:
@@ -335,6 +362,32 @@ class Locker:
             relevant_content = relevant_poetry_content
 
         return sha256(json.dumps(relevant_content, sort_keys=True).encode()).hexdigest()
+
+    @classmethod
+    def get_directory_content_hash(cls, directory: Path) -> str | None:
+        manifest = directory / "pyproject.toml"
+        try:
+            with manifest.open("rb") as f:
+                data = tomllib.load(f)
+        except FileNotFoundError:
+            # A path dependency may not be mounted in the current environment.
+            return None
+        except tomllib.TOMLDecodeError as e:
+            raise RuntimeError(f"Unable to read {manifest} ({e}).") from e
+
+        # Unlike the root project, a directory dependency only contributes its
+        # runtime requirements, not its development groups or package sources.
+        project = data.get("project", {})
+        poetry = data.get("tool", {}).get("poetry", {})
+        if not project and not poetry:
+            return None
+
+        relevant = {
+            "project": {key: project.get(key) for key in cls._relevant_project_keys},
+            "tool.poetry": {key: poetry.get(key) for key in ("dependencies", "extras")},
+        }
+        digest = sha256(json.dumps(relevant, sort_keys=True).encode()).hexdigest()
+        return f"sha256:{digest}"
 
     def _get_lock_data(self) -> dict[str, Any]:
         if not self.lock.exists():

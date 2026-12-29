@@ -27,7 +27,8 @@ class CheckCommand(Command):
             "lock",
             None,
             "Checks that <comment>poetry.lock</> exists for the current"
-            " version of <comment>pyproject.toml</>.",
+            " version of <comment>pyproject.toml</> and checks the requirements"
+            " of local directory dependencies.",
         ),
         option(
             "strict",
@@ -176,15 +177,16 @@ class CheckCommand(Command):
         check_result["errors"] += self._validate_dependencies_source(poetry_config)
 
         # Verify that lock file is consistent
-        if self.option("lock") and not self.poetry.locker.is_locked():
-            check_result["errors"] += ["poetry.lock was not found."]
-        if self.poetry.locker.is_locked() and not self.poetry.locker.is_fresh():
-            check_result["errors"] += [
-                (
-                    "pyproject.toml changed significantly since poetry.lock was last generated. "
-                    "Run `poetry lock` to fix the lock file."
+        if self.poetry.locker.is_locked():
+            for path in self.poetry.locker.get_stale_pyprojects(
+                include_directories=self.option("lock")
+            ):
+                check_result["errors"].append(
+                    f"{path.as_posix()} changed significantly since poetry.lock was"
+                    " last generated. Run `poetry lock` to fix the lock file."
                 )
-            ]
+        elif self.option("lock"):
+            check_result["errors"].append("poetry.lock was not found.")
 
         return_code = 0
 

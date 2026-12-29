@@ -30,6 +30,7 @@ from poetry.mixology.incompatibility_cause import DependencyCauseError
 from poetry.mixology.incompatibility_cause import PythonCauseError
 from poetry.mixology.term import Term
 from poetry.packages import DependencyPackage
+from poetry.packages import Locker
 from poetry.packages.direct_origin import DirectOrigin
 from poetry.packages.package_collection import PackageCollection
 from poetry.puzzle.exceptions import OverrideNeededError
@@ -437,6 +438,11 @@ class Provider:
         self.validate_package_for_dependency(dependency=dependency, package=package)
 
         package.develop = dependency.develop
+        # Capture the requirements when resolving the directory. A partial
+        # update may write the lock file without re-resolving this package.
+        package._source_resolved_reference = Locker.get_directory_content_hash(
+            dependency.full_path
+        )
 
         if dependency.base is not None:
             package.root_dir = dependency.base

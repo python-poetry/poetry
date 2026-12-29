@@ -155,6 +155,10 @@ def test_lock_always_updates_path_dependencies(
         pyproject_data=poetry_with_nested_path_deps_old_lockfile.locker._pyproject_data,
     )
     poetry_with_nested_path_deps_old_lockfile.set_locker(locker)
+    # Only the root is stale. The old lock has no directory hashes to compare.
+    assert locker.get_stale_pyprojects(include_directories=True) == [
+        Path("pyproject.toml")
+    ]
 
     tester = command_tester_factory(
         "lock", poetry=poetry_with_nested_path_deps_old_lockfile

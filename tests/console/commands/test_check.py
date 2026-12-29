@@ -19,6 +19,7 @@ if TYPE_CHECKING:
     from poetry.poetry import Poetry
     from tests.types import CommandTesterFactory
     from tests.types import FixtureDirGetter
+    from tests.types import ProjectFactory
     from tests.types import SetProjectContext
 
 
@@ -301,6 +302,56 @@ def test_check_lock_up_to_date(
 
     # exit with an error
     assert status_code == 0
+
+
+@pytest.mark.parametrize(
+    ("section", "requirement"),
+    [
+        ("project", 'dependencies = ["requests>=2"]'),
+        ("tool.poetry", '[tool.poetry.dependencies]\nrequests = ">=2"'),
+    ],
+)
+def test_check_lock_directory_dependency(
+    command_tester_factory: CommandTesterFactory,
+    project_factory: ProjectFactory,
+    tmp_path: Path,
+    section: str,
+    requirement: str,
+) -> None:
+    directory = tmp_path / "local"
+    directory.mkdir()
+    manifest = directory / "pyproject.toml"
+    content = f'[{section}]\nname = "local"\nversion = "1.0"\n'
+    manifest.write_text(content, encoding="utf-8")
+    poetry = project_factory(
+        name="root",
+        pyproject_content="""\
+[project]
+name = "root"
+version = "1.0"
+dynamic = ["dependencies"]
+
+[tool.poetry.dependencies]
+local = { path = "../local" }
+""",
+        use_test_locker=False,
+    )
+    assert command_tester_factory("lock", poetry=poetry).execute() == 0
+
+    tester = command_tester_factory("check", poetry=poetry)
+    manifest.write_text(content + 'description = "Edited"\n', encoding="utf-8")
+    assert tester.execute("--lock") == 0
+
+    manifest.write_text(content + requirement, encoding="utf-8")
+    # Rewriting an existing package without resolving it must preserve its
+    # original requirements hash.
+    poetry.locker.set_lock_data(poetry.package, poetry.locker.locked_packages())
+    assert tester.execute("") == 0
+    assert tester.execute("--lock") == 1
+    assert "../local/pyproject.toml changed significantly" in tester.io.fetch_error()
+
+    directory.rename(tmp_path / "unmounted")
+    assert tester.execute("--lock") == 0
 
 
 def test_check_does_not_error_on_pypi_reference(
