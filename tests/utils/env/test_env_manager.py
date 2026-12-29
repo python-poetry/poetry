@@ -12,6 +12,8 @@ from typing import Any
 import pytest
 import tomlrt
 
+from filelock import FileLock
+from filelock import Timeout
 from poetry.core.constraints.version import Version
 
 from poetry.config.config import Config
@@ -141,6 +143,88 @@ def test_envs_file_remove_section(
         assert section not in envs
     for other_section in {"foo", "bar", "baz"} - {section}:
         assert other_section in envs
+
+
+def test_envs_file_serializes_updates(tmp_path: Path, mocker: MockerFixture) -> None:
+    path = tmp_path / "envs.toml"
+    envs = EnvsFile(path)
+    envs.write({"foo": {"minor": "3.11", "patch": "3.11.2"}})
+    other = FileLock(f"{path}.lock", timeout=0)
+    read = envs.read
+
+    def check_lock() -> tomlrt.Document:
+        with pytest.raises(Timeout):
+            other.acquire()
+        return read()
+
+    mocker.patch.object(envs, "read", side_effect=check_lock)
+    envs.remove_section("foo", "3.11")
+    envs.set_section("foo", "3.12", "3.12.1")
+    with other:
+        assert TOMLFile(path).read()["foo"]["minor"] == "3.12"
+
+
+def test_envs_file_failed_update_preserves_original(
+    tmp_path: Path, mocker: MockerFixture
+) -> None:
+    envs = EnvsFile(tmp_path / "envs.toml")
+    envs.write({"foo": {"minor": "3.11", "patch": "3.11.2"}})
+    original = envs.path.read_bytes()
+    mocker.patch("tomlrt.dump", side_effect=OSError("write failed"))
+
+    with pytest.raises(OSError, match="write failed"):
+        envs.remove_section("foo")
+
+    assert envs.path.read_bytes() == original
+
+
+def test_activate_keeps_selections_written_during_creation(
+    tmp_path: Path,
+    manager: EnvManager,
+    config: Config,
+    mocker: MockerFixture,
+    venv_name: str,
+    mocked_python_register: MockedPythonRegister,
+) -> None:
+    config.merge({"virtualenvs": {"path": str(tmp_path)}})
+    mocked_python_register("3.7.1")
+    other = {"minor": "3.11", "patch": "3.11.2"}
+
+    def build(path: Path, **kwargs: Any) -> None:
+        # Another project selected an environment while ours was being built.
+        TOMLFile(tmp_path / "envs.toml").write({"other": other})
+        build_venv(path, **kwargs)
+
+    mocker.patch("poetry.utils.env.EnvManager.build_venv", side_effect=build)
+    manager.activate("python3.7")
+
+    envs = manager.envs_file.read()
+    assert envs[venv_name]["minor"] == "3.7"
+    assert envs["other"] == other
+
+
+def test_get_keeps_selection_changed_during_stale_env_check(
+    tmp_path: Path,
+    manager: EnvManager,
+    config: Config,
+    mocker: MockerFixture,
+    venv_name: str,
+) -> None:
+    config.merge({"virtualenvs": {"path": str(tmp_path)}})
+    manager.envs_file.write({venv_name: {"minor": "3.7", "patch": "3.7.1"}})
+    new = {"minor": "3.11", "patch": "3.11.2"}
+    read = manager.envs_file.read
+
+    def switch_selection() -> tomlrt.Document:
+        envs = read()
+        if envs[venv_name]["minor"] == "3.7":
+            manager.envs_file.write({venv_name: new})
+        return envs
+
+    mocker.patch.object(manager.envs_file, "read", side_effect=switch_selection)
+    manager.get()
+
+    assert read()[venv_name] == new
 
 
 def test_activate_in_project_venv_no_explicit_config(

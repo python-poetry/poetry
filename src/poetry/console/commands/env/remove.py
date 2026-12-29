@@ -53,7 +53,7 @@ class EnvRemoveCommand(Command):
         for python in pythons:
             venv = manager.remove(python)
             self.line(f"Deleted virtualenv: <comment>{venv.path}</comment>")
-        if remove_all_envs or is_in_project:
+        if remove_all_envs or (is_in_project and not pythons):
             for venv in manager.list():
                 if not is_in_project or is_relative_to(
                     venv.path, self.poetry.pyproject_path.parent
