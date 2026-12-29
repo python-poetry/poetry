@@ -108,15 +108,12 @@ class FileCache(Generic[T]):
         :param value: The cache value
         :param minutes: The lifetime in minutes of the cached value
         """
-        from requests.utils import atomic_open
-
         payload: CacheItem[Any] = CacheItem(
             value, expires=_expiration(minutes) if minutes is not None else None
         )
         path = self._path(key)
         path.parent.mkdir(parents=True, exist_ok=True)
-        with atomic_open(path) as f:
-            f.write(self._serialize(payload))
+        path.write_bytes(self._serialize(payload))
 
     def forget(self, key: str) -> None:
         """

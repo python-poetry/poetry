@@ -58,7 +58,9 @@ def test_cache_get_put_has(repository_cache_dir: Path) -> None:
     assert not cache.has("key3")
 
 
-def test_failed_cache_update_preserves_entry(poetry_file_cache: FileCache[Any]) -> None:
+def test_serialization_error_preserves_cache_entry(
+    poetry_file_cache: FileCache[Any],
+) -> None:
     poetry_file_cache.put("key", "original")
 
     with pytest.raises(TypeError):
