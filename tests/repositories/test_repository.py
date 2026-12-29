@@ -104,9 +104,22 @@ def test_search() -> None:
     package_foo1 = get_package("foo", "1.0.0")
     package_foo2 = get_package("foo", "2.0.0")
     package_foobar = get_package("foobar", "1.0.0")
-    repo = Repository("repo", [package_foo1, package_foo2, package_foobar])
+    package_my_package = get_package("my-package", "1.0.0")
+    repo = Repository(
+        "repo", [package_foo1, package_foo2, package_foobar, package_my_package]
+    )
 
     assert repo.search("foo") == [package_foo1, package_foo2, package_foobar]
     assert repo.search("bar") == [package_foobar]
     assert repo.search(["foo", "bar"]) == [package_foo1, package_foo2, package_foobar]
     assert repo.search("nothing") == []
+    # names differing only in case or separator should match
+    assert repo.search("FOO") == [package_foo1, package_foo2, package_foobar]
+    assert repo.search("my_package") == [package_my_package]
+    assert repo.search("My.Package") == [package_my_package]
+    assert repo.search(["FOO", "MY_PACKAGE"]) == [
+        package_foo1,
+        package_foo2,
+        package_foobar,
+        package_my_package,
+    ]
