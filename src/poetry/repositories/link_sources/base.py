@@ -187,14 +187,17 @@ class SimpleRepositoryRootPage:
     """
 
     def search(self, query: str | list[str]) -> list[str]:
-        if isinstance(query, str):
-            # performance shortcut
-            # We could also create a list from query and use the more general code below,
-            # but this is a common case that we can optimize for.
-            return [name for name in self.package_names if query in name]
+        tokens = [query] if isinstance(query, str) else query
+        # Compare in canonicalized form so that names differing only in case
+        # or separator match (e.g. "django" should match a project listed as
+        # "Django", and "My_Package" should match "my-package"), while still
+        # returning the names as listed by the repository.
+        normalized_tokens = [canonicalize_name(token) for token in tokens]
 
         return [
-            name for name in self.package_names if any(token in name for token in query)
+            name
+            for name in self.package_names
+            if any(token in canonicalize_name(name) for token in normalized_tokens)
         ]
 
     @cached_property
