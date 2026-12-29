@@ -27,7 +27,9 @@ from poetry.core.version.markers import parse_marker
 from poetry.core.version.markers import union as marker_union
 
 from poetry.mixology.incompatibility import Incompatibility
+from poetry.mixology.incompatibility_cause import ConflictCauseError
 from poetry.mixology.incompatibility_cause import DependencyCauseError
+from poetry.mixology.incompatibility_cause import NoVersionsCauseError
 from poetry.mixology.incompatibility_cause import PythonCauseError
 from poetry.mixology.term import Term
 from poetry.packages import DependencyPackage
@@ -531,13 +533,36 @@ class Provider:
                         )
                     ]
 
-        return [
-            Incompatibility(
-                [Term(package.to_dependency(), True), Term(dep, False)],
-                DependencyCauseError(),
+        parent = Term(package.to_dependency(), True)
+        incompatibilities = []
+        for dep in self._get_dependencies_with_overrides(dependencies, package):
+            requirement = Incompatibility(
+                [parent, Term(dep, False)], DependencyCauseError()
             )
-            for dep in self._get_dependencies_with_overrides(dependencies, package)
-        ]
+            if self._is_unavailable_direct_origin(dep):
+                # Rule out only this parent version. Another version may
+                # require the same range from the index instead.
+                unavailable = Incompatibility([Term(dep, True)], NoVersionsCauseError())
+                return [
+                    Incompatibility(
+                        [parent], ConflictCauseError(requirement, unavailable)
+                    )
+                ]
+            incompatibilities.append(requirement)
+        return incompatibilities
+
+    def _is_unavailable_direct_origin(self, dep: Dependency) -> bool:
+        if not self._load_deferred or not dep.is_direct_origin():
+            return False
+
+        # complete_package may have fetched this origin for a different
+        # constraint, even though the lock satisfies this one.
+        origin = self._deferred_cache.get(dep)
+        return (
+            origin is not None
+            and not dep.constraint.allows(origin.version)
+            and self.get_locked(dep) is None
+        )
 
     def check_python_support(
         self, package: Package, markers: Collection[BaseMarker]

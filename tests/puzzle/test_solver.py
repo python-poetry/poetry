@@ -5854,8 +5854,9 @@ def test_solver_does_not_drop_vcs_dependency_with_multiple_references(
         assert set(installer.solve().get_solved_packages()) == set(locked)
 
 
+@pytest.mark.parametrize("root_requires_demo", [False, True])
 def test_solver_falls_back_to_index_if_version_of_direct_origin_does_not_match(
-    solver: Solver, repo: Repository, package: ProjectPackage
+    solver: Solver, repo: Repository, package: ProjectPackage, root_requires_demo: bool
 ) -> None:
     """
     If a direct origin does not provide a matching version,
@@ -5877,6 +5878,9 @@ def test_solver_falls_back_to_index_if_version_of_direct_origin_does_not_match(
     repo.add_package(get_package("pendulum", "2.0.3"))  # required by demo from git
 
     package.add_dependency(get_dependency("other"))
+    if root_requires_demo:
+        # An already selected index package must not satisfy the git requirement.
+        package.add_dependency(get_dependency("demo", ">=3"))
 
     transaction = solver.solve()
 
@@ -5887,6 +5891,31 @@ def test_solver_falls_back_to_index_if_version_of_direct_origin_does_not_match(
             {"job": "install", "package": other_index},
         ],
     )
+
+
+def test_solver_uses_locked_revision_after_rejecting_branch_tip(
+    package: ProjectPackage, repo: Repository, pool: RepositoryPool, io: NullIO
+) -> None:
+    url = "https://github.com/demo/demo.git"
+    locked = Package(
+        "demo",
+        "3.0",
+        source_type="git",
+        source_url=url,
+        source_reference=DEFAULT_SOURCE_REF,
+        source_resolved_reference="1" * 40,
+    )
+    # Trying other 2.0 fetches the branch tip (0.1.2). Neither it nor the
+    # locked revision satisfies >=4, but the lock still works for other 1.0.
+    demo = Factory.create_dependency("demo", {"git": url})
+    for version, constraint in [("2.0", ">=4"), ("1.0", ">=3")]:
+        other = get_package("other", version)
+        other.add_dependency(demo.with_constraint(constraint))
+        repo.add_package(other)
+    package.add_dependency(get_dependency("other"))
+
+    solved = Solver(package, pool, [], [locked], io).solve().get_solved_packages()
+    assert {p.name: p.version.text for p in solved} == {"other": "1.0", "demo": "3.0"}
 
 
 def test_solver_direct_origin_dependency_with_extras_requested_by_other_package(
