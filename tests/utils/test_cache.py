@@ -58,6 +58,15 @@ def test_cache_get_put_has(repository_cache_dir: Path) -> None:
     assert not cache.has("key3")
 
 
+def test_failed_cache_update_preserves_entry(poetry_file_cache: FileCache[Any]) -> None:
+    poetry_file_cache.put("key", "original")
+
+    with pytest.raises(TypeError):
+        poetry_file_cache.put("key", {"value": object()})
+
+    assert poetry_file_cache.get("key") == "original"
+
+
 def test_cache_forget(repository_cache_dir: Path) -> None:
     cache: FileCache[Any] = FileCache(repository_cache_dir / "cache")
     cache.put("key1", "value")
