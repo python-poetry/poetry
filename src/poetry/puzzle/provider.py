@@ -599,21 +599,28 @@ class Provider:
             else {}
         )
         found_extras = expanded_extras.keys()
-        optional_dependencies: set[NormalizedName] = set()
+        optional_dependencies = {
+            dep.name for deps in expanded_extras.values() for dep in deps
+        }
         _dependencies = []
 
         if expanded_extras:
-            # A locked direct-origin package may omit requirements for extras
-            # that were inactive in the previous solve.
-            requires_extras: set[NormalizedName] | None = None
             if is_direct_origin:
+                # A locked requirement can belong to several extras even if
+                # only one was active. Restore missing requirements individually.
+                # The lock file stores extra names separately from their markers.
                 requires = requires.copy()
-                requires_extras = {extra for dep in requires for extra in dep.in_extras}
-
-            for extra, extra_dependencies in expanded_extras.items():
-                optional_dependencies.update(dep.name for dep in extra_dependencies)
-                if requires_extras is not None and extra not in requires_extras:
-                    requires.extend(extra_dependencies)
+                present = {
+                    (extra, dep, dep.marker.without_extras())
+                    for dep in requires
+                    for extra in dep.in_extras
+                }
+                for extra, extra_dependencies in expanded_extras.items():
+                    requires.extend(
+                        dep
+                        for dep in extra_dependencies
+                        if (extra, dep, dep.marker.without_extras()) not in present
+                    )
 
             # Add a dependency from the featured package to the base package.
             dependency_package = dependency_package.with_features(dependency.extras)
@@ -684,10 +691,11 @@ class Provider:
             for dep in _dependencies:
                 if dep.is_direct_origin():
                     locked = self.get_locked(dep)
-                    # If lock file contains exactly the same URL and reference
-                    # (commit hash) of dependency as is requested,
-                    # do not analyze it again: nothing could have changed.
-                    if locked is not None and locked.package.is_same_package_as(dep):
+                    # Extras do not change the locked source. Keep re-reading
+                    # directories as before since their metadata can change.
+                    if locked is not None and (
+                        not dep.is_directory() or locked.package.is_same_package_as(dep)
+                    ):
                         continue
                     self.search_for_direct_origin_dependency(dep)
 
