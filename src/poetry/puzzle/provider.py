@@ -689,14 +689,7 @@ class Provider:
         if self._load_deferred:
             # Retrieving constraints for deferred dependencies
             for dep in _dependencies:
-                if dep.is_direct_origin():
-                    locked = self.get_locked(dep)
-                    # Extras do not change the locked source. Keep re-reading
-                    # directories as before since their metadata can change.
-                    if locked is not None and (
-                        not dep.is_directory() or locked.package.is_same_package_as(dep)
-                    ):
-                        continue
+                if dep.is_direct_origin() and self.get_locked(dep) is None:
                     self.search_for_direct_origin_dependency(dep)
 
         dependencies = self._get_dependencies_with_overrides(_dependencies, package)

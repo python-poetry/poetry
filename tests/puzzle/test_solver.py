@@ -5541,59 +5541,6 @@ def test_solver_adds_requirements_of_new_extra_of_locked_vcs_package(
     assert {p.name for p in solved} == {"demo", "shared"}
 
 
-def test_solver_rereads_changed_locked_directory_package_with_extras(
-    package: ProjectPackage,
-    repo: Repository,
-    pool: RepositoryPool,
-    io: NullIO,
-    fixture_dir: FixtureDirGetter,
-    tmp_path: Path,
-) -> None:
-    """
-    A directory can change at any time. Its locked metadata must not be used
-    if another package is added.
-    """
-    for name in ("pendulum", "cleo", "new-dependency", "other"):
-        repo.add_package(get_package(name, "2.0"))
-
-    project_dir = shutil.copytree(
-        fixture_dir("git") / "github.com" / "demo" / "demo",
-        tmp_path / "project",
-    )
-    package.add_dependency(
-        Factory.create_dependency(
-            "demo", {"path": project_dir.as_posix(), "extras": ["foo"]}
-        )
-    )
-    locked = list(Solver(package, pool, [], [], io).solve().get_solved_packages())
-    assert {p.name: p.version.text for p in locked} == {
-        "demo": "0.1.2",
-        "pendulum": "2.0",
-        "cleo": "2.0",
-    }
-
-    pyproject = project_dir / "pyproject.toml"
-    content = pyproject.read_text(encoding="utf-8")
-    content = content.replace('version = "0.1.2"', 'version = "0.2.0"')
-    content = content.replace(
-        'pendulum = ">=1.4.4"', 'pendulum = ">=1.4.4"\nnew-dependency = "*"'
-    )
-    pyproject.write_text(content, encoding="utf-8")
-
-    # equivalent to "poetry add other"
-    package.add_dependency(get_dependency("other"))
-    solver = Solver(package, pool, [], locked, io)
-    solved = solver.solve(use_latest=[canonicalize_name("other")]).get_solved_packages()
-
-    assert {p.name: p.version.text for p in solved} == {
-        "demo": "0.2.0",
-        "pendulum": "2.0",
-        "cleo": "2.0",
-        "new-dependency": "2.0",
-        "other": "2.0",
-    }
-
-
 def test_solver_direct_origin_dependency_with_extras_requested_by_other_package(
     solver: Solver,
     repo: Repository,
