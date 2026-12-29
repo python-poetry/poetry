@@ -39,6 +39,24 @@ def test_root_page_package_names(root_page: SimpleRepositoryHTMLRootPage) -> Non
 
 
 @pytest.mark.parametrize(
+    "href",
+    [
+        "poetry-core/",
+        "poetry-core",
+        "/poetry-core/",
+        "/simple/poetry-core/",
+        "https://example.org/simple/poetry-core/",
+    ],
+)
+def test_root_page_package_names_from_href(href: str) -> None:
+    root_page = SimpleRepositoryHTMLRootPage(
+        f'<html><body><a href="{href}">poetry-core</a></body></html>'
+    )
+
+    assert root_page.package_names == ["poetry-core"]
+
+
+@pytest.mark.parametrize(
     "attributes, expected_link",
     [
         ("", Link("https://example.org/demo-0.1.whl")),
