@@ -118,8 +118,12 @@ class Locker:
                 continue
 
             directory = Path(source["url"])
-            current = self.get_directory_content_hash(self.lock.parent / directory)
-            if current is not None and current != reference:
+            try:
+                current = self.get_directory_content_hash(self.lock.parent / directory)
+            except OSError:
+                # The dependency may not be mounted or readable in this environment.
+                continue
+            if current != reference:
                 stale.append(directory / "pyproject.toml")
 
         return stale
@@ -365,13 +369,11 @@ class Locker:
 
     @classmethod
     def get_directory_content_hash(cls, directory: Path) -> str | None:
+        """Return None for a readable manifest without static project tables."""
         manifest = directory / "pyproject.toml"
         try:
             with manifest.open("rb") as f:
                 data = tomllib.load(f)
-        except FileNotFoundError:
-            # A path dependency may not be mounted in the current environment.
-            return None
         except tomllib.TOMLDecodeError as e:
             raise RuntimeError(f"Unable to read {manifest} ({e}).") from e
 

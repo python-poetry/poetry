@@ -8,6 +8,7 @@ import time
 
 from collections import defaultdict
 from contextlib import contextmanager
+from contextlib import suppress
 from typing import TYPE_CHECKING
 from typing import Any
 from typing import ClassVar
@@ -440,9 +441,11 @@ class Provider:
         package.develop = dependency.develop
         # Capture the requirements when resolving the directory. A partial
         # update may write the lock file without re-resolving this package.
-        package._source_resolved_reference = Locker.get_directory_content_hash(
-            dependency.full_path
-        )
+        # A directory built from setup.py may have no pyproject.toml.
+        with suppress(FileNotFoundError):
+            package._source_resolved_reference = Locker.get_directory_content_hash(
+                dependency.full_path
+            )
 
         if dependency.base is not None:
             package.root_dir = dependency.base

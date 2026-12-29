@@ -350,6 +350,16 @@ local = { path = "../local" }
     assert tester.execute("--lock") == 1
     assert "../local/pyproject.toml changed significantly" in tester.io.fetch_error()
 
+    # A readable manifest that dropped its static declarations is still a
+    # change, even though a new lock would not record a hash for it.
+    manifest.write_text("[build-system]\nrequires = []\n", encoding="utf-8")
+    assert tester.execute("--lock") == 1
+
+    # Opening a directory as a file raises an OSError even as a privileged user.
+    manifest.unlink()
+    manifest.mkdir()
+    assert tester.execute("--lock") == 0
+
     directory.rename(tmp_path / "unmounted")
     assert tester.execute("--lock") == 0
 
