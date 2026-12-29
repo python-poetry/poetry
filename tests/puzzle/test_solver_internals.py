@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import itertools
+
 from typing import TYPE_CHECKING
 
 import pytest
@@ -381,6 +383,45 @@ def test_propagate_markers_for_groups_with_extra(
     assert tm(result[a]) == {"main": 'extra == "foo"', "dev": ""}
 
 
+def test_propagate_markers_through_multiple_cycles(
+    package: ProjectPackage, solver: Solver
+) -> None:
+    packages = [Package(name, "1") for name in "abcd"]
+    package.add_dependency(dep("a", 'sys_platform == "linux"'))
+    package.add_dependency(dep("d", 'sys_platform == "win32"'))
+    package.add_dependency(dep("d", 'sys_platform == "darwin"', groups=["dev"]))
+    for left, right in itertools.pairwise(packages):
+        left.add_dependency(dep(right.name))
+        right.add_dependency(dep(left.name))
+
+    result = solver._aggregate_solved_packages(packages)
+
+    expected = parse_marker('sys_platform == "linux" or sys_platform == "win32"')
+    for p in packages:
+        marker = result[p].markers[MAIN_GROUP]
+        assert get_marker_structure(marker) == get_marker_structure(expected)
+        assert result[p].markers[DEV_GROUP] == parse_marker('sys_platform == "darwin"')
+
+
+def test_propagate_markers_into_cycle_from_deeper_parent(
+    package: ProjectPackage, solver: Solver
+) -> None:
+    a, b, c, d = (Package(name, "1") for name in "abcd")
+    package.add_dependency(dep("a", 'sys_platform == "linux"'))
+    package.add_dependency(dep("b", 'sys_platform == "win32"'))
+    a.add_dependency(dep("d"))
+    d.add_dependency(dep("a"))
+    b.add_dependency(dep("c"))
+    c.add_dependency(dep("d"))
+
+    result = solver._aggregate_solved_packages([a, b, c, d])
+
+    expected = parse_marker('sys_platform == "linux" or sys_platform == "win32"')
+    for p in (a, d):
+        marker = result[p].markers[MAIN_GROUP]
+        assert get_marker_structure(marker) == get_marker_structure(expected)
+
+
 def test_propagate_markers_with_cycle(package: ProjectPackage, solver: Solver) -> None:
     a = Package("a", "1")
     b = Package("b", "1")
@@ -406,6 +447,53 @@ def test_propagate_markers_with_cycle(package: ProjectPackage, solver: Solver) -
             ' or sys_platform == "linux"'
         )
     }
+
+
+def test_propagate_markers_with_cycle_unrelated_package_keeps_marker_order(
+    package: ProjectPackage, solver: Solver
+) -> None:
+    """An unrelated package must not turn "A or B" into "B or A"."""
+    a = Package("a", "1")
+    b = Package("b", "1")
+    c = Package("c", "1")
+    unrelated = Package("unrelated", "1")
+    package.add_dependency(dep("c", 'sys_platform == "win32"'))
+    package.add_dependency(dep("b", 'os_name == "nt"'))
+    a.add_dependency(dep("b"))
+    b.add_dependency(dep("a", 'os_name == "nt"'))
+    b.add_dependency(dep("c"))
+    c.add_dependency(dep("b", 'os_name == "nt"'))
+    c.add_dependency(dep("a"))
+
+    result = solver._aggregate_solved_packages([package, a, b, c])
+    package.add_dependency(dep("unrelated"))
+    new_result = solver._aggregate_solved_packages([package, a, b, c, unrelated])
+
+    assert [tm(new_result[p]) for p in (a, b, c)] == [tm(result[p]) for p in (a, b, c)]
+
+
+def test_propagate_markers_with_cycle_unrelated_package_keeps_marker_structure(
+    package: ProjectPackage, solver: Solver
+) -> None:
+    """An unrelated package must not result in differently structured markers."""
+    a = Package("a", "1")
+    b = Package("b", "1")
+    c = Package("c", "1")
+    unrelated = Package("unrelated", "1")
+    package.add_dependency(dep("b", 'sys_platform == "win32"'))
+    package.add_dependency(dep("c", 'sys_platform == "linux"'))
+    a.add_dependency(dep("c"))
+    a.add_dependency(dep("b"))
+    b.add_dependency(dep("c", 'sys_platform == "linux"'))
+    b.add_dependency(dep("a", 'platform_machine != "arm64"'))
+    c.add_dependency(dep("b", 'platform_machine != "arm64"'))
+    c.add_dependency(dep("a", 'sys_platform == "linux"'))
+
+    result = solver._aggregate_solved_packages([package, a, b, c])
+    package.add_dependency(dep("unrelated"))
+    new_result = solver._aggregate_solved_packages([package, a, b, c, unrelated])
+
+    assert [tm(new_result[p]) for p in (a, b, c)] == [tm(result[p]) for p in (a, b, c)]
 
 
 def test_merge_override_packages_restricted(package: ProjectPackage) -> None:
