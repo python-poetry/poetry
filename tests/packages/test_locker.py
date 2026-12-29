@@ -1954,8 +1954,10 @@ def test_failed_lock_write_preserves_previous_file(
     assert set(tmp_path.iterdir()) == before
 
 
-@pytest.mark.skipif(sys.platform != "linux", reason="Linux extended attributes")
 def test_lock_update_preserves_metadata(tmp_path: Path, mocker: MockerFixture) -> None:
+    if sys.platform != "linux":
+        pytest.skip("Linux extended attributes")
+
     path = tmp_path / "poetry.lock"
     path.write_bytes(b"# original\n")
     path.chmod(0o640)
