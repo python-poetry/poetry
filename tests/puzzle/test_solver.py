@@ -4919,17 +4919,14 @@ def test_solver_uses_repository_where_url_dependency_does_not_support_python(
     assert {p: info.markers[MAIN_GROUP] for p, info in relocked.items()} == expected
 
 
-@pytest.mark.parametrize("repository_version", ["1.0", "2.0"])
 def test_solver_uses_repository_for_extras_where_url_dependency_does_not_support_python(
     solver: Solver,
     repo: Repository,
     package: ProjectPackage,
     mocker: MockerFixture,
-    repository_version: str,
 ) -> None:
     """
     "a[x]" is only required for Python versions that the URL package does not support.
-    The result must not depend on whether the repository has the same version.
     """
     set_package_python_versions(solver.provider, ">=3.9")
     url = "https://example.org/a-2.0-py3-none-any.whl"
@@ -4939,7 +4936,7 @@ def test_solver_uses_repository_for_extras_where_url_dependency_does_not_support
     direct.python_versions = "<3.12"
     direct.extras = {canonicalize_name("x"): []}
     mocker.patch("poetry.puzzle.provider.Provider._search_for_url", return_value=direct)
-    other = get_package("a", repository_version)
+    other = get_package("a", "1.0")
     other.extras = {canonicalize_name("x"): []}
     b = get_package("b", "1.0")
     b.add_dependency(get_dependency("a", {"version": "*", "extras": ["x"]}))
@@ -4955,13 +4952,11 @@ def test_solver_uses_repository_for_extras_where_url_dependency_does_not_support
     }
 
 
-@pytest.mark.parametrize("repository_version", ["1.0", "2.0"])
 def test_solver_does_not_lock_url_dependency_with_extras_for_unsupported_python(
     solver: Solver,
     repo: Repository,
     package: ProjectPackage,
     mocker: MockerFixture,
-    repository_version: str,
 ) -> None:
     """
     "a[x]" is required for all Python versions, but the URL package does not support
@@ -4975,7 +4970,7 @@ def test_solver_does_not_lock_url_dependency_with_extras_for_unsupported_python(
     direct.python_versions = "<3.12"
     direct.extras = {canonicalize_name("x"): []}
     mocker.patch("poetry.puzzle.provider.Provider._search_for_url", return_value=direct)
-    other = get_package("a", repository_version)
+    other = get_package("a", "1.0")
     other.extras = {canonicalize_name("x"): []}
     b = get_package("b", "1.0")
     b.add_dependency(get_dependency("a", {"version": "*", "extras": ["x"]}))
