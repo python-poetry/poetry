@@ -8,6 +8,7 @@ import pytest
 
 from poetry.core.masonry.utils.module import ModuleOrPackageNotFoundError
 from poetry.core.packages.dependency_group import MAIN_GROUP
+from poetry.core.packages.package import Package
 
 from poetry.console.commands.installer_command import InstallerCommand
 from poetry.console.exceptions import GroupNotFoundError
@@ -19,6 +20,8 @@ if TYPE_CHECKING:
     from pytest_mock import MockerFixture
 
     from poetry.poetry import Poetry
+    from poetry.repositories import Repository
+    from tests.helpers import TestExecutor
     from tests.types import CommandTesterFactory
     from tests.types import FixtureDirGetter
     from tests.types import ProjectFactory
@@ -610,21 +613,30 @@ def test_install_extra_path_dependency_does_not_exist(
 
 
 @pytest.mark.parametrize("options", ["", "--no-directory"])
+@pytest.mark.parametrize("already_installed", [False, True])
 def test_install_missing_directory_dependency_with_no_directory(
     command_tester_factory: CommandTesterFactory,
     command: str,
     project_factory: ProjectFactory,
     fixture_dir: FixtureDirGetter,
+    installed: Repository,
+    executor: TestExecutor,
     options: str,
+    already_installed: bool,
 ) -> None:
     poetry = _project_factory(
         "missing_directory_dependency", project_factory, fixture_dir
     )
     assert isinstance(poetry.locker, DummyLocker)
     poetry.locker.locked(True)
-    tester = command_tester_factory(command, poetry=poetry)
+    if already_installed:
+        installed.add_package(Package("missing", "1.0.0"))
+    tester = command_tester_factory(command, poetry=poetry, executor=executor)
     if options:
-        tester.execute(options)
+        tester.execute(f"{options} --no-root")
+        assert tester.status_code == 0
+        assert not executor.updates
+        assert not executor.removals
     else:
         with pytest.raises(ValueError, match="does not exist"):
             tester.execute(options)

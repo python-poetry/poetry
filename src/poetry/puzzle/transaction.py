@@ -103,6 +103,10 @@ class Transaction:
                 if not is_unsolicited_extra:
                     relevant_result_packages.add(result_package.name)
 
+            # A selected directory still counts as required during sync.
+            if skip_directory and result_package.source_type == "directory":
+                continue
+
             if installed_package := self._installed_packages.get(result_package.name):
                 # Extras that were not requested are not relevant.
                 if is_unsolicited_extra:
@@ -144,7 +148,7 @@ class Transaction:
                 else:
                     operations.append(Install(result_package).skip("Already installed"))
 
-            elif not (skip_directory and result_package.source_type == "directory"):
+            else:
                 op = Install(result_package, priority=priorities[result_package])
                 if is_unsolicited_extra:
                     op.skip("Not required")
