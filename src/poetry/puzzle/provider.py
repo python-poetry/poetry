@@ -19,6 +19,7 @@ from poetry.core.constraints.version import Version
 from poetry.core.constraints.version import VersionRange
 from poetry.core.packages.dependency import Dependency
 from poetry.core.packages.package import Package
+from poetry.core.packages.utils.utils import create_nested_marker
 from poetry.core.packages.utils.utils import get_python_constraint_from_marker
 from poetry.core.version.markers import AnyMarker
 from poetry.core.version.markers import EmptyMarker
@@ -534,6 +535,24 @@ class Provider:
             )
             for dep in self._get_dependencies_with_overrides(dependencies, package)
         ]
+
+    def check_python_support(
+        self, package: Package, markers: Collection[BaseMarker]
+    ) -> None:
+        # Another path may need the package on Python versions that were not
+        # considered when it was selected.
+        supported = package.python_constraint
+        if supported.allows_all(self._python_constraint):
+            return
+
+        marker = parse_marker(create_nested_marker("python_version", supported))
+        scope = self._overrides_marker_intersection
+        unsupported = scope.intersect(marker.invert()).intersect(marker_union(*markers))
+        # Both sides must be relevant so that each retry narrows the solve.
+        if self._is_relevant_marker(unsupported, None) and self._is_relevant_marker(
+            scope.intersect(marker), None
+        ):
+            raise OverrideNeededError(*self.marker_split_overrides(marker))
 
     @staticmethod
     def _files_list_for_cmp(files: Sequence[PackageFile]) -> list[str]:
