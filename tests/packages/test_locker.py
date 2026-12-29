@@ -1952,3 +1952,37 @@ def test_failed_lock_write_preserves_previous_file(
 
     assert path.read_bytes() == original
     assert set(tmp_path.iterdir()) == before
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux extended attributes")
+def test_lock_update_preserves_metadata(tmp_path: Path, mocker: MockerFixture) -> None:
+    path = tmp_path / "poetry.lock"
+    path.write_bytes(b"# original\n")
+    path.chmod(0o640)
+    try:
+        os.setxattr(path, "user.poetry.test", b"original")
+    except OSError:
+        pytest.skip("Extended attributes unavailable")
+    os.utime(path, (1, 1))
+    data = mocker.Mock()
+    data.render.return_value = "# updated\n"
+
+    Locker(path, {})._write_lock_data(data)
+
+    assert path.read_bytes() == b"# updated\n"
+    assert path.stat().st_mode & 0o777 == 0o640
+    assert path.stat().st_mtime > 1
+    assert os.getxattr(path, "user.poetry.test") == b"original"
+
+
+def test_lock_replace_denied(tmp_path: Path, mocker: MockerFixture) -> None:
+    path = tmp_path / "poetry.lock"
+    path.write_bytes(b"# original\n")
+    data = mocker.Mock()
+    data.render.return_value = "# updated\n"
+    mocker.patch.object(Path, "replace", side_effect=PermissionError)
+
+    with pytest.raises(PermissionError, match="ownership and directory permissions"):
+        Locker(path, {})._write_lock_data(data)
+
+    assert path.read_bytes() == b"# original\n"

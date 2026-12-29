@@ -285,8 +285,21 @@ class Locker:
             with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
                 staged = Path(tmp) / target.name
                 staged.write_text(content, encoding="utf-8", newline="")
-                shutil.copymode(target, staged)
-                staged.replace(target)
+                try:
+                    if hasattr(os, "chown"):
+                        src, dst = target.stat(), staged.stat()
+                        if (src.st_uid, src.st_gid) != (dst.st_uid, dst.st_gid):
+                            os.chown(staged, src.st_uid, src.st_gid)
+                    # copystat also copies Linux extended attributes, including
+                    # access ACLs. Keep the new write time for change detection.
+                    shutil.copystat(target, staged)
+                    os.utime(staged)
+                    staged.replace(target)
+                except PermissionError as e:
+                    raise PermissionError(
+                        f"Cannot replace {target} while preserving ownership."
+                        " Check file ownership and directory permissions."
+                    ) from e
 
         else:
             lockfile = TOMLFile(self.lock)
