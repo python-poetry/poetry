@@ -635,6 +635,7 @@ def test_install_missing_directory_dependency_with_no_directory(
     if options:
         tester.execute(f"{options} --no-root")
         assert tester.status_code == 0
+        assert not executor.installations
         assert not executor.updates
         assert not executor.removals
     else:
