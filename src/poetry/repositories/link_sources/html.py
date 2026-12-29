@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from collections import defaultdict
 from functools import cached_property
-from html import unescape
 from typing import TYPE_CHECKING
 
 from poetry.core.packages.utils.link import Link
@@ -39,24 +38,15 @@ class HTMLPage(LinkSource):
         for anchor in self._parsed:
             if href := anchor.get("href"):
                 url = self.clean_link(make_absolute_url(href, base_url))
-                pyrequire = anchor.get("data-requires-python")
-                pyrequire = unescape(pyrequire) if pyrequire else None
-                yanked_value = anchor.get("data-yanked")
-                yanked: str | bool
-                if yanked_value:
-                    yanked = unescape(yanked_value)
-                else:
-                    yanked = "data-yanked" in anchor
+                # HTMLParser already decodes character references in attributes.
+                pyrequire = anchor.get("data-requires-python") or None
+                yanked = anchor.get("data-yanked") or "data-yanked" in anchor
 
                 # see https://peps.python.org/pep-0714/#clients
                 # and https://peps.python.org/pep-0658/#specification
                 metadata: str | bool
                 for metadata_key in ("data-core-metadata", "data-dist-info-metadata"):
-                    metadata_value = anchor.get(metadata_key)
-                    if metadata_value:
-                        metadata = unescape(metadata_value)
-                    else:
-                        metadata = metadata_key in anchor
+                    metadata = anchor.get(metadata_key) or metadata_key in anchor
                     if metadata:
                         break
                 link = Link(
