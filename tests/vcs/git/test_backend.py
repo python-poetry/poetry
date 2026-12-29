@@ -168,14 +168,46 @@ def test_info(repo_mock: Repo) -> None:
 
 
 @pytest.mark.parametrize(
-    "url, expected_result",
+    "url, path, expected_result",
     [
-        ("ssh://git@github.com/org/repo", "ssh://git@github.com/other-repo"),
-        ("ssh://git@github.com/org/repo/", "ssh://git@github.com/org/other-repo"),
+        (
+            "ssh://git@github.com/org/repo",
+            "../other-repo",
+            "ssh://git@github.com/other-repo",
+        ),
+        (
+            "ssh://git@github.com/org/repo/",
+            "../other-repo",
+            "ssh://git@github.com/org/other-repo",
+        ),
+        # scp-like SSH addresses: the host must survive a relative path that
+        # climbs past the first path segment, as with a submodule url of
+        # "../../other-repo" in a repository cloned from
+        # git@github.com:org/repo.git (git resolves it to
+        # git@github.com:other-repo).
+        (
+            "git@github.com:org/repo.git/",
+            "../other-repo",
+            "git@github.com:org/other-repo",
+        ),
+        (
+            "git@github.com:org/repo.git/",
+            "./other-repo",
+            "git@github.com:org/repo.git/other-repo",
+        ),
+        (
+            "git@github.com:org/repo.git/",
+            "../../other-repo",
+            "git@github.com:other-repo",
+        ),
+        (
+            "git@github.com:/org/repo.git/",
+            "../../other-repo",
+            "git@github.com:/other-repo",
+        ),
     ],
 )
-def test_urlpathjoin(url: str, expected_result: str) -> None:
-    path = "../other-repo"
+def test_urlpathjoin(url: str, path: str, expected_result: str) -> None:
     result = urlpathjoin(url, path)
     assert result == expected_result
 

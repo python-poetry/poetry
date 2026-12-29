@@ -768,7 +768,20 @@ def urlpathjoin(base: str, path: str) -> str:
     See: https://github.com/python-poetry/poetry/issues/6499#issuecomment-1564712609
     """
     parsed_base = urlparse(base)
-    new = parsed_base._replace(path=urljoin(parsed_base.path, path))
+    if not parsed_base.scheme and ":" in parsed_base.path.split("/", 1)[0]:
+        # An scp-like SSH address such as "git@github.com:org/repo.git" has no
+        # scheme, so urlparse() puts the host in the path. Joining a relative
+        # path that climbs past the first path segment (e.g. "../../other")
+        # would then drop the host entirely. Keep the "host:" prefix aside
+        # and join only the part after it, as git itself resolves it.
+        prefix, _, rest = parsed_base.path.partition(":")
+        joined = urljoin(f"/{rest.lstrip('/')}", path)
+        if not rest.startswith("/") and not path.startswith("/"):
+            joined = joined.lstrip("/")
+        return f"{prefix}:{joined}"
+    new = parsed_base._replace(
+        path=urljoin(parsed_base.path, path), params="", query="", fragment=""
+    )
     return urlunparse(new)
 
 
