@@ -22,6 +22,7 @@ from dulwich.errors import NotGitRepository
 from dulwich.file import FileLocked
 from dulwich.index import IndexEntry
 from dulwich.object_store import peel_sha
+from dulwich.objects import S_ISGITLINK
 from dulwich.objects import ObjectID
 from dulwich.protocol import PEELED_TAG_SUFFIX
 from dulwich.refs import Ref
@@ -33,6 +34,8 @@ from poetry.utils.helpers import remove_directory
 
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from dulwich.client import FetchPackResult
     from dulwich.client import GitClient
 
@@ -104,9 +107,17 @@ class GitRefSpec:
     def _normalise(self, remote_refs: FetchPackResult, repo: Repo) -> None:
         """
         Internal helper method to determine if given revision is
-            1. a branch or tag; if so, set corresponding properties.
-            2. a short sha; if so, resolve full sha and set as revision
+            1. a full sha; if so, use it as is.
+            2. a branch or tag; if so, set corresponding properties.
+            3. a short sha; if so, resolve full sha and set as revision
         """
+        if self.revision and self.is_sha_full:
+            # a full sha identifies the commit itself, even if the remote
+            # has a tag or branch with the same name; git accepts it in
+            # upper case as well, dulwich only in lower case
+            self.revision = self.revision.lower()
+            return
+
         if self.revision:
             ref = f"refs/tags/{self.revision}".encode()
             if ref in remote_refs.refs or peeled_tag(ref) in remote_refs.refs:
@@ -134,16 +145,22 @@ class GitRefSpec:
 
         if self.revision and self.is_sha_short:
             # revision is a short sha, resolve to full sha
-            short_sha = self.revision.encode("utf-8")
-            for sha in remote_refs.refs.values():
-                if sha is not None and sha.startswith(short_sha):
-                    self.revision = sha.decode("utf-8")
-                    return
-
-            # no heads with such SHA, let's check all objects
-            for sha in repo.object_store.iter_prefix(short_sha):
-                self.revision = sha.decode("utf-8")
-                return
+            # (only branches and tags have been fetched, see Git._clone)
+            matches = [
+                sha.decode("utf-8")
+                for sha in repo.object_store.iter_prefix(self.revision.encode("utf-8"))
+                if repo.object_store[sha].type_name not in {b"blob", b"tree"}
+            ]
+            if len(matches) > 1:
+                raise PoetryRuntimeError.create(
+                    reason=(
+                        f"<error>The abbreviated revision '{self.revision}' is"
+                        " ambiguous, use the full commit hash instead.</>"
+                    ),
+                    info=["Matching revisions:\n- " + "\n- ".join(sorted(matches))],
+                )
+            if matches:
+                self.revision = matches[0]
 
     def _set_head(self, remote_refs: FetchPackResult, repo: Repo) -> None:
         """
@@ -197,6 +214,16 @@ class GitRefSpec:
     def is_sha_short(self) -> bool:
         return self.revision is not None and self.is_sha and len(self.revision) < 40
 
+    @property
+    def is_sha_full(self) -> bool:
+        # object ids have 40 hex characters (SHA-1) or 64 (SHA-256),
+        # in lower or upper case
+        return (
+            self.revision is not None
+            and re.fullmatch(r"[0-9a-fA-F]{40}|[0-9a-fA-F]{64}", self.revision)
+            is not None
+        )
+
 
 @dataclasses.dataclass
 class GitRepoLocalInfo:
@@ -239,12 +266,18 @@ class Git:
 
     @staticmethod
     def get_name_from_source_url(url: str) -> str:
-        return url.rstrip("/").rsplit("/", 1)[-1].removesuffix(".git")
+        # like git, use the name of the parent directory for "path/to/repo/.git"
+        url = url.rstrip("/").removesuffix("/.git").rstrip("/")
+        return url.rsplit("/", 1)[-1].removesuffix(".git")
 
     @classmethod
-    def _fetch_remote_refs(cls, url: str, local: Repo) -> FetchPackResult:
+    def _fetch_remote_refs(
+        cls, url: str, local: Repo, *, only_branches_and_tags: bool = False
+    ) -> FetchPackResult:
         """
         Helper method to fetch remote refs.
+
+        If `only_branches_and_tags` is set, the objects of other refs are not fetched.
         """
         client: GitClient
         path: str
@@ -264,11 +297,20 @@ class Git:
             url, config=config, username=username, password=password
         )
 
+        def determine_wants(
+            refs: Mapping[Ref, ObjectID], depth: int | None = None
+        ) -> list[ObjectID]:
+            if only_branches_and_tags:
+                refs = {
+                    ref: sha
+                    for ref, sha in refs.items()
+                    if ref == b"HEAD" or ref.startswith((b"refs/heads/", b"refs/tags/"))
+                }
+            return local.object_store.determine_wants_all(refs, depth)
+
         with local:
             result: FetchPackResult = client.fetch(
-                path,
-                local,
-                determine_wants=local.object_store.determine_wants_all,
+                path, local, determine_wants=determine_wants
             )
             return result
 
@@ -304,8 +346,14 @@ class Git:
             revision = revision.removeprefix("refs/heads/")
             revision = revision.removeprefix("refs/tags/")
 
+        checkout_revision = revision
+        if refspec.is_sha_full and revision == refspec.revision:
+            # "git checkout <sha>" prefers a local branch named like the sha,
+            # "<sha>~0" is not a branch name, so git does not look for one
+            checkout_revision = f"{revision}~0"
+
         try:
-            SystemGit.checkout(revision, target)
+            SystemGit.checkout(checkout_revision, target)
         except CalledProcessError as e:
             raise PoetryRuntimeError.create(
                 reason=f"<error>Failed to checkout {url} at '{revision}'.</>",
@@ -317,8 +365,91 @@ class Git:
                 ],
             )
 
+        if (target / ".gitmodules").exists():
+            Git._update_submodules_legacy(url, target)
+
         repo = Repo(str(target))
         return repo
+
+    @staticmethod
+    def _update_submodules_legacy(url: str, target: Path) -> None:
+        """
+        Helper method to clone the submodules of an already checked out repository
+        using the system git client.
+        """
+        from poetry.vcs.git.system import SystemGit
+
+        error: CalledProcessError | None = None
+        mismatched: list[str] = []
+        try:
+            SystemGit.update_submodules(target)
+            # Git checks out a branch instead of the recorded commit if the default
+            # branch of the submodule is named like the commit.
+            mismatched = Git._get_mismatched_submodules(target)
+        except CalledProcessError as e:
+            error = e
+
+        if error or mismatched:
+            # Do not keep the clone. Otherwise, it would be reused the next time
+            # because the revision of the parent repository is correct.
+            remove_directory(target, force=True)
+
+            info = [ERROR_MESSAGE_NOTE]
+            if mismatched:
+                info.append(
+                    "The following submodules are not at the recorded commit:\n"
+                    + "\n".join(mismatched)
+                )
+            raise PoetryRuntimeError.create(
+                reason=f"<error>Failed to clone the submodules of <info>{url}</>.</>",
+                exception=error,
+                info=info,
+            )
+
+    @classmethod
+    def _has_valid_submodules(cls, path: Path) -> bool:
+        """
+        Helper method to check if all submodules (recursively) are cloned
+        and at the recorded commit.
+        """
+        try:
+            return not cls._get_mismatched_submodules(path, allow_missing=False)
+        except (NotGitRepository, AssertionError, KeyError):
+            # something is wrong with a submodule
+            return False
+
+    @classmethod
+    def _get_mismatched_submodules(
+        cls, path: Path, *, allow_missing: bool = True
+    ) -> list[str]:
+        """
+        Helper method to find submodules (recursively) whose checked out commit
+        is not the commit that is recorded in the parent repository.
+        """
+        mismatched = []
+        for submodule in cls._get_submodules(cls.as_repo(path)):
+            submodule_path = path / submodule.path
+            if not (submodule_path / ".git").exists():
+                # not cloned, for example because of "update = none"
+                if not allow_missing:
+                    mismatched.append(f"- {submodule_path}: missing")
+                continue
+            revision = cls.get_revision(cls.as_repo(submodule_path))
+            expected = submodule.revision
+            with cls.as_repo(submodule_path) as repo, contextlib.suppress(KeyError):
+                # usually a commit, but it may also be the id of an annotated tag
+                tag_or_commit = ObjectID(expected.encode("utf-8"))
+                expected = peel_sha(repo.object_store, tag_or_commit)[1].id.decode()
+            if revision != expected:
+                mismatched.append(
+                    f"- {submodule_path}: {revision} instead of {expected}"
+                )
+            mismatched.extend(
+                cls._get_mismatched_submodules(
+                    submodule_path, allow_missing=allow_missing
+                )
+            )
+        return mismatched
 
     @classmethod
     def _clone(cls, url: str, refspec: GitRefSpec, target: Path) -> Repo:
@@ -333,7 +464,11 @@ class Git:
         else:
             local = Repo(str(target))
 
-        remote_refs = cls._fetch_remote_refs(url=url, local=local)
+        # Everyone can add commits to a public GitHub repository by opening a pull
+        # request. Do not fetch them if we have to search for a commit by its prefix.
+        remote_refs = cls._fetch_remote_refs(
+            url=url, local=local, only_branches_and_tags=refspec.is_sha_short
+        )
 
         logger.debug(
             "Cloning <c2>%s</> at '<c2>%s</>' to <c1>%s</>", url, refspec.key, target
@@ -490,6 +625,18 @@ class Git:
                     continue
 
                 assert isinstance(entry, IndexEntry)
+
+                if not S_ISGITLINK(entry.mode):
+                    # Like git, only consider paths that are recorded as submodules.
+                    # In particular, never clone into the target of a symlink.
+                    logger.debug(
+                        "Skip submodule %s in %s, path %s is not a submodule",
+                        name,
+                        repo.path,
+                        path,
+                    )
+                    continue
+
                 revision = entry.sha.decode("utf-8")
 
             submodules.append(
@@ -528,10 +675,22 @@ class Git:
         clean: bool = False,
     ) -> Repo:
         source_root = source_root or cls.get_default_source_root()
-        source_root.mkdir(parents=True, exist_ok=True)
 
         name = name or cls.get_name_from_source_url(url=url)
         target = source_root / name
+        # The target may be removed below, so it must be a direct child of the source
+        # root. Names that only consist of dots and spaces are never valid because
+        # Windows ignores trailing dots and spaces.
+        if not target.name.strip(". ") or target.parent != source_root:
+            raise PoetryRuntimeError.create(
+                reason=(
+                    f"<error>Failed to clone <info>{url}</>,"
+                    f" '{name}' is not a valid directory name.</>"
+                ),
+                info=[ERROR_MESSAGE_NOTE],
+            )
+
+        source_root.mkdir(parents=True, exist_ok=True)
         refspec = GitRefSpec(branch=branch, revision=revision, tag=tag)
 
         if target.exists():
@@ -561,7 +720,14 @@ class Git:
                         and current_sha.startswith(refspec.revision)
                     ):
                         # if revision is used short-circuit remote fetch head matches
-                        return current_repo
+                        if cls._has_valid_submodules(target):
+                            return current_repo
+                        # submodules are missing or outdated, clone again
+                        remove_directory(target, force=True)
+                    elif refspec.is_sha_short:
+                        # the local copy may contain commits that are neither part of
+                        # a branch nor a tag, do not search for a short sha in there
+                        remove_directory(target, force=True)
 
         try:
             if not cls.is_using_legacy_client():

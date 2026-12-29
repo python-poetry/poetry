@@ -414,23 +414,70 @@ def aggregate_package_nodes(
     return package, TransitivePackageInfo(depth, groups, {})
 
 
+def _strongly_connected_components(
+    markers: MarkerOriginDict,
+) -> Iterator[list[Package]]:
+    # Tarjan's algorithm follows child-to-parent edges here, so it yields
+    # each component before any other component that needs its markers.
+    indices: dict[Package, int] = {}
+    lowlinks: dict[Package, int] = {}
+    stack: list[Package] = []
+    on_stack: set[Package] = set()
+    pending: list[tuple[Package, Iterator[Package]]] = []
+
+    def visit(package: Package) -> None:
+        indices[package] = lowlinks[package] = len(indices)
+        stack.append(package)
+        on_stack.add(package)
+        pending.append((package, iter(markers[package])))
+
+    for start in markers:
+        if start in indices:
+            continue
+        visit(start)
+        while pending:
+            package, parents = pending[-1]
+            parent = next(parents, None)
+            if parent is not None:
+                if parent.is_root():
+                    continue
+                if parent not in indices:
+                    visit(parent)
+                elif parent in on_stack:
+                    lowlinks[package] = min(lowlinks[package], indices[parent])
+                continue
+
+            pending.pop()
+            if pending:
+                child, _ = pending[-1]
+                lowlinks[child] = min(lowlinks[child], lowlinks[package])
+            if lowlinks[package] != indices[package]:
+                continue
+
+            component = []
+            while True:
+                member = stack.pop()
+                on_stack.remove(member)
+                component.append(member)
+                if member == package:
+                    break
+            yield component
+
+
 def calculate_markers(
     packages: dict[Package, TransitivePackageInfo], markers: MarkerOriginDict
 ) -> None:
-    # group packages by depth
-    packages_by_depth: dict[int, list[Package]] = defaultdict(list)
-    max_depth = -1
-    for package, info in packages.items():
-        max_depth = max(max_depth, info.depth)
-        packages_by_depth[info.depth].append(package)
-
-    # calculate markers from lowest to highest depth
-    # (start with depth 0 because the root package has depth -1)
-    has_incomplete_markers = True
-    while has_incomplete_markers:
-        has_incomplete_markers = False
-        for depth in range(max_depth + 1):
-            for package in packages_by_depth[depth]:
+    order = {package: i for i, package in enumerate(packages)}
+    for component in _strongly_connected_components(markers):
+        if len(component) > 1:
+            # Marker simplification depends on operand order, so use a stable
+            # order within each cycle.
+            component.sort(key=lambda p: (packages[p].depth, order[p]))
+        # One pass for incoming markers, then at most n - 1 edges on a simple
+        # path. Equivalent markers can alternate, so equality alone isn't enough.
+        for _ in range(len(component)):
+            changed = False
+            for package in component:
                 transitive_info = packages[package]
                 transitive_marker: dict[NormalizedName, BaseMarker] = {
                     group: EmptyMarker() for group in transitive_info.groups
@@ -440,24 +487,18 @@ def calculate_markers(
                     if parent_info.groups:
                         # If parent has groups, we need to intersect its per-group
                         # markers with each edge marker and union into child's groups.
-                        if parent_info.groups != set(parent_info.markers):
-                            # there is a cycle -> we need one more iteration
-                            has_incomplete_markers = True
-                            continue
-                        for group in parent_info.groups:
+                        for group, marker in parent_info.markers.items():
                             for edge_marker in group_markers.values():
                                 transitive_marker[group] = transitive_marker[
                                     group
-                                ].union(
-                                    parent_info.markers[group].intersect(edge_marker)
-                                )
+                                ].union(marker.intersect(edge_marker))
                     else:
                         # Parent is the root (no groups). Edge markers specify which
                         # dependency groups the edge belongs to. We should only add
                         # the edge marker to the corresponding child groups.
                         for groups, edge_marker in group_markers.items():
                             assert groups, (
-                                f"Package {package.name} at depth {depth} has no groups."
+                                f"Package {package.name} at depth {transitive_info.depth} has no groups."
                                 f" All dependencies except for the root package at depth -1 must have groups"
                             )
                             for group in transitive_info.groups:
@@ -465,7 +506,11 @@ def calculate_markers(
                                     transitive_marker[group] = transitive_marker[
                                         group
                                     ].union(edge_marker)
-                transitive_info.markers = transitive_marker
+                if transitive_info.markers != transitive_marker:
+                    transitive_info.markers = transitive_marker
+                    changed = True
+            if not changed:
+                break
 
 
 def merge_override_packages(
@@ -528,7 +573,11 @@ def merge_override_packages(
                     ).union(override_marker.intersect(marker))
         for duplicate_package, _, _ in remaining:
             for dep in duplicate_package.requires:
-                if dep not in package.requires:
+                # The same requirement can apply under different markers.
+                if not any(
+                    existing == dep and existing.marker == dep.marker
+                    for existing in package.requires
+                ):
                     package.add_dependency(dep)
     return result
 
