@@ -194,11 +194,20 @@ class SimpleRepositoryRootPage:
         # returning the names as listed by the repository.
         normalized_tokens = [canonicalize_name(token) for token in tokens]
 
-        return [
-            name
-            for name in self.package_names
-            if any(token in canonicalize_name(name) for token in normalized_tokens)
-        ]
+        # A repository may list the same project under names that differ
+        # only in case or separator (e.g. "Django" and "django"); return
+        # only the first such listing so results are not duplicated.
+        seen: set[str] = set()
+        matches: list[str] = []
+        for name in self.package_names:
+            canonical_name = canonicalize_name(name)
+            if canonical_name in seen:
+                continue
+            if any(token in canonical_name for token in normalized_tokens):
+                seen.add(canonical_name)
+                matches.append(name)
+
+        return matches
 
     @cached_property
     def package_names(self) -> list[str]:
