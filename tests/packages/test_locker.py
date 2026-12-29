@@ -1934,3 +1934,21 @@ content-hash = "115cf985d932e9bf5f540555bbdd75decbb62cac81e399375fc19f6277f8c1d8
         content2 = f.read()
 
     assert content2 == expected
+
+
+def test_failed_lock_write_preserves_previous_file(
+    tmp_path: Path, mocker: MockerFixture
+) -> None:
+    path = tmp_path / "poetry.lock"
+    original = b"# previous lock\n"
+    path.write_bytes(original)
+    before = set(tmp_path.iterdir())
+    locker = Locker(path, {})
+    data = mocker.Mock()
+    data.render.return_value = "invalid surrogate: \ud800"
+
+    with pytest.raises(UnicodeEncodeError):
+        locker._write_lock_data(data)
+
+    assert path.read_bytes() == original
+    assert set(tmp_path.iterdir()) == before
