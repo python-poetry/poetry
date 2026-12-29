@@ -191,10 +191,16 @@ class SimpleRepositoryRootPage:
             # performance shortcut
             # We could also create a list from query and use the more general code below,
             # but this is a common case that we can optimize for.
-            return [name for name in self.package_names if query in name]
+            query = canonicalize_name(query)
+            return [
+                name for name in self.package_names if query in canonicalize_name(name)
+            ]
 
+        query = [canonicalize_name(token) for token in query]
         return [
-            name for name in self.package_names if any(token in name for token in query)
+            name
+            for name in self.package_names
+            if any(token in canonicalize_name(name) for token in query)
         ]
 
     @cached_property
