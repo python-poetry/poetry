@@ -74,16 +74,16 @@ class Repository(AbstractRepository):
         self._packages.append(package)
 
     def search(self, query: str | list[str]) -> list[Package]:
-        if isinstance(query, str):
-            # performance shortcut
-            # We could also create a list from query and use the more general code below,
-            # but this is a common case that we can optimize for.
-            return [package for package in self.packages if query in package.name]
+        tokens = [query] if isinstance(query, str) else query
+        # package.name is canonicalized, so canonicalize the query tokens as
+        # well to match names that differ only in case or separator
+        # (e.g. "Django" or "my_package" should match "django"/"my-package").
+        normalized_tokens = [canonicalize_name(token) for token in tokens]
 
         return [
             package
             for package in self.packages
-            if any(token in package.name for token in query)
+            if any(token in package.name for token in normalized_tokens)
         ]
 
     def _find_packages(
