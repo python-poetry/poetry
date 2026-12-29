@@ -94,10 +94,13 @@ class Locker:
         """
         Checks whether the lock file is still up to date with the current hash.
         """
-        return not self.get_stale_pyprojects()
+        stale, _ = self.get_pyproject_issues()
+        return not stale
 
-    def get_stale_pyprojects(self, *, include_directories: bool = False) -> list[Path]:
-        """Return changed manifests relative to the lock file."""
+    def get_pyproject_issues(
+        self, *, include_directories: bool = False
+    ) -> tuple[list[Path], list[Path]]:
+        """Return changed manifests and those missing a baseline hash."""
         with self.lock.open("rb") as f:
             lock = tomllib.load(f)
 
@@ -106,15 +109,12 @@ class Locker:
             stale.append(Path("pyproject.toml"))
 
         if not include_directories:
-            return stale
+            return stale, []
 
+        unverified = []
         for package in lock.get("package", []):
             source = package.get("source", {})
             if source.get("type") != "directory":
-                continue
-
-            reference = source.get("resolved_reference", "")
-            if not reference.startswith("sha256:"):
                 continue
 
             directory = Path(source["url"])
@@ -123,10 +123,13 @@ class Locker:
             except OSError:
                 # The dependency may not be mounted or readable in this environment.
                 continue
-            if current != reference:
+            reference = source.get("resolved_reference")
+            if not reference and current is not None:
+                unverified.append(directory / "pyproject.toml")
+            elif reference and current != reference:
                 stale.append(directory / "pyproject.toml")
 
-        return stale
+        return stale, unverified
 
     def _is_root_fresh(self, metadata: dict[str, Any]) -> bool:
         if "content-hash" in metadata:

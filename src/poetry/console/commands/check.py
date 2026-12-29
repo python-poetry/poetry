@@ -178,12 +178,18 @@ class CheckCommand(Command):
 
         # Verify that lock file is consistent
         if self.poetry.locker.is_locked():
-            for path in self.poetry.locker.get_stale_pyprojects(
+            stale, unverified = self.poetry.locker.get_pyproject_issues(
                 include_directories=self.option("lock")
-            ):
+            )
+            for path in stale:
                 check_result["errors"].append(
                     f"{path.as_posix()} changed significantly since poetry.lock was"
                     " last generated. Run `poetry lock` to fix the lock file."
+                )
+            for path in unverified:
+                check_result["warnings"].append(
+                    f"{path.as_posix()} has no recorded hash in poetry.lock."
+                    " Run `poetry lock` to enable checks for this dependency."
                 )
         elif self.option("lock"):
             check_result["errors"].append("poetry.lock was not found.")
