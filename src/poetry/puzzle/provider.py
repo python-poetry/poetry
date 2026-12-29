@@ -1030,6 +1030,9 @@ class Provider:
             for deps in by_constraint.values():
                 dep = deps[0]
                 if len(deps) > 1:
+                    # The original requirement may be used again, for example
+                    # for another dependency group or with other extras.
+                    dep = dep.clone()
                     new_markers = (dep.marker for dep in deps)
                     dep.marker = marker_union(*new_markers)
                 merged_dependencies.append(dep)

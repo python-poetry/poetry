@@ -1298,10 +1298,65 @@ def test_solver_returns_extras_if_excluded_by_markers_without_extras(
             {"job": "install", "package": package_a},
         ],
     )
-    assert (
-        str(ops[1].package.requires[0].marker)
-        == 'sys_platform != "linux" or extra == "foo"'
+    markers = [dep.marker for dep in ops[1].package.requires]
+    for platform, extras, expected in (
+        ("linux", set(), False),
+        ("linux", {"foo"}, True),
+        ("win32", set(), True),
+    ):
+        assert (
+            any(
+                marker.validate({"sys_platform": platform, "extra": extras})
+                for marker in markers
+            )
+            == expected
+        )
+
+
+def test_solver_keeps_mandatory_dependency_that_is_also_in_an_extra(
+    solver: Solver, repo: Repository, package: ProjectPackage
+) -> None:
+    """
+    "a" requires "b" on win32, and with the extra "foo" on every platform.
+    Without the extra, "b" must still be locked for win32.
+    """
+    package.add_dependency(get_dependency("a"))
+    package.add_dependency(get_dependency("a", {"extras": ["foo"], "python": "<3.11"}))
+    package_a = get_package("a", "1.0")
+    package_a.add_dependency(get_dependency("b", {"platform": "win32"}))
+    optional = get_dependency("b", {"markers": "extra == 'foo'"}, optional=True)
+    package_a.extras = {canonicalize_name("foo"): [optional]}
+    package_a.add_dependency(optional)
+    package_b = get_package("b", "1.0")
+    repo.add_package(package_a)
+    repo.add_package(package_b)
+
+    solved = solver.solve().get_solved_packages()
+
+    marker = solved[package_b].markers[MAIN_GROUP]
+    assert get_marker_structure(marker) == get_marker_structure(
+        parse_marker("sys_platform == 'win32' or python_version < '3.11'")
     )
+
+
+def test_solver_keeps_root_declarations_in_each_group(
+    solver: Solver, repo: Repository, package: ProjectPackage
+) -> None:
+    dev = canonicalize_name("dev")
+    package.add_dependency(get_dependency("a", {"version": "1.0", "platform": "linux"}))
+    package.add_dependency(
+        Factory.create_dependency(
+            "a", {"version": "1.0", "platform": "win32"}, groups=[dev]
+        )
+    )
+    a = get_package("a", "1.0")
+    repo.add_package(a)
+
+    solved = solver.solve().get_solved_packages()
+    assert solved[a].markers == {
+        MAIN_GROUP: parse_marker("sys_platform == 'linux'"),
+        dev: parse_marker("sys_platform == 'win32'"),
+    }
 
 
 def test_solver_returns_prereleases_if_requested(
