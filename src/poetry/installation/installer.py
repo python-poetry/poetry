@@ -190,11 +190,14 @@ class Installer:
                 raise ValueError(f"Extra [{extra}] is not specified.")
 
         locked_repository = self._locker.locked_repository()
+        # A local archive can be rebuilt at the same path with new metadata or
+        # hash. Exclude only the file packages from the locked candidates, not
+        # every package with the same name (other markers may use a registry).
         solver = Solver(
             self._package,
             self._pool,
             locked_repository.packages,
-            locked_repository.packages,
+            [p for p in locked_repository.packages if p.source_type != "file"],
             self._io,
         )
 

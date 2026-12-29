@@ -1,12 +1,16 @@
 from __future__ import annotations
 
+from shutil import copyfile
 from typing import TYPE_CHECKING
 from unittest.mock import MagicMock
+
+import pytest
 
 from poetry.core.packages.utils.link import Link
 
 from poetry.packages.direct_origin import DirectOrigin
 from poetry.utils.cache import ArtifactCache
+from poetry.utils.helpers import get_file_hash
 
 
 if TYPE_CHECKING:
@@ -28,6 +32,26 @@ def test_direct_origin_get_package_from_file(fixture_dir: FixtureDirGetter) -> N
             "size": 1552,
         }
     ]
+
+
+def test_direct_origin_rejects_archive_replaced_during_inspection(
+    fixture_dir: FixtureDirGetter, tmp_path: Path, mocker: MockerFixture
+) -> None:
+    source = fixture_dir("distributions") / "demo-0.1.2-py2.py3-none-any.whl"
+    archive = tmp_path / source.name
+    copyfile(source, archive)
+
+    def replace_before_hash(path: Path) -> str:
+        with path.open("ab") as f:
+            f.write(b"changed")
+        return get_file_hash(path)
+
+    mocker.patch(
+        "poetry.packages.direct_origin.get_file_hash",
+        side_effect=replace_before_hash,
+    )
+    with pytest.raises(RuntimeError, match="Archive changed while reading"):
+        DirectOrigin.get_package_from_file(archive)
 
 
 def test_direct_origin_caches_url_dependency(tmp_path: Path) -> None:

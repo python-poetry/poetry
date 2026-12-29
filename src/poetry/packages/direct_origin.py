@@ -64,6 +64,7 @@ class DirectOrigin:
 
     @classmethod
     def get_package_from_file(cls, file_path: Path) -> Package:
+        initial_stat = file_path.stat()
         try:
             package = PackageInfo.from_path(path=file_path).to_package(
                 root_dir=file_path
@@ -73,11 +74,32 @@ class DirectOrigin:
                 f"Unable to determine package info from path: {file_path}"
             )
 
+        file_hash = get_file_hash(file_path)
+        final_stat = file_path.stat()
+        # Do not combine metadata from an old archive with the hash of a
+        # replacement. Ignore atime, which can change merely from reading.
+        if (
+            initial_stat.st_dev,
+            initial_stat.st_ino,
+            initial_stat.st_size,
+            initial_stat.st_mtime_ns,
+            initial_stat.st_ctime_ns,
+        ) != (
+            final_stat.st_dev,
+            final_stat.st_ino,
+            final_stat.st_size,
+            final_stat.st_mtime_ns,
+            final_stat.st_ctime_ns,
+        ):
+            raise RuntimeError(
+                f"Archive changed while reading package info: {file_path}"
+            )
+
         package.files = [
             {
                 "file": file_path.name,
-                "hash": "sha256:" + get_file_hash(file_path),
-                "size": file_path.stat().st_size,
+                "hash": "sha256:" + file_hash,
+                "size": final_stat.st_size,
             }
         ]
 
