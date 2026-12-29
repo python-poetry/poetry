@@ -4,6 +4,8 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from poetry.factory import Factory
+
 
 if TYPE_CHECKING:
     from cleo.testers.command_tester import CommandTester
@@ -134,3 +136,42 @@ def test_source_remove_error(name: str, tester: CommandTester) -> None:
     tester.execute(name)
     assert tester.io.fetch_error().strip() == f"Source with name {name} was not found."
     assert tester.status_code == 1
+
+
+def test_source_remove_preserves_another_removal(
+    command_tester_factory: CommandTesterFactory,
+    poetry_with_source: Poetry,
+    add_multiple_sources: None,
+    source_existing: Source,
+    source_one: Source,
+    source_two: Source,
+) -> None:
+    # Both commands have loaded the same project before either writes it.
+    other = Factory().create_poetry(poetry_with_source.file.path.parent)
+    assert other.get_sources() == [source_existing, source_one, source_two]
+    first = command_tester_factory("source remove", poetry=poetry_with_source)
+    assert first.execute(source_one.name) == 0
+
+    second = command_tester_factory("source remove", poetry=other)
+    assert second.execute(source_existing.name) == 0
+
+    other.pyproject.reload()
+    assert other.get_sources() == [source_two]
+
+
+def test_source_remove_revalidates_after_source_added(
+    command_tester_factory: CommandTesterFactory,
+    poetry_with_source: Poetry,
+    source_existing: Source,
+) -> None:
+    other = Factory().create_poetry(poetry_with_source.file.path.parent)
+    assert other.get_sources() == [source_existing]
+
+    add = command_tester_factory("source add", poetry=poetry_with_source)
+    assert add.execute("--priority=explicit PyPI") == 0
+    before = other.file.path.read_bytes()
+
+    remove = command_tester_factory("source remove", poetry=other)
+    assert remove.execute(source_existing.name) == 1
+    assert "Cannot remove source" in remove.io.fetch_error()
+    assert other.file.path.read_bytes() == before

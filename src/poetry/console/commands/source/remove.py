@@ -6,14 +6,14 @@ from typing import ClassVar
 from cleo.helpers import argument
 from tomlrt import AoT
 
-from poetry.console.commands.command import Command
+from poetry.console.commands.source.source_write_command import SourceWriteCommand
 
 
 if TYPE_CHECKING:
     from cleo.io.inputs.argument import Argument
 
 
-class SourceRemoveCommand(Command):
+class SourceRemoveCommand(SourceWriteCommand):
     name = "source remove"
     description = "Remove source configured for the project."
 
@@ -24,7 +24,7 @@ class SourceRemoveCommand(Command):
         ),
     ]
 
-    def handle(self) -> int:
+    def update_sources(self) -> int:
         from poetry.exceptions import PoetryError
         from poetry.factory import Factory
 
