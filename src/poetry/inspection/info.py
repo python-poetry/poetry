@@ -22,7 +22,9 @@ from poetry.core.pyproject.toml import PyProjectTOML
 from poetry.core.utils.helpers import parse_requires
 from poetry.core.version.markers import InvalidMarkerError
 from poetry.core.version.requirements import InvalidRequirementError
+from poetry.core.version.requirements import UnknownMarkerError
 
+from poetry.exceptions import UninterpretableRequirementError
 from poetry.utils.helpers import extractall
 from poetry.utils.isolated_build import IsolatedBuildBackendError
 from poetry.utils.isolated_build import isolated_builder
@@ -185,6 +187,12 @@ class PackageInfo:
                 )
                 req = req.split(";")[0]
                 dependency = Dependency.create_from_pep_508(req, relative_to=root_dir)
+            except UnknownMarkerError as e:
+                # Skipping the requirement would silently drop a dependency that may
+                # be required at runtime, so this package version is unusable.
+                raise UninterpretableRequirementError(
+                    req, f"{package.name}-{package.version}"
+                ) from e
             except InvalidRequirementError:
                 # Unable to parse requirement so we skip it
                 logger.warning(
