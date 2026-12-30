@@ -119,7 +119,7 @@ To remove a repository (repo is a short alias for repositories):
             value: str | dict[str, Any] | list[str]
 
             if m := re.match(
-                r"installer\.build-config-settings(\.([^.]+))?", self.argument("key")
+                r"installer\.build-config-settings(\.(.+))?", self.argument("key")
             ):
                 if not m.group(1):
                     if value := config.get("installer.build-config-settings"):
@@ -284,7 +284,7 @@ To remove a repository (repo is a short alias for repositories):
             return 0
 
         # handle build config settings
-        m = re.match(r"installer\.build-config-settings\.([^.]+)", self.argument("key"))
+        m = re.match(r"installer\.build-config-settings\.(.+)", self.argument("key"))
         if m:
             key = f"installer.build-config-settings.{canonicalize_name(m.group(1))}"
 
