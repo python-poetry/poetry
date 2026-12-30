@@ -33,6 +33,7 @@ from poetry.installation.operations import Update
 from poetry.installation.wheel_installer import WheelInstaller
 from poetry.repositories.repository_pool import RepositoryPool
 from poetry.utils.cache import ArtifactCache
+from poetry.utils.env import EnvCommandError
 from poetry.utils.env import MockEnv
 from poetry.vcs.git.backend import Git
 
@@ -2286,7 +2287,11 @@ def test_update_aborts_install_when_builtin_uninstall_fails(
     wheel_install.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    "output", [b"KeyboardInterrupt", b"ERROR: Operation cancelled by user"]
+)
 def test_update_propagates_pip_uninstall_interrupt(
+    output: bytes,
     config: Config,
     pool: RepositoryPool,
     io: BufferedIO,
@@ -2294,9 +2299,13 @@ def test_update_propagates_pip_uninstall_interrupt(
     mocker: MockerFixture,
     tmp_path: Path,
 ) -> None:
-    # pip path; pip uninstall is interrupted (-2). _install must surface
-    # that code without attempting the subsequent wheel install.
-    mocker.patch.object(Executor, "run_pip", return_value=-2)
+    run_pip = mocker.patch.object(
+        env,
+        "run_pip",
+        side_effect=EnvCommandError(
+            CalledProcessError(1, ["pip", "uninstall", "demo", "-y"], output=output)
+        ),
+    )
     wheel_install = mocker.patch.object(WheelInstaller, "install")
     fake_archive = tmp_path / "demo-2.0.0-py3-none-any.whl"
     fake_archive.write_bytes(b"")
@@ -2304,6 +2313,7 @@ def test_update_propagates_pip_uninstall_interrupt(
 
     executor = Executor(env, pool, config, io)
     assert executor._install(_make_update_op(tmp_path)) == -2
+    run_pip.assert_called_once_with("uninstall", "demo", "-y")
     wheel_install.assert_not_called()
 
 
