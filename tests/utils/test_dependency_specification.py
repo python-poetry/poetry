@@ -69,6 +69,9 @@ if TYPE_CHECKING:
         ("demo@^1.0.0", ({"name": "demo", "version": "^1.0.0"},)),
         ("demo@==1.0.0", ({"name": "demo", "version": "==1.0.0"},)),
         ("demo@!=1.0.0", ({"name": "demo", "version": "!=1.0.0"},)),
+        ("demo==1.0.*", ({"name": "demo", "version": "==1.0.*"},)),
+        ("demo!=1.0.*", ({"name": "demo", "version": "!=1.0.*"},)),
+        ("demo@1.*", ({"name": "demo", "version": "1.*"},)),
         ("demo@~1.0.0", ({"name": "demo", "version": "~1.0.0"},)),
         (
             "demo[a,b]@1.0.0",
@@ -184,3 +187,27 @@ def test_parse_dependency_specification(
         RequirementsParser(artifact_cache=artifact_cache).parse(requirement)
         in expected_variants
     )
+
+
+@pytest.mark.parametrize(
+    "requirement",
+    [
+        "demo>=1.0.*",
+        "demo>1.0.*",
+        "demo<=1.0.*",
+        "demo<1.0.*",
+        "demo~=1.0.*",
+        "demo@~1.*",
+        "demo@^1.*",
+        "demo>=.*",
+        "demo< .*",
+        "demo[extra] (>=1, < 2.*)",
+        "demo@>=1.*",
+    ],
+)
+def test_reject_invalid_wildcard(
+    requirement: str, artifact_cache: ArtifactCache
+) -> None:
+    parser = RequirementsParser(artifact_cache=artifact_cache)
+    with pytest.raises(ValueError, match=r"\.\* suffix can only be used with == or !="):
+        parser.parse(requirement)
