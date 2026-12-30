@@ -24,6 +24,7 @@ from poetry.factory import Factory
 from poetry.inspection.info import PackageInfo
 from poetry.installation.operations import Update
 from poetry.packages import DependencyPackage
+from poetry.packages.locker import Locker
 from poetry.puzzle import Solver
 from poetry.puzzle.exceptions import SolverProblemError
 from poetry.puzzle.provider import IncompatibleConstraintsError
@@ -5414,6 +5415,130 @@ def test_solver_does_not_fetch_locked_vcs_package_with_ref(
     solver.solve()
 
     spy.assert_not_called()
+
+
+@pytest.mark.parametrize("extras_required_by_root", [False, True])
+def test_solver_locked_vcs_package_required_with_and_without_extras(
+    package: ProjectPackage,
+    repo: Repository,
+    pool: RepositoryPool,
+    io: NullIO,
+    mocker: MockerFixture,
+    extras_required_by_root: bool,
+) -> None:
+    """
+    If the reference has moved since the last lock, the requirements with and
+    without extras must not be pinned to different revisions.
+    """
+    locked_revision = "123456"
+    demo_locked = Package(
+        "demo",
+        "0.1.2",
+        source_type="git",
+        source_url="https://github.com/demo/demo.git",
+        source_reference=DEFAULT_SOURCE_REF,
+        source_resolved_reference=locked_revision,
+    )
+    demo_locked.extras = {
+        canonicalize_name("foo"): [get_dependency("cleo", optional=True)]
+    }
+    demo_locked.add_dependency(Factory.create_dependency("pendulum", "*"))
+
+    demo_dependency = Factory.create_dependency(
+        "demo", {"git": "https://github.com/demo/demo.git"}
+    )
+    demo_foo_dependency = Factory.create_dependency(
+        "demo", {"git": "https://github.com/demo/demo.git", "extras": ["foo"]}
+    )
+
+    package.add_dependency(demo_dependency)
+    package.add_dependency(Factory.create_dependency("other", "*"))
+    other = get_package("other", "1.0")
+    (package if extras_required_by_root else other).add_dependency(demo_foo_dependency)
+
+    repo.add_package(other)
+    repo.add_package(get_package("pendulum", "2.0.3"))  # required by demo
+    repo.add_package(get_package("cleo", "1.0.0"))  # required by demo[foo]
+
+    solver = Solver(package, pool, [], [demo_locked], io)
+    fetch = mocker.spy(solver.provider, "_search_for_vcs")
+    ops = solver.solve().calculate_operations()
+
+    assert sorted(op.package.name for op in ops) == [
+        "cleo",
+        "demo",
+        "other",
+        "pendulum",
+    ]
+    demo = next(op.package for op in ops if op.package.name == "demo")
+    assert demo.source_resolved_reference == locked_revision
+    fetch.assert_not_called()
+
+
+def test_solver_adds_requirements_of_new_extra_of_locked_vcs_package(
+    package: ProjectPackage,
+    repo: Repository,
+    pool: RepositoryPool,
+    io: NullIO,
+    mocker: MockerFixture,
+    tmp_path: Path,
+) -> None:
+    """
+    The locked package only contains the requirements of the extras that were active
+    when locking. If one of them is shared with an extra that is requested later,
+    the other requirements of the new extra must not be left out.
+    """
+    url = "https://github.com/demo/demo.git"
+    revision = "1" * 40
+
+    def get_package_from_vcs(*_: Any, **__: Any) -> Package:
+        demo = PackageInfo(
+            name="demo",
+            version="1.0",
+            requires_dist=[
+                'shared ; extra == "foo" or extra == "bar"',
+                'only-bar ; extra == "bar"',
+            ],
+        ).to_package()
+        demo._source_type = "git"
+        demo._source_url = url
+        demo._source_reference = DEFAULT_SOURCE_REF
+        demo._source_resolved_reference = revision
+        return demo
+
+    mocker.patch(
+        "poetry.packages.direct_origin.DirectOrigin.get_package_from_vcs",
+        side_effect=get_package_from_vcs,
+    )
+    repo.add_package(get_package("shared", "1.0"))
+    repo.add_package(get_package("only-bar", "1.0"))
+
+    old_package = package.clone()
+    old_package.add_dependency(
+        Factory.create_dependency("demo", {"git": url, "extras": ["foo"]})
+    )
+    locker = Locker(tmp_path / "poetry.lock", {})
+    solved = Solver(old_package, pool, [], [], io).solve().get_solved_packages()
+    assert {p.name for p in solved} == {"demo", "shared"}
+    locker.set_lock_data(old_package, solved)
+
+    # The branch has moved since the last lock.
+    revision = "2" * 40
+    package.add_dependency(
+        Factory.create_dependency("demo", {"git": url, "extras": ["foo", "bar"]})
+    )
+    locked = locker.locked_repository().packages
+    solved = Solver(package, pool, [], locked, io).solve().get_solved_packages()
+
+    assert {p.name for p in solved} == {"demo", "shared", "only-bar"}
+    demo = next(p for p in solved if p.name == "demo")
+    assert demo.source_resolved_reference == "1" * 40
+
+    # Removing bar again must also remove its optional requirement.
+    locker.set_lock_data(package, solved)
+    locked = locker.locked_repository().packages
+    solved = Solver(old_package, pool, [], locked, io).solve().get_solved_packages()
+    assert {p.name for p in solved} == {"demo", "shared"}
 
 
 def test_solver_direct_origin_dependency_with_extras_requested_by_other_package(
