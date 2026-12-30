@@ -3797,6 +3797,32 @@ def test_solver_can_solve_with_legacy_repository_using_proper_dists(
     assert futures.python_versions == ">=2.6, <3"
 
 
+def test_solver_does_not_lock_wheels_for_unsupported_python_versions(
+    solver: Solver, repo: Repository, package: ProjectPackage
+) -> None:
+    package.python_versions = ">=3.10"
+    package.add_dependency(Factory.create_dependency("A", "*"))
+
+    package_a = get_package("A", "1.0")
+    package_a.files = [
+        {"file": "a-1.0.tar.gz", "hash": "sha256:1"},
+        {"file": "a-1.0-cp38-cp38-win_amd64.whl", "hash": "sha256:2"},
+        {"file": "a-1.0-cp38-abi3-win_amd64.whl", "hash": "sha256:3"},
+        {"file": "a-1.0-cp311-cp311-win_amd64.whl", "hash": "sha256:4"},
+        {"file": "a-1.0-py2-none-any.whl", "hash": "sha256:5"},
+    ]
+    repo.add_package(package_a)
+
+    transaction = solver.solve()
+
+    (solved_a,) = transaction.get_solved_packages()
+    assert [f["file"] for f in solved_a.files] == [
+        "a-1.0.tar.gz",
+        "a-1.0-cp38-abi3-win_amd64.whl",
+        "a-1.0-cp311-cp311-win_amd64.whl",
+    ]
+
+
 def test_solver_calculates_missing_hashes_of_solved_packages(
     package: ProjectPackage,
     io: NullIO,

@@ -39,6 +39,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from poetry.core.constraints.version import Version
+    from poetry.core.packages.package import PackageFile
     from pytest_mock import MockerFixture
 
     from poetry.repositories.legacy_repository import LegacyRepository
@@ -1130,6 +1131,40 @@ def test_complete_package_calculates_missing_hashes_for_comparison(
     provider.complete_package(DependencyPackage(package.to_dependency(), package))
 
     assert pool_refresh_spy.call_count == (1 if file_replaced else 0)
+
+
+def test_complete_package_no_refresh_for_wheels_of_unsupported_python_versions(
+    root: ProjectPackage,
+    release_info: PackageInfo,
+    mocker: MockerFixture,
+) -> None:
+    root.python_versions = ">=3.10"
+    repo = MockCachedRepository("repo")
+    pool = RepositoryPool()
+    pool.add_repository(repo)
+    provider = Provider(root, pool, NullIO())
+    pool_refresh_spy = mocker.spy(provider.pool, "refresh")
+
+    assert release_info.name is not None
+    assert release_info.version is not None
+    py2_wheel: PackageFile = {
+        "file": f"{release_info.name}-{release_info.version}-py2-none-any.whl",
+        "hash": "sha256:0",
+    }
+    package = Package(release_info.name, release_info.version)
+    # a lock file from before such wheels were dropped
+    package.files = [*release_info.files, py2_wheel]
+    repo._get_release_info = lambda name, version: {  # type: ignore[method-assign]
+        **release_info.asdict(),
+        "files": [*release_info.files, py2_wheel],
+    }
+
+    complete_package = provider.complete_package(
+        DependencyPackage(package.to_dependency(), package)
+    )
+
+    assert pool_refresh_spy.call_count == 0
+    assert complete_package.package.files == release_info.files
 
 
 def test_source_dependency_is_satisfied_by_direct_origin(

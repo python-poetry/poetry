@@ -34,6 +34,7 @@ from poetry.packages.direct_origin import DirectOrigin
 from poetry.packages.package_collection import PackageCollection
 from poetry.puzzle.exceptions import OverrideNeededError
 from poetry.repositories.repository_pool import Priority
+from poetry.utils.wheel import filter_files_by_python
 
 
 if TYPE_CHECKING:
@@ -577,13 +578,21 @@ class Provider:
                     package.version,
                     repository_name=dependency.source_name,
                 )
-            if package.files:
+            # Wheels that cannot be installed with any Python version the project
+            # supports are not locked. Lock files from before that still list them,
+            # so they are dropped on both sides before comparing.
+            python_constraint = self._package.python_constraint
+            pool_package.files = filter_files_by_python(
+                pool_package.files, python_constraint
+            )
+            locked_files = filter_files_by_python(package.files, python_constraint)
+            if locked_files:
                 # The hashes of files from indexes that do not provide them are
                 # only calculated when needed. They are needed for the comparison
                 # so that a file that has been replaced is detected.
                 self._pool.calculate_missing_hashes(pool_package)
-            if package.files and self._files_list_for_cmp(
-                package.files
+            if locked_files and self._files_list_for_cmp(
+                locked_files
             ) != self._files_list_for_cmp(pool_package.files):
                 # This happens if additional artifacts are uploaded later. Either our own cache
                 # is outdated or the lockfile has been created with an outdated cache.
