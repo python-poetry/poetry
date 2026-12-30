@@ -81,22 +81,40 @@ def _on_rm_error(
 
 
 def _on_rm_error(func: Callable[[str], None], path: str, exc_info: Any) -> None:
-    if not os.path.exists(path):
+    if not os.path.lexists(path):
         return
 
     # Removing an entry needs write permission on its parent directory, so make
     # sure the parent is writable while keeping its existing permission bits.
-    parent = os.path.dirname(path)
-    if parent and os.path.isdir(parent):
-        os.chmod(parent, os.stat(parent).st_mode | stat.S_IRWXU)
+    # A bare relative path has no dirname; its parent is the current directory.
+    parent = os.path.dirname(path) or os.curdir
+    parent_mode: int | None = None
+    if os.path.isdir(parent) and not os.path.islink(parent):
+        parent_mode = os.stat(parent).st_mode
+        try:
+            os.chmod(parent, parent_mode | stat.S_IRWXU)
+        except OSError:
+            # Not being able to change the parent must not stop the retry when
+            # the entry itself can still be made accessible.
+            parent_mode = None
 
-    mode = os.stat(path).st_mode
-    if stat.S_ISDIR(mode):
-        os.chmod(path, mode | stat.S_IRWXU)
-    else:
-        os.chmod(path, mode | stat.S_IWRITE)
+    try:
+        mode = os.lstat(path).st_mode
+        # Never chmod through a symlink: that would change the link target.
+        if not stat.S_ISLNK(mode):
+            if stat.S_ISDIR(mode):
+                os.chmod(path, mode | stat.S_IRWXU)
+            else:
+                os.chmod(path, mode | stat.S_IWRITE)
 
-    func(path)
+        func(path)
+    finally:
+        # A parent that survives removal must keep its original permissions.
+        if parent_mode is not None:
+            try:
+                os.chmod(parent, parent_mode)
+            except OSError:
+                pass
 
 
 def remove_directory(path: Path, force: bool = False) -> None:
