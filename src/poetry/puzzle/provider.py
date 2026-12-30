@@ -577,6 +577,11 @@ class Provider:
                     package.version,
                     repository_name=dependency.source_name,
                 )
+            if package.files:
+                # The hashes of files from indexes that do not provide them are
+                # only calculated when needed. They are needed for the comparison
+                # so that a file that has been replaced is detected.
+                self._pool.calculate_missing_hashes(pool_package)
             if package.files and self._files_list_for_cmp(
                 package.files
             ) != self._files_list_for_cmp(pool_package.files):

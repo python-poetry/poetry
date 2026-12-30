@@ -500,6 +500,8 @@ def test_get_package_retrieves_non_sha256_hashes(
     repo = legacy_repository
 
     package = repo.package("ipython", Version.parse("7.5.0"))
+    # the sha256 hashes the index does not provide are calculated later
+    repo.calculate_missing_hashes(package)
 
     expected: list[dict[str, Any]] = [
         {
@@ -534,6 +536,8 @@ def test_get_package_retrieves_non_sha256_hashes_mismatching_known_hash(
     repo = legacy_repository
 
     package = repo.package("ipython", Version.parse("5.7.0"))
+    # the sha256 hashes the index does not provide are calculated later
+    repo.calculate_missing_hashes(package)
 
     expected: list[dict[str, Any]] = [
         {
@@ -573,6 +577,9 @@ def test_get_package_retrieves_packages_with_no_hashes(
     repo = legacy_repository
 
     package = repo.package("jupyter", Version.parse("1.0.0"))
+    # the index provides no sha256 hash for some files, so it is calculated later
+    assert any("hash" not in f for f in package.files)
+    repo.calculate_missing_hashes(package)
 
     assert [
         {
@@ -584,6 +591,75 @@ def test_get_package_retrieves_packages_with_no_hashes(
             f"{package.name}-{package.version}.tar.gz",
         ]
     ] == package.files
+
+
+def test_calculated_hashes_are_stored_in_the_cache(
+    legacy_repository_html: TestLegacyRepository,
+    legacy_repository_url: str,
+    config: Config,
+    dist_hash_getter: DistributionHashGetter,
+    mocker: MockerFixture,
+) -> None:
+    from tests.repositories.fixtures.legacy import TestLegacyRepository
+
+    repo = TestLegacyRepository("legacy", legacy_repository_url, config=config)
+    repo.json = False
+    download = mocker.spy(repo, "_download")
+
+    package = repo.package("jupyter", Version.parse("1.0.0"))
+    assert [f.get("hash") for f in package.files] == [None]
+    # (the sdist is downloaded anyway to read its metadata)
+    download.reset_mock()
+
+    repo.calculate_missing_hashes(package)
+
+    expected_hash = f"sha256:{dist_hash_getter('jupyter-1.0.0.tar.gz').sha256}"
+    assert [f["hash"] for f in package.files] == [expected_hash]
+    assert download.call_count == 1
+
+    # A new repository instance (e.g. the next "poetry lock")
+    # finds the hash in the cache and does not download the file again.
+    other_repo = TestLegacyRepository("legacy", legacy_repository_url, config=config)
+    other_repo.json = False
+    other_download = mocker.spy(other_repo, "_download")
+
+    other_package = other_repo.package("jupyter", Version.parse("1.0.0"))
+    other_repo.calculate_missing_hashes(other_package)
+
+    assert [f["hash"] for f in other_package.files] == [expected_hash]
+    other_download.assert_not_called()
+
+
+def test_calculate_missing_hashes_downloads_each_file_once(
+    legacy_repository: TestLegacyRepository, mocker: MockerFixture
+) -> None:
+    repo = legacy_repository
+    download = mocker.spy(repo, "_download")
+
+    package = repo.package("jupyter", Version.parse("1.0.0"))
+    clone = package.clone()
+    download.reset_mock()
+
+    repo.calculate_missing_hashes(package)
+    repo.calculate_missing_hashes(clone)
+
+    assert package.files == clone.files
+    assert download.call_count == 1
+
+
+def test_calculate_missing_hashes_falls_back_to_known_hash(
+    legacy_repository_html: TestLegacyRepository, mocker: MockerFixture
+) -> None:
+    # In the HTML index, this file only has an md5 hash.
+    repo = legacy_repository_html
+    package = repo.package("ipython", Version.parse("5.7.0"))
+    mocker.patch.object(repo, "calculate_sha256", return_value=None)
+
+    repo.calculate_missing_hashes(package)
+
+    # The md5 hash from the index is used if the sha256 cannot be calculated.
+    hashes = {f["file"]: f["hash"] for f in package.files}
+    assert hashes["ipython-5.7.0-py2-none-any.whl"].startswith("md5:")
 
 
 @pytest.mark.parametrize(

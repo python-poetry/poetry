@@ -117,6 +117,9 @@ class Solver:
         self._pool.log_age_filtered_versions(level="info", reset=True)
 
         for p in packages:
+            # Only the hashes of the files that end up in the lock file
+            # are calculated, not those of every candidate the solver tried.
+            self._pool.calculate_missing_hashes(p)
             if p.yanked:
                 message = (
                     f"The locked version {p.pretty_version} for {p.pretty_name} is a"

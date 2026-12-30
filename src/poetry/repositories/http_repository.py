@@ -13,6 +13,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
 from typing import Any
+from typing import cast
 
 import requests
 import requests.adapters
@@ -78,6 +79,7 @@ class HTTPRepository(CachedRepository):
         self._authenticator.add_repository(name, url)
         self.get_page = functools.cache(self._get_page)
         self._find_packages = functools.cache(self._find_packages_uncached)  # type: ignore[method-assign]
+        self._calculated_hashes: dict[str, str] = {}
 
         self._lazy_wheel = config.get("solver.lazy-wheel", True)
         self._max_retries = config.get("requests.max-retries", 0)
@@ -450,54 +452,31 @@ class HTTPRepository(CachedRepository):
                 f' "{data.version}"'
             )
 
-        files: list[PackageFile] = []
+        files: list[dict[str, Any]] = []
         for link in links:
             if link.yanked and not data.yanked:
                 # drop yanked files unless the entire release is yanked
                 continue
 
-            file_hash: str | None
+            file: dict[str, Any] = {
+                "file": link.filename,
+                "url": link.url_without_fragment,
+            }
             for hash_name in ("sha512", "sha384", "sha256"):
                 if hash_name in link.hashes:
-                    file_hash = f"{hash_name}:{link.hashes[hash_name]}"
+                    file["hash"] = f"{hash_name}:{link.hashes[hash_name]}"
                     break
-            else:
-                file_hash = self.calculate_sha256(link)
+            # Otherwise, the hash is calculated later, when it is needed,
+            # so that files that are never locked are not downloaded.
+            # See calculate_missing_hashes().
+            if link.size is not None:
+                file["size"] = link.size
+            if link.upload_time_isoformat is not None:
+                file["upload_time"] = link.upload_time_isoformat
+            files.append(file)
 
-            if file_hash is None and (
-                hash_type := get_highest_priority_hash_type(link.hashes, link.filename)
-            ):
-                file_hash = f"{hash_type}:{link.hashes[hash_type]}"
-
-            if file_hash is None:
-                # Is that even possible?
-                # Before introducing this warning and ignoring the file,
-                # null hashes would have been written to the lockfile,
-                # which should have been failed in the Chooser at latest.
-                self._log(
-                    f"Failed to determine hash of {link.url}. Skipping file.",
-                    level="warning",
-                )
-            else:
-                files.append(
-                    {
-                        "file": link.filename,
-                        "hash": file_hash,
-                        "url": link.url_without_fragment,
-                    }
-                )
-                if link.size is not None:
-                    files[-1]["size"] = link.size
-                if link.upload_time_isoformat is not None:
-                    files[-1]["upload_time"] = link.upload_time_isoformat
-
-        if not files:
-            raise PackageNotFoundError(
-                f'Could not determine a hash for any distribution link of package: "{data.name}" version:'
-                f' "{data.version}"'
-            )
-
-        data.files = files
+        # Files without a hash are completed by calculate_missing_hashes().
+        data.files = cast("list[PackageFile]", files)
 
         # drop yanked files unless the entire release is yanked
         info = self._get_info_from_links(links, ignore_yanked=not data.yanked)
@@ -507,6 +486,54 @@ class HTTPRepository(CachedRepository):
         data.requires_python = info.requires_python
 
         return data.asdict()
+
+    def calculate_missing_hashes(self, package: Package) -> None:
+        """
+        Calculate the hashes of the package's files that the index does not provide.
+
+        The hashes are stored in the release cache, so that each file is only
+        downloaded once. Files whose hash cannot be determined are dropped.
+        """
+        if all("hash" in f for f in package.files):
+            return
+
+        links = {link.filename: link for link in self.find_links_for_package(package)}
+        files: list[PackageFile] = []
+        for f in package.files:
+            if "hash" not in f:
+                file_hash = None
+                if link := links.get(f["file"]):
+                    file_hash = self._calculated_hashes.get(link.url)
+                    if file_hash is None:
+                        file_hash = self._calculate_hash(link)
+                        if file_hash is not None:
+                            self._calculated_hashes[link.url] = file_hash
+                if file_hash is None:
+                    self._log(
+                        f"Failed to determine hash of {f.get('url', f['file'])}."
+                        " Skipping file.",
+                        level="warning",
+                    )
+                    continue
+                f = {**f, "hash": file_hash}
+            files.append(f)
+
+        if not files:
+            raise PackageNotFoundError(
+                "Could not determine a hash for any distribution link of package:"
+                f' "{package.name}" version: "{package.version}"'
+            )
+
+        package.files = files
+        self._store_calculated_hashes(package.name, package.version, files)
+
+    def _calculate_hash(self, link: Link) -> str | None:
+        file_hash = self.calculate_sha256(link)
+        if file_hash is None and (
+            hash_type := get_highest_priority_hash_type(link.hashes, link.filename)
+        ):
+            file_hash = f"{hash_type}:{link.hashes[hash_type]}"
+        return file_hash
 
     def calculate_sha256(self, link: Link) -> str | None:
         with self._downloaded_file(link) as filepath:

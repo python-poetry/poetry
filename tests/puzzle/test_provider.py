@@ -41,6 +41,8 @@ if TYPE_CHECKING:
     from poetry.core.constraints.version import Version
     from pytest_mock import MockerFixture
 
+    from poetry.repositories.legacy_repository import LegacyRepository
+    from tests.types import DistributionHashGetter
     from tests.types import FixtureDirGetter
 
 
@@ -1097,6 +1099,37 @@ def test_complete_package_no_refresh_on_url_size_upload_info(
     assert len(complete_package.package.files) == 2
     assert "url" in complete_package.package.files[0]
     assert pool_refresh_spy.call_count == 0
+
+
+@pytest.mark.parametrize("file_replaced", [False, True])
+def test_complete_package_calculates_missing_hashes_for_comparison(
+    root: ProjectPackage,
+    legacy_repository_html: LegacyRepository,
+    dist_hash_getter: DistributionHashGetter,
+    mocker: MockerFixture,
+    file_replaced: bool,
+) -> None:
+    repo = legacy_repository_html
+    pool = RepositoryPool([repo])
+    provider = Provider(root, pool, NullIO())
+    pool_refresh_spy = mocker.spy(provider.pool, "refresh")
+
+    # The index only provides an md5 hash for this file,
+    # so the sha256 in the lock file has to be calculated for the comparison.
+    sha256 = dist_hash_getter("demo-0.1.0.tar.gz").sha256
+    locked_hash = f"sha256:{'0' * 64 if file_replaced else sha256}"
+    package = Package(
+        "demo",
+        "0.1.0",
+        source_type="legacy",
+        source_url=repo.url,
+        source_reference=repo.name,
+    )
+    package.files = [{"file": "demo-0.1.0.tar.gz", "hash": locked_hash}]
+
+    provider.complete_package(DependencyPackage(package.to_dependency(), package))
+
+    assert pool_refresh_spy.call_count == (1 if file_replaced else 0)
 
 
 def test_source_dependency_is_satisfied_by_direct_origin(
