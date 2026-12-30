@@ -276,6 +276,10 @@ class Env(ABC):
             self.paths["usersite"] = str(usersite)
 
         # clear cached properties using the env paths
+        self._purelib = None
+        self._platlib = None
+        self._site_packages = None
+        self._script_dirs = None
         self.__dict__.pop("fallbacks", None)
         self.__dict__.pop("scheme_dict", None)
 
