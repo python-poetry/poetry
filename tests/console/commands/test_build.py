@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import shutil
+import sys
 import tarfile
 
+from textwrap import dedent
 from typing import TYPE_CHECKING
 
 import pytest
@@ -26,6 +28,7 @@ if TYPE_CHECKING:
     from pytest_mock import MockerFixture
 
     from poetry.poetry import Poetry
+    from poetry.utils.env import SystemEnv
     from poetry.utils.env import VirtualEnv
     from tests.types import CommandTesterFactory
     from tests.types import FixtureDirGetter
@@ -302,3 +305,52 @@ def test_build_handler_build_isolated(
     handler.build(BuildOptions(clean=True, formats=["wheel"], output="dist"))
 
     assert mock_builder.build.call_count == 1
+
+
+def test_build_with_local_backend_writes_to_project_output(
+    tmp_path: Path,
+    current_env: SystemEnv,
+    command_tester_factory: CommandTesterFactory,
+) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "pyproject.toml").write_text(
+        dedent("""\
+            [project]
+            name = "example"
+            version = "1.0.0"
+
+            [build-system]
+            requires = []
+            build-backend = "example_backend"
+            backend-path = ["."]
+        """),
+        encoding="utf-8",
+    )
+    (project / "example_backend.py").write_text(
+        dedent("""\
+            import sys
+            from pathlib import Path
+
+            def build_wheel(wheel_directory, config_settings=None, metadata_directory=None):
+                assert sys.prefix != sys.base_prefix
+                filename = "example-1.0.0-py3-none-any.whl"
+                (Path(wheel_directory) / filename).write_text(sys.prefix, encoding="utf-8")
+                return filename
+        """),
+        encoding="utf-8",
+    )
+    output = project / "artifacts"
+    output.mkdir()
+    (output / "stale").touch()
+    tester = command_tester_factory(
+        "build", Factory().create_poetry(project), environment=current_env
+    )
+
+    assert tester.execute("--format wheel --output artifacts --clean") == 0
+
+    assert sorted(path.name for path in output.iterdir()) == [
+        "example-1.0.0-py3-none-any.whl"
+    ]
+    wheel = output / "example-1.0.0-py3-none-any.whl"
+    assert wheel.read_text(encoding="utf-8") != sys.prefix
