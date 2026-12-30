@@ -94,13 +94,13 @@ class Locker:
         """
         Checks whether the lock file is still up to date with the current hash.
         """
-        stale, _ = self.get_pyproject_issues()
+        stale, _, _ = self.get_pyproject_issues()
         return not stale
 
     def get_pyproject_issues(
         self, *, include_directories: bool = False
-    ) -> tuple[list[Path], list[Path]]:
-        """Return changed manifests and those missing a baseline hash."""
+    ) -> tuple[list[Path], list[Path], list[Path]]:
+        """Return changed manifests, missing hashes and non-static projects."""
         with self.lock.open("rb") as f:
             lock = tomllib.load(f)
 
@@ -109,9 +109,10 @@ class Locker:
             stale.append(Path("pyproject.toml"))
 
         if not include_directories:
-            return stale, []
+            return stale, [], []
 
         unverified = []
+        non_static = []
         for package in lock.get("package", []):
             source = package.get("source", {})
             if source.get("type") != "directory":
@@ -124,12 +125,14 @@ class Locker:
                 # The dependency may not be mounted or readable in this environment.
                 continue
             reference = source.get("resolved_reference")
-            if not reference and current is not None:
+            if not reference and current is None:
+                non_static.append(directory)
+            elif not reference:
                 unverified.append(directory / "pyproject.toml")
-            elif reference and current != reference:
+            elif current != reference:
                 stale.append(directory / "pyproject.toml")
 
-        return stale, unverified
+        return stale, unverified, non_static
 
     def _is_root_fresh(self, metadata: dict[str, Any]) -> bool:
         if "content-hash" in metadata:
@@ -372,11 +375,19 @@ class Locker:
 
     @classmethod
     def get_directory_content_hash(cls, directory: Path) -> str | None:
-        """Return None for a readable manifest without static project tables."""
+        """Return None if the manifest cannot describe the requirements statically."""
         manifest = directory / "pyproject.toml"
         try:
             with manifest.open("rb") as f:
                 data = tomllib.load(f)
+        except FileNotFoundError:
+            # A setuptools project may have no manifest. Distinguish that
+            # from an unmounted dependency without executing any build code.
+            if (directory / "setup.py").is_file() or (
+                directory / "setup.cfg"
+            ).is_file():
+                return None
+            raise
         except tomllib.TOMLDecodeError as e:
             raise RuntimeError(f"Unable to read {manifest} ({e}).") from e
 
@@ -385,6 +396,19 @@ class Locker:
         project = data.get("project", {})
         poetry = data.get("tool", {}).get("poetry", {})
         if not project and not poetry:
+            return None
+
+        # Poetry projects can declare dynamic metadata in [project] while
+        # providing the actual requirements in [tool.poetry].
+        dynamic = project.get("dynamic", [])
+        if (
+            ("dependencies" in dynamic and "dependencies" not in poetry)
+            or ("optional-dependencies" in dynamic and "extras" not in poetry)
+            or (
+                "requires-python" in dynamic
+                and "python" not in poetry.get("dependencies", {})
+            )
+        ):
             return None
 
         relevant = {

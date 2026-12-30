@@ -341,6 +341,9 @@ local = { path = "../local" }
     tester = command_tester_factory("check", poetry=poetry)
     manifest.write_text(content + 'description = "Edited"\n', encoding="utf-8")
     assert tester.execute("--lock") == 0
+    if section == "project":
+        manifest.write_text(content + 'dynamic = ["classifiers"]\n', encoding="utf-8")
+        assert tester.execute("--lock --strict") == 0
 
     manifest.write_text(content + requirement, encoding="utf-8")
     # Rewriting an existing package without resolving it must preserve its
@@ -362,6 +365,56 @@ local = { path = "../local" }
 
     directory.rename(tmp_path / "unmounted")
     assert tester.execute("--lock") == 0
+
+
+@pytest.mark.parametrize(
+    ("filename", "content"),
+    [
+        ("setup.py", 'raise AssertionError("must not run setup.py")'),
+        ("setup.cfg", "[metadata]\nname = local"),
+        ("pyproject.toml", "[build-system]\nrequires = []"),
+        ("pyproject.toml", '[project]\nname = "local"\ndynamic = ["dependencies"]'),
+        (
+            "pyproject.toml",
+            '[project]\nname = "local"\ndynamic = ["optional-dependencies"]',
+        ),
+        ("pyproject.toml", '[project]\nname = "local"\ndynamic = ["requires-python"]'),
+    ],
+)
+def test_check_lock_warns_for_non_static_requirements(
+    command_tester_factory: CommandTesterFactory,
+    project_factory: ProjectFactory,
+    tmp_path: Path,
+    filename: str,
+    content: str,
+) -> None:
+    directory = tmp_path / "local"
+    directory.mkdir()
+    (directory / filename).write_text(content, encoding="utf-8")
+    poetry = project_factory(
+        name="root",
+        pyproject_content='[project]\nname = "root"\nversion = "1.0"\n',
+        use_test_locker=False,
+    )
+    assert command_tester_factory("lock", poetry=poetry).execute() == 0
+    lock = TOMLFile(poetry.locker.lock)
+    data = lock.read()
+    data["package"] = [
+        {
+            "name": "local",
+            "version": "1.0",
+            "source": {"type": "directory", "url": "../local"},
+        }
+    ]
+    lock.write(data)
+
+    tester = command_tester_factory("check", poetry=poetry)
+    assert tester.execute("--strict") == 0
+    assert tester.execute("--lock") == 0
+    assert (
+        "Warning: Cannot verify the requirements of ../local" in tester.io.fetch_error()
+    )
+    assert tester.execute("--lock --strict") == 1
 
 
 def test_check_does_not_error_on_pypi_reference(
