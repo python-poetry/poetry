@@ -205,6 +205,31 @@ def test_info(repo_mock: Repo) -> None:
             "../../other-repo",
             "git@github.com:/other-repo",
         ),
+        # The separator of a bracketed IPv6 host is the colon after "]",
+        # not a colon inside the address.
+        (
+            "git@[2001:db8::1]:org/repo.git/",
+            "../../other-repo",
+            "git@[2001:db8::1]:other-repo",
+        ),
+        # Without a username the host is not a URL scheme.
+        (
+            "github.com:/org/repo.git/",
+            "../../../other-repo",
+            "github.com:/other-repo",
+        ),
+        # "?" and "#" are literal path characters in an scp-like address,
+        # not query/fragment markers.
+        (
+            "git@github.com:org/repo?x/",
+            "./other-repo",
+            "git@github.com:org/repo?x/other-repo",
+        ),
+        (
+            "git@github.com:org/repo#x/",
+            "./other-repo",
+            "git@github.com:org/repo#x/other-repo",
+        ),
     ],
 )
 def test_urlpathjoin(url: str, path: str, expected_result: str) -> None:

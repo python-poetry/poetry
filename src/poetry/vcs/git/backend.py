@@ -767,18 +767,45 @@ def urlpathjoin(base: str, path: str) -> str:
 
     See: https://github.com/python-poetry/poetry/issues/6499#issuecomment-1564712609
     """
+    # An scp-like SSH address such as "git@github.com:org/repo.git" is not a
+    # URL, so urlparse() must not see it: it would put the host in the path
+    # (or, without a username, mistake the host for a scheme), split a
+    # bracketed IPv6 host at its first colon, and treat "?" or "#" in the
+    # path as query/fragment markers. Joining a relative path that climbs
+    # past the first path segment (e.g. "../../other") would then drop the
+    # host entirely. Detect the "[user@]host:" prefix first -- for an IPv6
+    # host the separator is the colon after the closing bracket -- keep it
+    # aside, and join only the literal path after it, as git resolves it.
+    if "://" not in base:
+        bracket = base.find("]:")
+        if bracket != -1 and "/" not in base[:bracket]:
+            separator = bracket + 1
+        else:
+            colon, slash = base.find(":"), base.find("/")
+            separator = colon if 0 < colon and (slash == -1 or colon < slash) else -1
+        if separator > 0:
+            prefix, rest = base[:separator], base[separator + 1 :]
+            if not path:
+                return base
+            if path.startswith("/"):
+                segments: list[str] = []
+            else:
+                segments = [segment for segment in rest.split("/") if segment]
+                if not rest.endswith("/"):
+                    segments = segments[:-1]
+            for segment in path.split("/"):
+                if segment == "..":
+                    if segments:
+                        segments.pop()
+                elif segment and segment != ".":
+                    segments.append(segment)
+            joined = "/".join(segments)
+            if path.endswith(("/", "/.", "/..")) and joined:
+                joined += "/"
+            if rest.startswith("/") or path.startswith("/"):
+                joined = f"/{joined}"
+            return f"{prefix}:{joined}"
     parsed_base = urlparse(base)
-    if not parsed_base.scheme and ":" in parsed_base.path.split("/", 1)[0]:
-        # An scp-like SSH address such as "git@github.com:org/repo.git" has no
-        # scheme, so urlparse() puts the host in the path. Joining a relative
-        # path that climbs past the first path segment (e.g. "../../other")
-        # would then drop the host entirely. Keep the "host:" prefix aside
-        # and join only the part after it, as git itself resolves it.
-        prefix, _, rest = parsed_base.path.partition(":")
-        joined = urljoin(f"/{rest.lstrip('/')}", path)
-        if not rest.startswith("/") and not path.startswith("/"):
-            joined = joined.lstrip("/")
-        return f"{prefix}:{joined}"
     new = parsed_base._replace(
         path=urljoin(parsed_base.path, path), params="", query="", fragment=""
     )
