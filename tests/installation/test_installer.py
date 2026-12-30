@@ -907,6 +907,123 @@ def test_run_whitelist_remove(
     assert installer.executor.removals_count == 1
 
 
+def test_remove_directory_dependency(
+    installer: Installer,
+    locker: Locker,
+    installed: CustomInstalledRepository,
+    fixture_dir: FixtureDirGetter,
+) -> None:
+    root = fixture_dir("old_lock_path_dependency")
+    locker.set_lock_path(root)
+    locker.locked().mock_lock_data(TOMLFile(root / "poetry.lock").read())
+    quix = locker.locked_repository().packages[0]
+    installed.add_package(quix)
+
+    installer.update().whitelist(["quix"])
+    assert installer.run() == 0
+    assert isinstance(installer.executor, TestExecutor)
+    assert installer.executor.removals == [quix]
+
+
+@pytest.mark.parametrize("update", [False, True])
+def test_partial_update_refreshes_transitive_directory_dependencies(
+    installer: Installer,
+    locker: Locker,
+    repo: Repository,
+    package: ProjectPackage,
+    fixture_dir: FixtureDirGetter,
+    update: bool,
+) -> None:
+    """A nested directory gained a dependency without changing version (#5111)."""
+    root = fixture_dir("directory")
+    package.root_dir = root
+    locker.set_lock_path(root)
+    package.add_dependency(
+        Factory.create_dependency(
+            "project-with-transitive-directory-dependencies",
+            {"path": "project_with_transitive_directory_dependencies"},
+            root_dir=root,
+        )
+    )
+    repo.add_package(get_package("pendulum", "1.4.4"))
+
+    data = dict(fixture("with-directory-dependency-poetry-transitive"))
+    inner = "inner-directory-project"
+    data["package"] = [p for p in data["package"] if p["name"] != inner]
+    for p in data["package"]:
+        if p["name"] == "project-with-transitive-file-dependencies":
+            del p["dependencies"][inner]
+    locker.locked().mock_lock_data(data)
+
+    if update:
+        package.add_dependency(get_dependency("other"))
+        repo.add_package(get_package("other", "1.0"))
+        installer.update().whitelist(["other"])
+
+    assert installer.run() == 0
+    assert isinstance(installer.executor, TestExecutor)
+    assert (inner in {p.name for p in installer.executor.installations}) is update
+    if update:
+        assert inner in {p["name"] for p in locker.written_data["package"]}
+
+
+@pytest.mark.parametrize("refresh", [False, True])
+def test_refreshing_directory_keeps_same_name_index_package_locked(
+    installer: Installer,
+    locker: Locker,
+    repo: Repository,
+    package: ProjectPackage,
+    fixture_dir: FixtureDirGetter,
+    refresh: bool,
+) -> None:
+    root = fixture_dir("old_lock_path_dependency")
+    package.root_dir = root
+    package.python_versions = "^3.8"
+    locker.set_lock_path(root)
+    package.add_dependency(
+        Factory.create_dependency(
+            "quix",
+            {"path": "quix", "markers": "sys_platform == 'other'"},
+            root_dir=root,
+        )
+    )
+    package.add_dependency(
+        Factory.create_dependency(
+            "quix", {"version": ">=1", "markers": "sys_platform != 'other'"}
+        )
+    )
+    repo.add_package(get_package("sampleproject", "1.3.1"))
+    repo.add_package(get_package("quix", "1.0"))
+    repo.add_package(get_package("quix", "2.1"))
+    data = TOMLFile(root / "poetry.lock").read()
+    data["package"].append(
+        {
+            "name": "quix",
+            "version": "1.0",
+            "optional": False,
+            "python-versions": "*",
+            "files": [],
+        }
+    )
+    locker.locked().mock_lock_data(data)
+
+    if refresh:
+        installer.lock(update=False)
+    else:
+        package.add_dependency(get_dependency("other"))
+        repo.add_package(get_package("other", "1.0"))
+        installer.update().whitelist(["other"])
+
+    assert installer.run() == 0
+    locked = locker.written_data["package"]
+    assert "sampleproject" in {p["name"] for p in locked}
+    assert {p["version"] for p in locked if p["name"] == "quix"} == {"1.2.3", "1.0"}
+    if not refresh:
+        assert isinstance(installer.executor, TestExecutor)
+        quix = next(p for p in installer.executor.installations if p.name == "quix")
+        assert quix.source_type is None
+
+
 def test_add_with_sub_dependencies(
     installer: Installer, locker: Locker, repo: Repository, package: ProjectPackage
 ) -> None:
