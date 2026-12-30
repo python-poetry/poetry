@@ -9,7 +9,7 @@ from cleo.io.null_io import NullIO
 from tomlrt import AoT
 
 from poetry.config.source import Source
-from poetry.console.commands.command import Command
+from poetry.console.commands.source.source_write_command import SourceWriteCommand
 from poetry.repositories.repository_pool import Priority
 
 
@@ -18,7 +18,7 @@ if TYPE_CHECKING:
     from cleo.io.inputs.option import Option
 
 
-class SourceAddCommand(Command):
+class SourceAddCommand(SourceWriteCommand):
     name = "source add"
     description = "Add source configuration for project."
 
@@ -47,7 +47,7 @@ class SourceAddCommand(Command):
         ),
     ]
 
-    def handle(self) -> int:
+    def update_sources(self) -> int:
         from poetry.factory import Factory
 
         name: str = self.argument("name")
