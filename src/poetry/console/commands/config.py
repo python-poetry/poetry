@@ -6,7 +6,6 @@ import re
 from typing import TYPE_CHECKING
 from typing import Any
 from typing import ClassVar
-from typing import cast
 
 from cleo.helpers import argument
 from cleo.helpers import option
@@ -139,9 +138,7 @@ To remove a repository (repo is a short alias for repositories):
                 return 0
             elif m := re.match(repo_regex, self.argument("key")):
                 if not m.group(1):
-                    value = {}
-                    if config.get("repositories") is not None:
-                        value = config.get("repositories")
+                    value = config.get("repositories", {})
                 else:
                     repo_name = m.group(1)
                     repo = config.get(["repositories", repo_name])
@@ -337,7 +334,6 @@ To remove a repository (repo is a short alias for repositories):
     def _list_configuration(
         self, config: dict[str, Any], raw: dict[str, Any], k: str = ""
     ) -> None:
-        orig_k = k
         for key, value in sorted(config.items()):
             if k + key in self.LIST_PROHIBITED_SETTINGS:
                 continue
@@ -345,11 +341,9 @@ To remove a repository (repo is a short alias for repositories):
             raw_val = raw.get(key)
 
             if isinstance(value, dict):
-                k += f"{key}."
-                raw_val = cast("dict[str, Any]", raw_val)
-                self._list_configuration(value, raw_val, k=k)
-                k = orig_k
-
+                self._list_configuration(
+                    value, raw_val if isinstance(raw_val, dict) else {}, k=f"{k}{key}."
+                )
                 continue
             elif isinstance(value, list):
                 value = ", ".join(
@@ -357,9 +351,11 @@ To remove a repository (repo is a short alias for repositories):
                 )
                 value = f"[{value}]"
 
-            if k.startswith("repositories."):
-                message = f"<c1>{k + key}</c1> = <c2>{json.dumps(raw_val)}</c2>"
-            elif isinstance(raw_val, str) and raw_val != value:
+            if (
+                not k.startswith("repositories.")
+                and isinstance(raw_val, str)
+                and raw_val != value
+            ):
                 message = (
                     f"<c1>{k + key}</c1> = <c2>{json.dumps(raw_val)}</c2>  # {value}"
                 )
