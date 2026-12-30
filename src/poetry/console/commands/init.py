@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 from typing import Any
 from typing import ClassVar
 
+from cleo.formatters.formatter import Formatter
 from cleo.helpers import option
 from packaging.utils import canonicalize_name
 from tomlrt import Table
@@ -28,6 +29,15 @@ if TYPE_CHECKING:
 
 Requirements = dict[str, str | Mapping[str, Any]]
 
+AUTHOR_FORMAT = "John Smith <john@example.com>"
+AUTHOR_PATTERN = re.compile(r"^(?P<name>[^<>\r\n]+?)\s*(?:<(?P<email>[^<>\r\n]*)>)?$")
+# Deliberately no looser than the "email" format of the pyproject schema,
+# so that an accepted author never produces a file "poetry check" rejects.
+_EMAIL_ATOM = r"[^\s@<>,;.]+"
+AUTHOR_EMAIL_PATTERN = re.compile(
+    rf"^{_EMAIL_ATOM}(?:\.{_EMAIL_ATOM})*@{_EMAIL_ATOM}(?:\.{_EMAIL_ATOM})+$"
+)
+
 
 class InitCommand(Command):
     name = "init"
@@ -38,7 +48,13 @@ class InitCommand(Command):
     options: ClassVar[list[Option]] = [
         option("name", None, "Name of the package.", flag=False),
         option("description", None, "Description of the package.", flag=False),
-        option("author", None, "Author name of the package.", flag=False),
+        option(
+            "author",
+            None,
+            f"Author of the package, in the format: {AUTHOR_FORMAT}.",
+            flag=False,
+            multiple=True,
+        ),
         option("python", None, "Compatible Python versions.", flag=False),
         option(
             "dependency",
@@ -90,8 +106,6 @@ The <c1>init</c1> command creates a basic <comment>pyproject.toml</> file in the
         readme_format: str = "md",
         allow_layout_creation_on_empty: bool = False,
     ) -> int:
-        from poetry.core.vcs.git import GitConfig
-
         from poetry.config.config import Config
         from poetry.layouts import layout
         from poetry.pyproject.toml import PyProjectTOML
@@ -115,7 +129,23 @@ The <c1>init</c1> command creates a basic <comment>pyproject.toml</> file in the
                 )
                 return 1
 
-        vcs_config = GitConfig()
+        # Authors are validated before anything is asked or created, so that an
+        # invalid --author never leaves a half-initialized project behind.
+        authors: list[str] = []
+        for value in self.option("author"):
+            try:
+                authors.append(self._normalize_author(value))
+            except ValueError as e:
+                message = f"--author '{value}': {e}"
+                if value.count("<") > 1:
+                    message += ". Use --author once per author to add several."
+                self.line_error(f"<error>{Formatter.escape(message)}</error>")
+                return 1
+
+        if not authors:
+            default_author = self._default_author()
+            if default_author:
+                authors.append(default_author)
 
         if is_interactive:
             self.line("")
@@ -147,21 +177,21 @@ The <c1>init</c1> command creates a basic <comment>pyproject.toml</> file in the
         if not description and is_interactive:
             description = self.ask(self.create_question("Description []: ", default=""))
 
-        author = self.option("author")
-        if not author and vcs_config.get("user.name"):
-            author = vcs_config["user.name"]
-            author_email = vcs_config.get("user.email")
-            if author_email:
-                author += f" <{author_email}>"
-
-        if is_interactive:
-            question = self.create_question(
-                f"Author [<comment>{author}</comment>, n to skip]: ", default=author
+        # The prompt edits a single author, so it is not shown when several
+        # were given on the command line.
+        if is_interactive and len(authors) <= 1:
+            default_author = authors[0] if authors else None
+            hint = (
+                f"<comment>{default_author}</comment>, n to skip"
+                if default_author
+                else "n to skip"
             )
-            question.set_validator(lambda v: self._validate_author(v, author))
+            question = self.create_question(
+                f"Author [{hint}]: ", default=default_author
+            )
+            question.set_validator(lambda v: self._validate_author(v, default_author))
             author = self.ask(question)
-
-        authors = [author] if author else []
+            authors = [author] if author else []
 
         license_name = self.option("license")
         if not license_name and is_interactive:
@@ -252,6 +282,13 @@ The <c1>init</c1> command creates a basic <comment>pyproject.toml</> file in the
             layout_.create(project_path, with_pyproject=False)
 
         content = layout_.generate_project_content(project_path)
+        # The layout writes a single author, the remaining ones are added here.
+        for extra_author in authors[1:]:
+            name, email = self._parse_author(extra_author)
+            content["project"]["authors"].append(
+                {"name": name, "email": email} if email else {"name": name}
+            )
+
         for section, value in content.items():
             if section == "tool":
                 # Preserve existing entries in the shared [tool] namespace.
@@ -520,23 +557,68 @@ The <c1>init</c1> command creates a basic <comment>pyproject.toml</> file in the
         return canonicalize_name(sanitized) if sanitized else name.lower()
 
     @staticmethod
-    def _validate_author(author: str, default: str) -> str | None:
+    def _parse_author(author: str) -> tuple[str, str | None]:
+        """
+        Split a single author into its name and its optional email.
+
+        The name is mandatory and the email, if any, has to be a plausible
+        address: anything else, including several authors in one string,
+        is rejected.
+        """
         from poetry.core.utils.helpers import combine_unicode
-        from poetry.core.utils.patterns import AUTHOR_REGEX
 
-        author = combine_unicode(author or default)
-
-        if author in ["n", "no"]:
-            return None
-
-        m = AUTHOR_REGEX.match(author)
+        m = AUTHOR_PATTERN.match(combine_unicode(author).strip())
         if not m:
             raise ValueError(
-                "Invalid author string. Must be in the format: "
-                "John Smith <john@example.com>"
+                f"Invalid author string. Must be in the format: {AUTHOR_FORMAT}"
             )
 
-        return author
+        email = m.group("email")
+        if email is not None:
+            email = email.strip()
+            if not AUTHOR_EMAIL_PATTERN.match(email):
+                raise ValueError(
+                    f'Invalid author email "{email}". '
+                    f"Must be in the format: {AUTHOR_FORMAT}"
+                )
+
+        return m.group("name"), email
+
+    @classmethod
+    def _normalize_author(cls, author: str) -> str:
+        name, email = cls._parse_author(author)
+
+        return f"{name} <{email}>" if email else name
+
+    @classmethod
+    def _default_author(cls) -> str | None:
+        """
+        The author configured for git, without whatever part of it is unusable.
+        """
+        from poetry.core.vcs.git import GitConfig
+
+        vcs_config = GitConfig()
+        name = vcs_config.get("user.name")
+        if not name:
+            return None
+
+        email = vcs_config.get("user.email")
+        for candidate in (f"{name} <{email}>", name) if email else (name,):
+            with suppress(ValueError):
+                return cls._normalize_author(candidate)
+
+        return None
+
+    @classmethod
+    def _validate_author(
+        cls, author: str | None, default: str | None = None
+    ) -> str | None:
+        author = (author or default or "").strip()
+
+        if not author or author.lower() in {"n", "no"}:
+            return None
+
+        return cls._normalize_author(author)
 
     @staticmethod
     def _validate_package(package: str | None) -> str | None:
