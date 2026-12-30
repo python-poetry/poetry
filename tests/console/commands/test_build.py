@@ -290,7 +290,8 @@ def test_build_handler_build_isolated(
 ) -> None:
     from build import ProjectBuilder
 
-    poetry = Factory().create_poetry(fixture_dir("build_systems/has_build_script"))
+    project_dir = fixture_dir("build_systems/has_build_script")
+    poetry = Factory().create_poetry(project_dir)
 
     mock_builder = mocker.MagicMock(spec=ProjectBuilder)
     mock_isolated_builder = mocker.patch(
@@ -299,6 +300,15 @@ def test_build_handler_build_isolated(
     mock_isolated_builder.return_value.__enter__.return_value = mock_builder
 
     handler = BuildHandler(poetry=poetry, env=mocker.Mock(), io=NullIO())
-    handler.build(BuildOptions(clean=True, formats=["wheel"], output="dist"))
+    handler.build(
+        BuildOptions(
+            clean=True,
+            formats=["wheel"],
+            output="dist",
+            config_settings={"local-version": "ci"},
+        )
+    )
 
-    assert mock_builder.build.call_count == 1
+    mock_builder.build.assert_called_once_with(
+        "wheel", project_dir / "dist", config_settings={"local-version": "ci"}
+    )
