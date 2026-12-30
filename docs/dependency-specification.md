@@ -293,7 +293,7 @@ Append the information to the git url.
 # ...
 dependencies = [
     "requests @ git+https://github.com/requests/requests.git@next",
-    "flask @ git+https://github.com/pallets/flask.git@38eb5d3b",
+    "flask @ git+https://github.com/pallets/flask.git@38eb5d3b49d628785a470e2e773fc5ac82e3c8e4",
     "numpy @ git+https://github.com/numpy/numpy.git@v0.13.2",
 ]
 ```
@@ -307,12 +307,17 @@ Combine the `git` key with the `branch`, `rev` or `tag` key respectively.
 # Get the latest revision on the branch named "next"
 requests = { git = "https://github.com/kennethreitz/requests.git", branch = "next" }
 # Get a revision by its commit hash
-flask = { git = "https://github.com/pallets/flask.git", rev = "38eb5d3b" }
+flask = { git = "https://github.com/pallets/flask.git", rev = "38eb5d3b49d628785a470e2e773fc5ac82e3c8e4" }
 # Get a revision by its tag
 numpy = { git = "https://github.com/numpy/numpy.git", tag = "v0.13.2" }
 ```
 {{< /tab >}}
 {{< /tabs >}}
+
+{{% note %}}
+Use the full commit hash if you want to get a specific revision. An abbreviated commit hash
+is only resolved if it is unique and if the commit is part of a branch or tag.
+{{% /note %}}
 
 It's possible to add a package that is located in a subdirectory of the VCS repository.
 

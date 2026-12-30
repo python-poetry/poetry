@@ -33,6 +33,11 @@ if TYPE_CHECKING:
     from poetry.utils.env import Env
 
 
+def _without_directories(packages: list[Package]) -> list[Package]:
+    # Directory metadata can change without a version bump.
+    return [p for p in packages if p.source_type != "directory"]
+
+
 class Installer:
     def __init__(
         self,
@@ -194,20 +199,14 @@ class Installer:
             self._package,
             self._pool,
             locked_repository.packages,
-            locked_repository.packages,
+            _without_directories(locked_repository.packages),
             self._io,
         )
-
-        # Always re-solve directory dependencies, otherwise we can't determine
-        # if anything has changed (and the lock file contains an invalid version).
-        use_latest = [
-            p.name for p in locked_repository.packages if p.source_type == "directory"
-        ]
 
         with solver.provider.use_source_root(
             source_root=self._env.path.joinpath("src")
         ):
-            solved_packages = solver.solve(use_latest=use_latest).get_solved_packages()
+            solved_packages = solver.solve().get_solved_packages()
 
         self._write_lock_file(solved_packages, force=True)
 
@@ -237,11 +236,12 @@ class Installer:
                     raise ValueError(f"Extra [{extra}] is not specified.")
 
             self._io.write_line("<info>Updating dependencies</>")
+            locked = _without_directories(locked_repository.packages)
             solver = Solver(
                 self._package,
                 self._pool,
                 self._installed_repository.packages,
-                locked_repository.packages,
+                locked,
                 self._io,
             )
 
@@ -286,6 +286,7 @@ class Installer:
                     raise ValueError(f"Extra [{extra}] is not specified.")
 
             locked_repository = self._locker.locked_repository()
+            locked = locked_repository.packages
             if reresolve:
                 lockfile_repo = locked_repository
             else:
@@ -313,7 +314,7 @@ class Installer:
                 root,
                 pool,
                 self._installed_repository.packages,
-                locked_repository.packages,
+                locked,
                 NullIO(),
                 active_root_extras=self._extras,
             )

@@ -18,16 +18,33 @@ class SystemGit:
     def clone(cls, repository: str, dest: Path) -> None:
         cls._check_parameter(repository)
 
-        cls.run("clone", "--recurse-submodules", "--", repository, str(dest))
+        # Submodules are not cloned here because the ones of the default branch
+        # may differ from the ones of the revision that is checked out later.
+        cls.run("clone", "--", repository, str(dest))
 
     @classmethod
     def checkout(cls, rev: str, target: Path | None = None) -> None:
         cls._check_parameter(rev)
         cls.run("checkout", rev, folder=target)
 
+    @classmethod
+    def update_submodules(cls, target: Path) -> None:
+        """
+        Clone the submodules recursively at the commits
+        that are recorded in the checked out revision.
+        """
+        target = target.resolve()
+        # Like "git clone --recurse-submodules": consider all submodules
+        # but ignore the ones that are missing in .gitmodules instead of failing.
+        cls.run("config", "submodule.active", ".", folder=target)
+        cls.run(
+            "submodule", "update", "--init", "--recursive", folder=target, cwd=target
+        )
+
     @staticmethod
     def run(*args: Any, **kwargs: Any) -> None:
         folder = kwargs.pop("folder", None)
+        cwd = kwargs.pop("cwd", None)
         if folder:
             args = (
                 "--git-dir",
@@ -44,6 +61,7 @@ class SystemGit:
         subprocess.run(
             git_command + list(args),
             capture_output=True,
+            cwd=cwd,
             env=env,
             text=True,
             encoding="utf-8",

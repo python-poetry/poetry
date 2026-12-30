@@ -270,6 +270,9 @@ If the plugin is not installed in Poetry's own environment when running `poetry 
 it will be installed only for the current project under `.poetry/plugins`
 in the project's directory.
 
+To install the project's plugins without installing its dependencies or the project itself,
+for example to run `poetry export` or `poetry build` in a container, use `poetry install --only-plugins`.
+
 The syntax to specify `plugins` is the same as for [dependencies]({{< relref "managing-dependencies" >}}).
 Plugins can be installed in editable mode using path dependencies with `develop = true`,
 which is useful for plugin development.
@@ -278,6 +281,12 @@ which is useful for plugin development.
 You can even overwrite a plugin in Poetry's own environment with another version.
 However, if a plugin's dependencies are not compatible with packages in Poetry's own
 environment, installation will fail.
+{{% /warning %}}
+
+{{% warning %}}
+Plugins in `.poetry/plugins` are loaded by almost every Poetry command, even if they are not
+listed in `requires-plugins`. Do not run Poetry in projects you do not trust.
+See [Is it safe to run Poetry in an untrusted project?]({{< relref "faq#is-it-safe-to-run-poetry-in-an-untrusted-project" >}})
 {{% /warning %}}
 
 
