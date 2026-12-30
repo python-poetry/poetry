@@ -25,6 +25,7 @@ if TYPE_CHECKING:
     from cleo.testers.command_tester import CommandTester
     from pytest_mock import MockerFixture
 
+    from poetry.console.commands.build import DistributionType
     from poetry.poetry import Poetry
     from poetry.utils.env import VirtualEnv
     from tests.types import CommandTesterFactory
@@ -285,30 +286,29 @@ def test_requires_isolated_build(
     assert handler._requires_isolated_build() is isolated_build
 
 
+@pytest.mark.parametrize("fmt", ["wheel", "sdist"])
 def test_build_handler_build_isolated(
-    fixture_dir: FixtureDirGetter, mocker: MockerFixture
+    fixture_dir: FixtureDirGetter, mocker: MockerFixture, fmt: DistributionType
 ) -> None:
     from build import ProjectBuilder
 
     project_dir = fixture_dir("build_systems/has_build_script")
     poetry = Factory().create_poetry(project_dir)
 
-    mock_builder = mocker.MagicMock(spec=ProjectBuilder)
-    mock_isolated_builder = mocker.patch(
-        "poetry.console.commands.build.isolated_builder"
+    mocker.patch("poetry.utils.isolated_build.ephemeral_environment")
+    mocker.patch("poetry.utils.isolated_build.IsolatedEnv.install")
+    get_requires = mocker.patch.object(
+        ProjectBuilder, "get_requires_for_build", return_value=set()
     )
-    mock_isolated_builder.return_value.__enter__.return_value = mock_builder
+    build = mocker.patch.object(ProjectBuilder, "build")
 
     handler = BuildHandler(poetry=poetry, env=mocker.Mock(), io=NullIO())
+    settings = {"local-version": "ci"}
     handler.build(
         BuildOptions(
-            clean=True,
-            formats=["wheel"],
-            output="dist",
-            config_settings={"local-version": "ci"},
+            clean=False, formats=[fmt], output="dist", config_settings=settings
         )
     )
 
-    mock_builder.build.assert_called_once_with(
-        "wheel", project_dir / "dist", config_settings={"local-version": "ci"}
-    )
+    get_requires.assert_called_once_with(fmt, config_settings=settings)
+    build.assert_called_once_with(fmt, project_dir / "dist", config_settings=settings)

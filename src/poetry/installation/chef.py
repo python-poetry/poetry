@@ -79,6 +79,7 @@ class Chef:
             distribution=distribution,
             python_executable=self._env.python,
             pool=self._pool,
+            config_settings=config_settings,
             build_constraints=build_constraints,
         ) as builder:
             return Path(

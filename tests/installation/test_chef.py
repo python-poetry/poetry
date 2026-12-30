@@ -111,16 +111,25 @@ def test_prepare_directory_editable(
     config_cache_dir: Path,
     artifact_cache: ArtifactCache,
     fixture_dir: FixtureDirGetter,
+    mocker: MockerFixture,
 ) -> None:
+    get_requires = mocker.spy(ProjectBuilder, "get_requires_for_build")
     chef = Chef(
         artifact_cache, EnvManager.get_system_env(), Factory.create_pool(config)
     )
     archive = fixture_dir("simple_project_legacy").resolve()
 
-    wheel = chef.prepare(archive, editable=True)
+    settings: dict[str, str | list[str]] = {
+        "local-version": "ci",
+        "--build-option": ["--one", "--two"],
+    }
+    wheel = chef.prepare(archive, editable=True, config_settings=settings)
 
+    get_requires.assert_called_once_with(
+        mocker.ANY, "editable", config_settings=settings
+    )
     assert wheel.parent.parent == Path(tempfile.gettempdir())
-    assert wheel.name == "simple_project-1.2.3-py2.py3-none-any.whl"
+    assert wheel.name == "simple_project-1.2.3+ci-py2.py3-none-any.whl"
 
     with ZipFile(wheel) as z:
         assert "simple_project.pth" in z.namelist()
