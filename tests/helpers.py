@@ -291,8 +291,7 @@ def make_entry_point_from_plugin(
     )
 
     if dist:
-        ep = ep._for(dist)  # type: ignore[attr-defined]
-        return ep
+        ep._for(dist)  # type: ignore[attr-defined]
 
     return ep
 
