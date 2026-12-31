@@ -9,6 +9,7 @@ from poetry.core.constraints.version import Version
 
 from poetry.packages import Locker
 from tests.helpers import get_package
+from tests.helpers import make_poetry_from_fixture
 
 
 if TYPE_CHECKING:
@@ -31,62 +32,46 @@ def tester(command_tester_factory: CommandTesterFactory) -> CommandTester:
     return command_tester_factory("lock")
 
 
-def _project_factory(
-    fixture_name: str,
-    project_factory: ProjectFactory,
-    fixture_dir: FixtureDirGetter,
-) -> Poetry:
-    source = fixture_dir(fixture_name)
-    pyproject_content = (source / "pyproject.toml").read_text(encoding="utf-8")
-    poetry_lock_content = (source / "poetry.lock").read_text(encoding="utf-8")
-    return project_factory(
-        name="foobar",
-        pyproject_content=pyproject_content,
-        poetry_lock_content=poetry_lock_content,
-        source=source,
-    )
-
-
 @pytest.fixture
 def poetry_with_outdated_lockfile(
     project_factory: ProjectFactory, fixture_dir: FixtureDirGetter
 ) -> Poetry:
-    return _project_factory("outdated_lock", project_factory, fixture_dir)
+    return make_poetry_from_fixture("outdated_lock", project_factory, fixture_dir)
 
 
 @pytest.fixture
 def poetry_with_up_to_date_lockfile(
     project_factory: ProjectFactory, fixture_dir: FixtureDirGetter
 ) -> Poetry:
-    return _project_factory("up_to_date_lock", project_factory, fixture_dir)
+    return make_poetry_from_fixture("up_to_date_lock", project_factory, fixture_dir)
 
 
 @pytest.fixture
 def poetry_with_old_lockfile(
     project_factory: ProjectFactory, fixture_dir: FixtureDirGetter
 ) -> Poetry:
-    return _project_factory("old_lock", project_factory, fixture_dir)
+    return make_poetry_from_fixture("old_lock", project_factory, fixture_dir)
 
 
 @pytest.fixture
 def poetry_with_nested_path_deps_old_lockfile(
     project_factory: ProjectFactory, fixture_dir: FixtureDirGetter
 ) -> Poetry:
-    return _project_factory("old_lock_path_dependency", project_factory, fixture_dir)
+    return make_poetry_from_fixture("old_lock_path_dependency", project_factory, fixture_dir)
 
 
 @pytest.fixture
 def poetry_with_incompatible_lockfile(
     project_factory: ProjectFactory, fixture_dir: FixtureDirGetter
 ) -> Poetry:
-    return _project_factory("incompatible_lock", project_factory, fixture_dir)
+    return make_poetry_from_fixture("incompatible_lock", project_factory, fixture_dir)
 
 
 @pytest.fixture
 def poetry_with_invalid_lockfile(
     project_factory: ProjectFactory, fixture_dir: FixtureDirGetter
 ) -> Poetry:
-    return _project_factory("invalid_lock", project_factory, fixture_dir)
+    return make_poetry_from_fixture("invalid_lock", project_factory, fixture_dir)
 
 
 def test_lock_does_not_update_if_not_necessary(
@@ -177,7 +162,7 @@ def test_lock_path_dependency_does_not_exist(
     project: str,
     regenerate: bool,
 ) -> None:
-    poetry = _project_factory(project, project_factory, fixture_dir)
+    poetry = make_poetry_from_fixture(project, project_factory, fixture_dir)
     locker = Locker(
         lock=poetry.pyproject.file.path.parent / "poetry.lock",
         pyproject_data=poetry.locker._pyproject_data,
@@ -205,7 +190,7 @@ def test_lock_path_dependency_deleted_from_pyproject(
     project: str,
     regenerate: bool,
 ) -> None:
-    poetry = _project_factory(project, project_factory, fixture_dir)
+    poetry = make_poetry_from_fixture(project, project_factory, fixture_dir)
     locker = Locker(
         lock=poetry.pyproject.file.path.parent / "poetry.lock",
         pyproject_data=poetry.locker._pyproject_data,
