@@ -14,7 +14,7 @@ import warnings
 import zipfile
 
 from collections.abc import Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import TYPE_CHECKING
 from typing import Any
@@ -111,10 +111,8 @@ def _on_rm_error(func: Callable[[str], None], path: str, exc_info: Any) -> None:
     finally:
         # A parent that survives removal must keep its original permissions.
         if parent_mode is not None:
-            try:
+            with suppress(OSError):
                 os.chmod(parent, parent_mode)
-            except OSError:
-                pass
 
 
 def remove_directory(path: Path, force: bool = False) -> None:
