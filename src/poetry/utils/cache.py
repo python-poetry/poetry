@@ -113,8 +113,7 @@ class FileCache(Generic[T]):
         )
         path = self._path(key)
         path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("wb") as f:
-            f.write(self._serialize(payload))
+        path.write_bytes(self._serialize(payload))
 
     def forget(self, key: str) -> None:
         """
