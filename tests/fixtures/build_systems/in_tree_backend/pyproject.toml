@@ -1,0 +1,8 @@
+[project]
+name = "in-tree-backend"
+version = "1.0"
+
+[build-system]
+requires = ["poetry-core"]
+build-backend = "poetry.core.masonry.api"
+backend-path = ["backend"]
