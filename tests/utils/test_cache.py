@@ -13,7 +13,9 @@ import pytest
 from packaging.tags import Tag
 from poetry.core.packages.utils.link import Link
 
+from poetry.utils.cache import MAX_DATE
 from poetry.utils.cache import ArtifactCache
+from poetry.utils.cache import CacheItem
 from poetry.utils.cache import FileCache
 from poetry.utils.env import MockEnv
 
@@ -116,6 +118,16 @@ def test_cache_get_limited_minutes(
     # check to make sure that the cache deletes for has() and get()
     assert not cache.has("key1")
     assert cache.get("key2") is None
+
+
+def test_cache_serialize_zero_expires(poetry_file_cache: FileCache[Any]) -> None:
+    raw = poetry_file_cache._serialize(CacheItem("value", expires=0))
+    item = poetry_file_cache._deserialize(raw)
+    assert item.expires == 0
+    assert item.expired
+
+    raw_none = poetry_file_cache._serialize(CacheItem("value", expires=None))
+    assert poetry_file_cache._deserialize(raw_none).expires == MAX_DATE
 
 
 def test_missing_cache_file(poetry_file_cache: FileCache[Any]) -> None:
