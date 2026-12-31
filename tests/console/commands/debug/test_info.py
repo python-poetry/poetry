@@ -70,3 +70,22 @@ Executable: python
 """
 
     assert tester.io.fetch_output() == expected
+
+
+@pytest.mark.parametrize("executable", [None, ""])
+def test_debug_info_without_python_executable(
+    tester: CommandTester, mocker: MockerFixture, executable: str | None
+) -> None:
+    # Keep sys.executable available to sysconfig and the virtualenv.
+    mocker.patch(
+        "poetry.console.commands.debug.info.sys",
+        executable=executable,
+        prefix=sys.prefix,
+        version_info=sys.version_info,
+    )
+
+    assert tester.execute() == 0
+
+    output = tester.io.fetch_output()
+    assert "Executable: Unknown\n" in output
+    assert f"Executable:     {Path(sys.executable)}\n" in output
