@@ -7,11 +7,14 @@ from typing import TYPE_CHECKING
 import pytest
 
 from poetry.utils._compat import WINDOWS
+from poetry.utils.env.python import Python
+from poetry.utils.env.python.manager import PythonInfo
 from tests.helpers import pbs_installer_supported_arch
 
 
 if TYPE_CHECKING:
     from cleo.testers.command_tester import CommandTester
+    from pytest_mock import MockerFixture
 
     from poetry.config.config import Config
     from tests.types import CommandTesterFactory
@@ -38,6 +41,37 @@ def test_list_all(tester: CommandTester) -> None:
         assert tester.io.fetch_output() == "No Python installations found.\n"
     else:
         assert "Available for download" in tester.io.fetch_output()
+
+
+@pytest.mark.parametrize(
+    ("options", "expected"),
+    [
+        ("--implementation PyPy", ["3.10.8"]),
+        ("--free-threaded", ["3.14.0t"]),
+        ("--implementation cpython", ["3.14.0t", "3.14.0"]),
+        ("--implementation pypy --free-threaded", []),
+    ],
+)
+def test_list_all_filters_downloads(
+    tester: CommandTester,
+    mocker: MockerFixture,
+    options: str,
+    expected: list[str],
+) -> None:
+    downloads = [
+        PythonInfo(3, 10, 8, "pypy", False, None),
+        PythonInfo(3, 14, 0, "cpython", False, None),
+        PythonInfo(3, 14, 0, "cpython", True, None),
+    ]
+    mocker.patch.object(
+        Python, "find_downloadable_versions", return_value=iter(downloads)
+    )
+
+    tester.execute(f"--all {options}")
+
+    lines = tester.io.fetch_output().splitlines()
+    versions = [line.split()[0] for line in lines if "Available for download" in line]
+    assert versions == expected
 
 
 def test_list_invalid_version(tester: CommandTester) -> None:
