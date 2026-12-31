@@ -787,7 +787,7 @@ def test_add_group_directory_constraint_mix_pep735(
     path = "../git/github.com/demo/demo"
     tester.execute(f"-G example -e {path}")
 
-    demo_path = app.poetry.file.path.parent.joinpath(path).resolve().as_posix()
+    demo_path = app.poetry.file.path.parent.joinpath(path).resolve()
     expected = f"""\
 
 Updating dependencies
@@ -796,7 +796,7 @@ Resolving dependencies...
 Package operations: 2 installs, 0 updates, 0 removals
 
   - Installing pendulum (1.4.4)
-  - Installing demo (0.1.2 {demo_path})
+  - Installing demo (0.1.2 {demo_path.as_posix()})
 
 Writing lock file
 """
@@ -807,8 +807,8 @@ Writing lock file
 
     pyproject = app.poetry.file.read()
 
-    assert "demo @ file://" in pyproject["dependency-groups"]["example"][0]
-    assert demo_path in pyproject["dependency-groups"]["example"][0]
+    dependency = pyproject["dependency-groups"]["example"][0]
+    assert dependency == f"demo @ {demo_path.as_uri()}"
     assert "demo" in pyproject["tool"]["poetry"]["group"]["example"]["dependencies"]
     assert pyproject["tool"]["poetry"]["group"]["example"]["dependencies"]["demo"] == {
         "develop": True
