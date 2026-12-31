@@ -9,6 +9,7 @@ from poetry.core.packages.dependency_group import DependencyGroup
 from poetry.core.packages.package import Package
 
 from poetry.factory import Factory
+from poetry.packages import Locker
 from tests.helpers import DummyLocker
 from tests.helpers import get_package
 
@@ -639,6 +640,41 @@ Writing lock file
 """
 
     assert tester.io.fetch_output() == expected
+
+
+@pytest.mark.parametrize("lock", [True, False])
+def test_remove_missing_directory_dependency(
+    project_factory: ProjectFactory,
+    fixture_dir: FixtureDirGetter,
+    command_tester_factory: CommandTesterFactory,
+    installed: Repository,
+    lock: bool,
+) -> None:
+    """
+    A directory dependency can be removed even if the directory does not exist anymore.
+    """
+    poetry = project_factory(
+        name="foobar", source=fixture_dir("missing_directory_dependency")
+    )
+    locker = Locker(poetry.locker.lock, poetry.locker._pyproject_data)
+    poetry.set_locker(locker)
+
+    directory = poetry.file.path.parent / "missing"
+    assert not directory.exists()
+    package = Package(
+        "missing", "1.2.3", source_type="directory", source_url=directory.as_posix()
+    )
+    assert locker.locked_repository().packages == [package]
+    installed.add_package(package)
+
+    tester = command_tester_factory("remove", poetry=poetry)
+    tester.execute("missing --lock" if lock else "missing")
+
+    assert tester.status_code == 0
+    assert ("Removing missing" in tester.io.fetch_output()) is not lock
+    assert "path" not in poetry.file.path.read_text(encoding="utf-8")
+    locker = Locker(locker.lock, poetry.file.read())
+    assert locker.locked_repository().packages == []
 
 
 @pytest.mark.parametrize("pep_735", [True, False])

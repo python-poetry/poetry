@@ -570,6 +570,7 @@ class Application(BaseApplication):
 
     def configure_env(self, event: Event, event_name: str, _: EventDispatcher) -> None:
         from poetry.console.commands.env_command import EnvCommand
+        from poetry.console.commands.install import InstallCommand
         from poetry.console.commands.self.self_command import SelfCommand
 
         assert isinstance(event, ConsoleCommandEvent)
@@ -580,9 +581,24 @@ class Application(BaseApplication):
         if command._env is not None:
             return
 
+        io = event.io
+
+        if isinstance(command, InstallCommand) and io.input.option("only-plugins"):
+            # Only project plugins are installed, so the project's environment
+            # is not needed and must not be created. Set placeholders
+            # so that our assertions hold true for plugins
+            # that access the command's env or installer
+
+            from poetry.utils.env import NullEnv
+
+            command.set_env(NullEnv())
+            if command._installer is None:
+                self.configure_installer_for_command(command, io)
+            command.installer.dry_run(True)
+            return
+
         from poetry.utils.env import EnvManager
 
-        io = event.io
         poetry = command.poetry
 
         env_manager = EnvManager(poetry, io=io)
