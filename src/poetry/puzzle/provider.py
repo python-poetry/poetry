@@ -39,8 +39,8 @@ from poetry.repositories.repository_pool import Priority
 if TYPE_CHECKING:
     from collections.abc import Callable
     from collections.abc import Collection
+    from collections.abc import Generator
     from collections.abc import Iterable
-    from collections.abc import Iterator
     from collections.abc import Sequence
     from pathlib import Path
 
@@ -151,7 +151,7 @@ class Indicator(ProgressIndicator):
 
     @staticmethod
     @contextmanager
-    def context() -> Iterator[Callable[[str | None], None]]:
+    def context() -> Generator[Callable[[str | None], None]]:
         def _set_context(context: str | None) -> None:
             Indicator.CONTEXT = context
 
@@ -273,7 +273,7 @@ class Provider:
         self._load_deferred = load_deferred
 
     @contextmanager
-    def use_source_root(self, source_root: Path) -> Iterator[Provider]:
+    def use_source_root(self, source_root: Path) -> Generator[Provider]:
         original_source_root = self._source_root
         self._source_root = source_root
 
@@ -283,7 +283,7 @@ class Provider:
             self._source_root = original_source_root
 
     @contextmanager
-    def use_environment(self, env: Env) -> Iterator[Provider]:
+    def use_environment(self, env: Env) -> Generator[Provider]:
         original_python_constraint = self._package_python_constraint
 
         self._env = env
@@ -301,7 +301,7 @@ class Provider:
             self._package_python_constraint = original_python_constraint
 
     @contextmanager
-    def use_latest_for(self, names: Collection[NormalizedName]) -> Iterator[Provider]:
+    def use_latest_for(self, names: Collection[NormalizedName]) -> Generator[Provider]:
         self._use_latest = names
 
         try:

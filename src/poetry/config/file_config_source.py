@@ -14,7 +14,7 @@ from poetry.config.config_source import split_key
 
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Generator
     from collections.abc import Sequence
 
     from poetry.toml.file import TOMLFile
@@ -65,7 +65,7 @@ class FileConfigSource(ConfigSource):
                     break
 
     @contextmanager
-    def secure(self) -> Iterator[Document]:
+    def secure(self) -> Generator[Document]:
         if self.file.exists():
             initial_config = self.file.read()
             config = copy.copy(initial_config)

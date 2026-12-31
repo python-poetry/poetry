@@ -24,7 +24,7 @@ from typing import overload
 if TYPE_CHECKING:
     from collections.abc import Callable
     from collections.abc import Collection
-    from collections.abc import Iterator
+    from collections.abc import Generator
     from types import TracebackType
 
     from poetry.core.packages.package import Package
@@ -55,7 +55,7 @@ non_prioritised_available_hash_types: frozenset[str] = frozenset(
 
 
 @contextmanager
-def directory(path: Path) -> Iterator[Path]:
+def directory(path: Path) -> Generator[Path]:
     cwd = Path.cwd()
     try:
         os.chdir(path)
