@@ -104,9 +104,14 @@ def test_search() -> None:
     package_foo1 = get_package("foo", "1.0.0")
     package_foo2 = get_package("foo", "2.0.0")
     package_foobar = get_package("foobar", "1.0.0")
-    repo = Repository("repo", [package_foo1, package_foo2, package_foobar])
+    package_mixed_case = get_package("My-Package", "1.0.0")
+    repo = Repository(
+        "repo", [package_foo1, package_foo2, package_foobar, package_mixed_case]
+    )
 
     assert repo.search("foo") == [package_foo1, package_foo2, package_foobar]
     assert repo.search("bar") == [package_foobar]
     assert repo.search(["foo", "bar"]) == [package_foo1, package_foo2, package_foobar]
+    assert repo.search("MY_PACKAGE") == [package_mixed_case]
+    assert repo.search(["MY.PACKAGE"]) == [package_mixed_case]
     assert repo.search("nothing") == []

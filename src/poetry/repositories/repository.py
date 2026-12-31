@@ -78,8 +78,10 @@ class Repository(AbstractRepository):
             # performance shortcut
             # We could also create a list from query and use the more general code below,
             # but this is a common case that we can optimize for.
+            query = canonicalize_name(query)
             return [package for package in self.packages if query in package.name]
 
+        query = [canonicalize_name(token) for token in query]
         return [
             package
             for package in self.packages

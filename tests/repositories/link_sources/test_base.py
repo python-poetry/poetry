@@ -30,7 +30,7 @@ def root_page() -> SimpleRepositoryRootPage:
     class TestRootPage(SimpleRepositoryRootPage):
         @cached_property
         def package_names(self) -> list[str]:
-            return ["poetry", "poetry-core", "requests", "urllib3"]
+            return ["poetry", "poetry-core", "requests", "urllib3", "My_Package"]
 
     return TestRootPage()
 
@@ -122,8 +122,10 @@ def test_links_for_version(
     "query, expected",
     [
         ("poetry", ["poetry", "poetry-core"]),
+        ("POETRY_CORE", ["poetry-core"]),
         (["requests", "urllib3"], ["requests", "urllib3"]),
         ("lib", ["urllib3"]),
+        ("my-package", ["My_Package"]),
         ("nonexistent", []),
     ],
 )
