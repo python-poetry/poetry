@@ -50,6 +50,26 @@ def test_run_passes_all_args(app_tester: ApplicationTester, env: MockEnv) -> Non
     assert env.executed == [["python", "-V"]]
 
 
+@pytest.mark.parametrize("option", ["--help", "-h"])
+def test_run_help_without_a_command(
+    option: str, app_tester: ApplicationTester, env: MockEnv
+) -> None:
+    app_tester.execute(f"run {option}")
+
+    assert app_tester.status_code == 0
+    assert (
+        "Runs a command in the appropriate environment." in app_tester.io.fetch_output()
+    )
+    assert env.executed == []
+
+
+def test_run_passes_help_after_command(
+    app_tester: ApplicationTester, env: MockEnv
+) -> None:
+    app_tester.execute("run python --help")
+    assert env.executed == [["python", "--help"]]
+
+
 def test_run_is_not_eager(app_tester: ApplicationTester, env: MockEnv) -> None:
     app_tester.execute("--no-ansi -C run -install", decorated=True)
     assert (

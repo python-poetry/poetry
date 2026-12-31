@@ -478,6 +478,11 @@ class Application(BaseApplication):
                 # we want to bind the definition here so that cleo knows what should be
                 # parsed, and how
                 without_command.bind(self.definition)
+                if without_command.first_argument is None and without_command.option(
+                    "help"
+                ):
+                    # Let Cleo show help when there is no executable to run.
+                    return
 
             # the first argument here is the subcommand
             subcommand = without_command.first_argument
