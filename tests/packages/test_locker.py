@@ -1934,3 +1934,23 @@ content-hash = "115cf985d932e9bf5f540555bbdd75decbb62cac81e399375fc19f6277f8c1d8
         content2 = f.read()
 
     assert content2 == expected
+
+
+@pytest.mark.parametrize(
+    "text", ["=======", "<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> branch"]
+)
+def test_lock_file_with_markers_in_description(locker: Locker, text: str) -> None:
+    locker.lock.write_text(
+        f'[[package]]\nname = "demo"\nversion = "1.0"\ndescription = """\n{text}\n"""\n'
+        'optional = false\npython-versions = "*"\nfiles = []\n'
+        '[metadata]\nlock-version = "2.1"\n',
+        encoding="utf-8",
+    )
+    [package] = locker.locked_repository().packages
+    assert package.description == text + "\n"
+
+
+def test_lock_file_rejects_bare_carriage_returns(locker: Locker) -> None:
+    locker.lock.write_bytes(b'package = []\r[metadata]\rlock-version = "2.1"\r')
+    with pytest.raises(RuntimeError, match="Unable to read the lock file"):
+        locker.locked_repository()

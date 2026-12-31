@@ -10,6 +10,7 @@ from poetry.installation.executor import Executor
 from poetry.puzzle.transaction import Transaction
 from poetry.repositories import Repository
 from poetry.repositories import RepositoryPool
+from poetry.repositories.cached_repository import CachedRepository
 from poetry.repositories.installed_repository import InstalledRepository
 from poetry.repositories.lockfile_repository import LockfileRepository
 from poetry.utils.constants import POETRY_SYSTEM_PROJECT_NAME
@@ -186,6 +187,31 @@ class Installer:
 
         return self
 
+    def _locked_packages_for_refresh(self) -> list[Package]:
+        from poetry.packages.locker import LockfileConflictError
+
+        try:
+            return self._locker.locked_repository().packages
+        except LockfileConflictError as e:
+            self._io.write_line("<info>Resolving merge conflicts in poetry.lock</>")
+            packages = self._locker.locked_packages_from_conflict(e)
+
+        candidates: dict[Package, Package] = {}
+        for package in packages:
+            source = package.source_reference or "PyPI"
+            has_source = self._pool.has_repository(source)
+            if package.source_type == "legacy" and not has_source:
+                continue
+            previous = candidates.setdefault(package, package)
+            if previous.files != package.files and has_source:
+                # The cache may agree with either side. Fetch fresh metadata
+                # if the solver selects this release.
+                repo = self._pool.repository(source)
+                if isinstance(repo, CachedRepository):
+                    repo.forget(package.name, package.version)
+                    previous.files = []
+        return list(candidates)
+
     def _do_refresh(self) -> int:
         from poetry.puzzle.solver import Solver
 
@@ -194,12 +220,12 @@ class Installer:
             if extra not in self._package.extras:
                 raise ValueError(f"Extra [{extra}] is not specified.")
 
-        locked_repository = self._locker.locked_repository()
+        locked = self._locked_packages_for_refresh()
         solver = Solver(
             self._package,
             self._pool,
-            locked_repository.packages,
-            _without_directories(locked_repository.packages),
+            locked,
+            _without_directories(locked),
             self._io,
         )
 

@@ -35,6 +35,8 @@ from poetry.toml.file import TOMLFile
 
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from packaging.utils import NormalizedName
     from poetry.core.packages.directory_dependency import DirectoryDependency
     from poetry.core.packages.file_dependency import FileDependency
@@ -49,6 +51,60 @@ GENERATED_COMMENT = (
     f"This file is automatically {_GENERATED_IDENTIFIER} by Poetry"
     f" {__version__} and should not be changed by hand."
 )
+
+
+class LockfileConflictError(RuntimeError):
+    def __init__(self, sides: tuple[str, str]) -> None:
+        super().__init__(
+            "The lock file has unresolved merge conflicts. "
+            "Resolve any conflicts in pyproject.toml and run `poetry lock`."
+        )
+        self.sides = sides
+
+
+def _split_merge_conflicts(content: str) -> tuple[str, str] | None:
+    """Reconstruct both sides, discarding any diff3 merge bases."""
+    ours: list[str] = []
+    theirs: list[str] = []
+    # Recursive merges can put another conflict inside the merge base.
+    stack: list[tuple[str, int]] = []
+    found = False
+    for line in content.split("\n"):
+        marker = re.fullmatch(
+            r"(<{7,}|\|{7,}|>{7,})(?: .*)?|(={7,})", line.removesuffix("\r")
+        )
+        if not marker:
+            match stack:
+                case []:
+                    ours.append(line)
+                    theirs.append(line)
+                case [("ours", _)]:
+                    ours.append(line)
+                case [("theirs", _)]:
+                    theirs.append(line)
+            continue
+
+        token = marker[1] or marker[2]
+        size = len(token)
+        if token[0] == "<" and (not stack or stack[-1][0] == "base"):
+            stack.append(("ours", size))
+            continue
+        if not stack or stack[-1][1] != size:
+            return None
+        match stack[-1][0], token[0]:
+            case "ours", "|":
+                stack[-1] = ("base", size)
+            case (("ours" | "base"), "="):
+                stack[-1] = ("theirs", size)
+            case "theirs", ">":
+                stack.pop()
+                found = True
+            case _:
+                return None
+
+    if stack or not found:
+        return None
+    return "\n".join(ours), "\n".join(theirs)
 
 
 class Locker:
@@ -95,8 +151,7 @@ class Locker:
         """
         Checks whether the lock file is still up to date with the current hash.
         """
-        with self.lock.open("rb") as f:
-            lock = tomllib.load(f)
+        lock = self._read_lock_file()
         metadata = lock.get("metadata", {})
 
         if "content-hash" in metadata:
@@ -160,9 +215,38 @@ class Locker:
             return repository
 
         for info in locked_packages:
-            repository.add_package(self._get_locked_package(info))
+            repository.add_package(
+                self._get_locked_package(info, self.lock_data["metadata"])
+            )
 
         return repository
+
+    def locked_packages_from_conflict(
+        self, conflict: LockfileConflictError
+    ) -> Iterator[Package]:
+        """Return preferences for a new solve, never an installable repository."""
+        try:
+            ours, theirs = (tomllib.loads(side) for side in conflict.sides)
+        except tomllib.TOMLDecodeError as e:
+            raise RuntimeError(f"Unable to read the lock file ({e}).")
+
+        for side in (ours, theirs):
+            self._validate_lock_data(side)
+            if "package" not in side:
+                raise RuntimeError(
+                    "Unable to read the lock file (missing package list)."
+                )
+
+        for side, other in ((ours, theirs), (theirs, ours)):
+            for info in side["package"]:
+                package = self._get_locked_package(info, side["metadata"])
+                # Index metadata is fetched again by the solver. Direct origins
+                # reuse the entire locked entry, so both sides must agree on it.
+                if package.is_direct_origin() and (
+                    "files" not in info or info not in other["package"]
+                ):
+                    continue
+                yield package
 
     def locked_packages(self) -> dict[Package, TransitivePackageInfo]:
         if not self.is_locked_groups_and_markers():
@@ -176,7 +260,9 @@ class Locker:
         locked_package_info = cast("list[dict[str, Any]]", self.lock_data["package"])
 
         for info in locked_package_info:
-            package = self._get_locked_package(info, with_dependencies=False)
+            package = self._get_locked_package(
+                info, self.lock_data["metadata"], with_dependencies=False
+            )
             groups = set(info["groups"])
             locked_marker = info.get("markers", "*")
             if isinstance(locked_marker, str):
@@ -337,16 +423,29 @@ class Locker:
 
         return sha256(json.dumps(relevant_content, sort_keys=True).encode()).hexdigest()
 
+    def _read_lock_file(self) -> dict[str, Any]:
+        with self.lock.open("rb") as f:
+            try:
+                return tomllib.load(f)
+            except tomllib.TOMLDecodeError:
+                f.seek(0)
+                if sides := _split_merge_conflicts(f.read().decode("utf-8")):
+                    raise LockfileConflictError(sides) from None
+                raise
+
     def _get_lock_data(self) -> dict[str, Any]:
         if not self.lock.exists():
             raise RuntimeError("No lockfile found. Unable to read locked packages")
 
-        with self.lock.open("rb") as f:
-            try:
-                lock_data = tomllib.load(f)
-            except tomllib.TOMLDecodeError as e:
-                raise RuntimeError(f"Unable to read the lock file ({e}).")
+        try:
+            lock_data = self._read_lock_file()
+        except tomllib.TOMLDecodeError as e:
+            raise RuntimeError(f"Unable to read the lock file ({e}).")
 
+        self._validate_lock_data(lock_data)
+        return lock_data
+
+    def _validate_lock_data(self, lock_data: dict[str, Any]) -> None:
         # if the lockfile doesn't contain a metadata section at all,
         # it probably needs to be rebuilt completely
         if "metadata" not in lock_data:
@@ -379,10 +478,11 @@ class Locker:
                 "regenerate the lock file with the `poetry lock` command."
             )
 
-        return lock_data
-
     def _get_locked_package(
-        self, info: dict[str, Any], with_dependencies: bool = True
+        self,
+        info: dict[str, Any],
+        metadata: dict[str, Any],
+        with_dependencies: bool = True,
     ) -> Package:
         source = info.get("source", {})
         source_type = source.get("type")
@@ -402,7 +502,6 @@ class Locker:
         )
         package.description = info.get("description", "")
         package.optional = info["optional"]
-        metadata = cast("dict[str, Any]", self.lock_data["metadata"])
 
         # Storing of package files and hashes has been through a few generations in
         # the lockfile, we can read all supported ones:

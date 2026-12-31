@@ -649,6 +649,12 @@ This command is also available as a pre-commit hook. See [pre-commit hooks]({{< 
 poetry lock
 ```
 
+If Git reports conflicts in `poetry.lock`, resolve any conflicts in `pyproject.toml` first.
+Leave the conflict markers in `poetry.lock` and run `poetry lock`.
+Poetry solves the dependencies again and prefers the highest compatible version locked on either side.
+If you need a specific downgrade, constrain the version in `pyproject.toml`.
+Poetry resolves Git, URL, and path dependencies again when their lock entries differ.
+
 #### Options
 
 * `--regenerate`: Ignore existing lock file and overwrite it with a new lock file created from scratch.
