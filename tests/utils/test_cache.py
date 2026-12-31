@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import shutil
+import threading
 import traceback
 
 from pathlib import Path
@@ -367,3 +368,152 @@ def test_get_cached_archive_for_git() -> None:
     cache = ArtifactCache(cache_dir=Path())
     archive = cache.get_cached_archive_for_git("url", "ref", "subdirectory", MockEnv())
     assert archive is None
+
+
+@pytest.mark.parametrize("failure", [OSError, KeyboardInterrupt])
+def test_failed_download_cleans_cache(
+    tmp_path: Path, mocker: MockerFixture, failure: type[BaseException]
+) -> None:
+    cache = ArtifactCache(cache_dir=tmp_path)
+    link = Link("https://example.com/demo-1.0.tar.gz")
+    archive = cache.get_cache_directory_for_link(link) / link.filename
+
+    def failed_download(_: str, dest: Path) -> None:
+        dest.write_bytes(b"partial download")
+        raise failure("download interrupted")
+
+    with pytest.raises(failure, match="download interrupted"):
+        cache.get_cached_archive_for_link(
+            link, strict=True, download_func=failed_download
+        )
+
+    assert not archive.exists()
+    assert not list(archive.parent.iterdir())
+
+    def successful_download(_: str, dest: Path) -> None:
+        dest.write_bytes(b"complete download")
+
+    download_mock = mocker.Mock(side_effect=successful_download)
+
+    assert (
+        cache.get_cached_archive_for_link(
+            link, strict=True, download_func=download_mock
+        )
+        == archive
+    )
+    assert archive.read_bytes() == b"complete download"
+
+    assert (
+        cache.get_cached_archive_for_link(
+            link, strict=True, download_func=download_mock
+        )
+        == archive
+    )
+    download_mock.assert_called_once()
+    url, destination = download_mock.call_args.args
+    assert url == link.url
+    assert destination.name == archive.name
+    assert destination.parent.parent == archive.parent
+    assert list(archive.parent.iterdir()) == [archive]
+
+
+def test_failed_download_preserves_another_cache_instances_archive(
+    tmp_path: Path,
+) -> None:
+    first_cache = ArtifactCache(cache_dir=tmp_path)
+    second_cache = ArtifactCache(cache_dir=tmp_path)
+    link = Link("https://example.com/demo-1.0.tar.gz")
+    started = threading.Event()
+    published = threading.Event()
+
+    def failed_download(_: str, dest: Path) -> None:
+        started.set()
+        assert published.wait(timeout=10)
+        raise OSError("download interrupted")
+
+    def successful_download(_: str, dest: Path) -> None:
+        dest.write_bytes(b"complete download")
+
+    with concurrent.futures.ThreadPoolExecutor() as executor:
+        failed = executor.submit(
+            first_cache.get_cached_archive_for_link,
+            link,
+            strict=True,
+            download_func=failed_download,
+        )
+        try:
+            assert started.wait(timeout=10)
+            archive = second_cache.get_cached_archive_for_link(
+                link, strict=True, download_func=successful_download
+            )
+        finally:
+            published.set()
+        with pytest.raises(OSError, match="download interrupted"):
+            failed.result(timeout=10)
+
+    assert archive.read_bytes() == b"complete download"
+    assert list(archive.parent.iterdir()) == [archive]
+
+
+def test_incomplete_download_is_not_visible_to_another_cache_instance(
+    tmp_path: Path,
+) -> None:
+    first_cache = ArtifactCache(cache_dir=tmp_path)
+    second_cache = ArtifactCache(cache_dir=tmp_path)
+    link = Link("https://example.com/demo-1.0.tar.gz")
+    started = threading.Event()
+    finish = threading.Event()
+
+    def download(_: str, dest: Path) -> None:
+        dest.write_bytes(b"partial download")
+        started.set()
+        assert finish.wait(timeout=10)
+        dest.write_bytes(b"complete download")
+
+    with concurrent.futures.ThreadPoolExecutor() as executor:
+        pending = executor.submit(
+            first_cache.get_cached_archive_for_link,
+            link,
+            strict=True,
+            download_func=download,
+        )
+        try:
+            assert started.wait(timeout=10)
+            assert second_cache.get_cached_archive_for_link(link, strict=True) is None
+        finally:
+            finish.set()
+        archive = pending.result(timeout=10)
+
+    assert archive.read_bytes() == b"complete download"
+    assert second_cache.get_cached_archive_for_link(link, strict=True) == archive
+    assert list(archive.parent.iterdir()) == [archive]
+
+
+@pytest.mark.parametrize("concurrent_publish", [False, True])
+def test_publish_permission_error(
+    tmp_path: Path, mocker: MockerFixture, concurrent_publish: bool
+) -> None:
+    cache = ArtifactCache(cache_dir=tmp_path)
+    link = Link("https://example.com/demo-1.0.tar.gz")
+    archive = cache.get_cache_directory_for_link(link) / link.filename
+
+    def download(_: str, dest: Path) -> None:
+        dest.write_bytes(b"completed download")
+
+    def replace(destination: Path) -> None:
+        if concurrent_publish:
+            destination.write_bytes(b"concurrent download")
+        raise PermissionError("replace denied")
+
+    mocker.patch.object(Path, "replace", side_effect=replace)
+    if concurrent_publish:
+        assert (
+            cache.get_cached_archive_for_link(link, strict=True, download_func=download)
+            == archive
+        )
+        assert archive.read_bytes() == b"concurrent download"
+        assert list(archive.parent.iterdir()) == [archive]
+    else:
+        with pytest.raises(PermissionError, match="replace denied"):
+            cache.get_cached_archive_for_link(link, strict=True, download_func=download)
+        assert not list(archive.parent.iterdir())
