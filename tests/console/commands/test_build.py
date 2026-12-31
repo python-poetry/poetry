@@ -123,6 +123,23 @@ def test_build_with_clean_non_existing_output(
     assert all(archive.exists() for archive in build_artifacts)
 
 
+@pytest.mark.parametrize("output_dir", [".", "..", "absolute"])
+def test_build_with_clean_does_not_remove_project(
+    tmp_tester: CommandTester, tmp_project_path: Path, output_dir: str
+) -> None:
+    files = set(tmp_project_path.rglob("*"))
+    if output_dir == "absolute":
+        output_dir = tmp_project_path.as_posix()
+
+    assert tmp_tester.execute(f"--clean --output {output_dir}") == 1
+
+    assert (
+        "cannot be cleaned because it contains the project"
+        in tmp_tester.io.fetch_error()
+    )
+    assert set(tmp_project_path.rglob("*")) == files
+
+
 def test_build_not_possible_in_non_package_mode(
     fixture_dir: FixtureDirGetter,
     command_tester_factory: CommandTesterFactory,
