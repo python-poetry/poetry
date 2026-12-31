@@ -47,7 +47,9 @@ if TYPE_CHECKING:
 
     from poetry.installation.operations.operation import Operation
     from poetry.poetry import Poetry
+    from tests.types import FixtureDirGetter
     from tests.types import HttpResponse
+    from tests.types import ProjectFactory
 
 FIXTURE_PATH = Path(__file__).parent / "fixtures"
 FIXTURE_PATH_INSTALLATION = Path(__file__).parent / "installation" / "fixtures"
@@ -64,6 +66,22 @@ def get_package(
     name: str, version: str | Version, yanked: str | bool = False
 ) -> Package:
     return Package(name, version, yanked=yanked)
+
+
+def make_poetry_from_fixture(
+    fixture_name: str,
+    project_factory: ProjectFactory,
+    fixture_dir: FixtureDirGetter,
+) -> Poetry:
+    source = fixture_dir(fixture_name)
+    pyproject_content = (source / "pyproject.toml").read_text(encoding="utf-8")
+    poetry_lock_content = (source / "poetry.lock").read_text(encoding="utf-8")
+    return project_factory(
+        name="foobar",
+        pyproject_content=pyproject_content,
+        poetry_lock_content=poetry_lock_content,
+        source=source,
+    )
 
 
 def get_dependency(
