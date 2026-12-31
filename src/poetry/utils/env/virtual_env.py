@@ -40,7 +40,7 @@ class VirtualEnv(Env):
     """
 
     def __init__(self, path: Path, base: Path | None = None) -> None:
-        if not path.anchor:
+        if not path.root:
             path = path.absolute()
         super().__init__(path, base)
 
