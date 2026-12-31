@@ -269,6 +269,14 @@ custom-plugin = {path = "custom_plugin", develop = true}
 If the plugin is not installed in Poetry's own environment when running `poetry install`,
 it will be installed only for the current project under `.poetry/plugins`
 in the project's directory.
+Newly installed application plugins are activated during that same `install` or `sync`
+command, so their `TERMINATE` listeners can run immediately. Events that have already
+been dispatched, such as `COMMAND`, are not replayed for newly installed plugins.
+This activates newly discovered plugins; it does not reload modules that have already
+been imported. A replacement entry point with the same name in the same distribution
+is not activated alongside its already loaded version, even if its import target changed.
+If installing project plugins replaces an already loaded plugin or one of its dependencies,
+start a new Poetry invocation to use the installed version.
 
 To install the project's plugins without installing its dependencies or the project itself,
 for example to run `poetry export` or `poetry build` in a container, use `poetry install --only-plugins`.
