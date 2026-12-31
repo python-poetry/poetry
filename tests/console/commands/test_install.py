@@ -12,6 +12,7 @@ from poetry.core.packages.dependency_group import MAIN_GROUP
 from poetry.console.commands.installer_command import InstallerCommand
 from poetry.console.exceptions import GroupNotFoundError
 from tests.helpers import DummyLocker
+from tests.helpers import make_poetry_from_fixture
 
 
 if TYPE_CHECKING:
@@ -78,22 +79,6 @@ def tester(
     command_tester_factory: CommandTesterFactory, command: str, poetry: Poetry
 ) -> CommandTester:
     return command_tester_factory(command)
-
-
-def _project_factory(
-    fixture_name: str,
-    project_factory: ProjectFactory,
-    fixture_dir: FixtureDirGetter,
-) -> Poetry:
-    source = fixture_dir(fixture_name)
-    pyproject_content = (source / "pyproject.toml").read_text(encoding="utf-8")
-    poetry_lock_content = (source / "poetry.lock").read_text(encoding="utf-8")
-    return project_factory(
-        name="foobar",
-        pyproject_content=pyproject_content,
-        poetry_lock_content=poetry_lock_content,
-        source=source,
-    )
 
 
 @pytest.mark.parametrize(
@@ -578,7 +563,7 @@ def test_install_path_dependency_does_not_exist(
     project: str,
     options: str,
 ) -> None:
-    poetry = _project_factory(project, project_factory, fixture_dir)
+    poetry = make_poetry_from_fixture(project, project_factory, fixture_dir)
     assert isinstance(poetry.locker, DummyLocker)
     poetry.locker.locked(True)
     tester = command_tester_factory(command, poetry=poetry)
@@ -598,7 +583,7 @@ def test_install_extra_path_dependency_does_not_exist(
     options: str,
 ) -> None:
     project = "missing_extra_directory_dependency"
-    poetry = _project_factory(project, project_factory, fixture_dir)
+    poetry = make_poetry_from_fixture(project, project_factory, fixture_dir)
     assert isinstance(poetry.locker, DummyLocker)
     poetry.locker.locked(True)
     tester = command_tester_factory(command, poetry=poetry)
@@ -617,7 +602,7 @@ def test_install_missing_directory_dependency_with_no_directory(
     fixture_dir: FixtureDirGetter,
     options: str,
 ) -> None:
-    poetry = _project_factory(
+    poetry = make_poetry_from_fixture(
         "missing_directory_dependency", project_factory, fixture_dir
     )
     assert isinstance(poetry.locker, DummyLocker)
