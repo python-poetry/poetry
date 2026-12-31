@@ -12,6 +12,7 @@ from poetry.core.packages.utils.link import Link
 from poetry.console.exceptions import PoetryRuntimeError
 from poetry.installation.chooser import Chooser
 from poetry.repositories.legacy_repository import LegacyRepository
+from poetry.repositories.pypi_repository import PyPiRepository
 from poetry.utils.env import MockEnv
 
 
@@ -192,6 +193,43 @@ def test_chooser_chooses_system_specific_wheel_link_if_available(
         "pyyaml",
         "3.13.0",
     )
+
+
+def test_chooser_prefers_better_tag_over_build_tag(
+    pool: RepositoryPool, mocker: MockerFixture
+) -> None:
+    """The build tag only breaks ties between wheels that are equally specific."""
+    env = MockEnv(
+        supported_tags=[Tag("cp37", "cp37m", "win32"), Tag("py3", "none", "any")]
+    )
+    package = Package("foo", "1.0")
+    links = [
+        Link("https://example.org/foo-1.0-1-py3-none-any.whl"),
+        Link("https://example.org/foo-1.0-cp37-cp37m-win32.whl"),
+        Link("https://example.org/foo-1.0-2-py3-none-any.whl"),
+    ]
+    mocker.patch.object(PyPiRepository, "find_links_for_package", return_value=links)
+
+    link = Chooser(pool, env).choose_for(package)
+
+    assert link.filename == "foo-1.0-cp37-cp37m-win32.whl"
+
+
+def test_chooser_prefers_highest_build_tag_for_equal_tags(
+    pool: RepositoryPool, mocker: MockerFixture
+) -> None:
+    env = MockEnv(supported_tags=[Tag("py3", "none", "any")])
+    package = Package("foo", "1.0")
+    links = [
+        Link("https://example.org/foo-1.0-1-py3-none-any.whl"),
+        Link("https://example.org/foo-1.0-10-py3-none-any.whl"),
+        Link("https://example.org/foo-1.0-2-py3-none-any.whl"),
+    ]
+    mocker.patch.object(PyPiRepository, "find_links_for_package", return_value=links)
+
+    link = Chooser(pool, env).choose_for(package)
+
+    assert link.filename == "foo-1.0-10-py3-none-any.whl"
 
 
 @pytest.mark.parametrize("source_type", ["", "legacy"])
