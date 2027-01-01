@@ -8,12 +8,14 @@ from enum import IntEnum
 from typing import TYPE_CHECKING
 
 from poetry.core.packages.dependency import Dependency
+from poetry.core.packages.utils.utils import get_python_constraint_from_marker
 
 from poetry.mixology.failure import SolveFailureError
 from poetry.mixology.incompatibility import Incompatibility
 from poetry.mixology.incompatibility_cause import ConflictCauseError
 from poetry.mixology.incompatibility_cause import DependencyCauseError
 from poetry.mixology.incompatibility_cause import NoVersionsCauseError
+from poetry.mixology.incompatibility_cause import PythonCauseError
 from poetry.mixology.incompatibility_cause import RootCauseError
 from poetry.mixology.partial_solution import PartialSolution
 from poetry.mixology.result import SolverResult
@@ -478,17 +480,34 @@ class VersionSolver:
         """
         scope = self._provider._overrides_marker_intersection
         common = scope
+        # Python exclusions need not round-trip through PEP 508 markers.
+        # Keep them as constraints until a split is actually needed.
+        python = self._provider._python_constraint
+        python_split = None
         for incompat in incompatibility.external_incompatibilities:
-            if not isinstance(incompat.cause, DependencyCauseError):
+            overlap = common
+            remaining = python
+            if isinstance(incompat.cause, PythonCauseError):
+                remaining = python.difference(incompat.cause.supported)
+            elif isinstance(incompat.cause, DependencyCauseError):
+                overlap = common.intersect(incompat.cause.marker)
+            else:
                 continue
-            overlap = common.intersect(incompat.cause.marker)
-            if self._provider._is_relevant_marker(overlap):
+
+            if self._provider._is_relevant_marker(overlap) and remaining.allows_any(
+                get_python_constraint_from_marker(overlap)
+            ):
+                if isinstance(incompat.cause, PythonCauseError) and remaining != python:
+                    python_split = incompat.cause.supported
                 common = overlap
+                python = remaining
                 continue
 
             # Split on a condition that narrowed the common environment.
             if self._provider._is_relevant_marker(scope.intersect(common.invert())):
                 return self._provider.marker_split_overrides(common)
+            if python_split is not None:
+                return self._provider.python_split_overrides(python_split)
             return None
         return None
 

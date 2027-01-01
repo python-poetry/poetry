@@ -8,6 +8,7 @@ import time
 
 from collections import defaultdict
 from contextlib import contextmanager
+from dataclasses import replace
 from typing import TYPE_CHECKING
 from typing import Any
 from typing import ClassVar
@@ -504,34 +505,10 @@ class Provider:
         else:
             dependencies = package.requires
 
-            if not package.python_constraint.allows_all(self._python_constraint):
-                transitive_python_constraint = get_python_constraint_from_marker(
-                    dependency_package.dependency.transitive_marker
-                )
-                intersection = package.python_constraint.intersect(
-                    transitive_python_constraint
-                )
-                difference = transitive_python_constraint.difference(intersection)
-
-                # The difference is only relevant if it intersects
-                # the root package python constraint
-                difference = difference.intersect(self._python_constraint)
-                if (
-                    transitive_python_constraint.is_any()
-                    or self._python_constraint.intersect(
-                        dependency_package.dependency.python_constraint
-                    ).is_empty()
-                    or intersection.is_empty()
-                    or not difference.is_empty()
-                ):
-                    return [
-                        Incompatibility(
-                            [Term(package.to_dependency(), True)],
-                            PythonCauseError(
-                                package.python_versions, str(self._python_constraint)
-                            ),
-                        )
-                    ]
+            if unsupported := self._python_incompatibility(
+                package, dependency_package.dependency.transitive_marker
+            ):
+                return [unsupported]
 
         parent = Term(package.to_dependency(), True)
         incompatibilities = []
@@ -567,23 +544,72 @@ class Provider:
             and self.get_locked(dep) is None
         )
 
+    def _python_incompatibility(
+        self, package: Package, reached: BaseMarker
+    ) -> Incompatibility | None:
+        supported = package.python_constraint
+        if supported.allows_all(self._python_constraint):
+            return None
+        scope = self._overrides_marker_intersection.intersect(reached)
+        required = self._python_constraint.intersect(
+            get_python_constraint_from_marker(scope)
+        )
+        if supported.allows_all(required):
+            return None
+        return Incompatibility(
+            [Term(package.to_dependency(), True)],
+            PythonCauseError(
+                package.python_versions, str(self._python_constraint), supported
+            ),
+        )
+
+    def python_split_overrides(
+        self, versions: VersionConstraint
+    ) -> tuple[dict[Package, dict[str, Dependency]], ...] | None:
+        """Partition a failed solve at a Python boundary, without rounding it."""
+        # Look for isolated versions before restricting to the current solve.
+        # Otherwise >3.11 within >=3.11 looks like !=3.11, which admits
+        # post-releases of 3.11 that the original constraint excludes.
+        for side in (versions, VersionRange().difference(versions)):
+            for part in side.flatten():
+                if isinstance(part, Version) and self._python_constraint.allows(part):
+                    marker = parse_marker(create_nested_marker("python_version", part))
+                    return self.marker_split_overrides(marker)
+
+        # One boundary is enough to make progress, even for a union of ranges.
+        for part in versions.flatten():
+            for bound, op in (
+                (part.min, ">=" if part.include_min else ">"),
+                (part.max, "<=" if part.include_max else "<"),
+            ):
+                if bound is None:
+                    continue
+                name = "python_full_version"
+                if bound.precision < 3 and bound.is_stable() and op in (">=", "<"):
+                    name = "python_version"
+                elif bound.precision < 3:
+                    bound = bound.replace(
+                        release=replace(bound.release, minor=bound.minor or 0, patch=0)
+                    )
+                marker = parse_marker(f'{name} {op} "{bound}"')
+                if all(
+                    self._python_constraint.allows_any(
+                        get_python_constraint_from_marker(m)
+                    )
+                    for m in (marker, marker.invert())
+                ):
+                    return self.marker_split_overrides(marker)
+        return None
+
     def check_python_support(
         self, package: Package, markers: Collection[BaseMarker]
     ) -> None:
         # Another path may need the package on Python versions that were not
         # considered when it was selected.
-        supported = package.python_constraint
-        if supported.allows_all(self._python_constraint):
-            return
-
-        marker = parse_marker(create_nested_marker("python_version", supported))
-        scope = self._overrides_marker_intersection
-        unsupported = scope.intersect(marker.invert()).intersect(marker_union(*markers))
-        # Both sides must be relevant so that each retry narrows the solve.
-        if self._is_relevant_marker(unsupported, None) and self._is_relevant_marker(
-            scope.intersect(marker), None
+        if self._python_incompatibility(package, marker_union(*markers)) and (
+            overrides := self.python_split_overrides(package.python_constraint)
         ):
-            raise OverrideNeededError(*self.marker_split_overrides(marker))
+            raise OverrideNeededError(*overrides)
 
     @staticmethod
     def _files_list_for_cmp(files: Sequence[PackageFile]) -> list[str]:

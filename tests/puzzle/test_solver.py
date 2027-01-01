@@ -654,6 +654,7 @@ def test_solver_respects_root_package_python_versions(
     )
 
 
+@pytest.mark.parametrize("a_first", [False, True])
 @pytest.mark.parametrize(
     ("supported", "first_marker", "later_marker"),
     [
@@ -674,15 +675,16 @@ def test_solver_rechecks_python_support_when_another_path_requires_a_package(
     solver: Solver,
     repo: Repository,
     package: ProjectPackage,
+    a_first: bool,
     supported: str,
     first_marker: str,
     later_marker: str,
 ) -> None:
     set_package_python_versions(solver.provider, ">=3.9")
+    package.add_dependency(get_dependency("b"))
     package.add_dependency(
         get_dependency("a", {"version": "2.0", "markers": first_marker})
     )
-    package.add_dependency(get_dependency("b"))
 
     a1 = get_package("a", "1.0")
     a2 = get_package("a", "2.0")
@@ -690,8 +692,8 @@ def test_solver_rechecks_python_support_when_another_path_requires_a_package(
     repo.add_package(a1)
     repo.add_package(a2)
 
-    # With two candidates for b, the solver selects the pinned a before b.
-    for version in ("1.0", "2.0"):
+    # With one candidate b is selected first, otherwise the pinned a is.
+    for version in ("1.0", "2.0") if a_first else ("1.0",):
         b = get_package("b", version)
         b.add_dependency(get_dependency("a", {"markers": later_marker}))
         repo.add_package(b)
@@ -699,6 +701,122 @@ def test_solver_rechecks_python_support_when_another_path_requires_a_package(
     solved = solver.solve().get_solved_packages()
     assert solved[a1].markers[MAIN_GROUP] == parse_marker(later_marker)
     assert solved[a2].markers[MAIN_GROUP] == parse_marker(first_marker)
+
+
+@pytest.mark.parametrize("supported", [">=3.12", ">=3.13"])
+def test_solver_requires_combined_python_support_to_cover_project(
+    solver: Solver, repo: Repository, package: ProjectPackage, supported: str
+) -> None:
+    set_package_python_versions(solver.provider, ">=3.9")
+    package.add_dependency(get_dependency("a"))
+    a1 = get_package("a", "1.0")
+    a1.python_versions = "<3.12"
+    a2 = get_package("a", "2.0")
+    a2.python_versions = supported
+    repo.add_package(a1)
+    repo.add_package(a2)
+
+    if supported == ">=3.13":
+        with pytest.raises(SolverProblemError):
+            solver.solve()
+        return
+
+    solved = solver.solve().get_solved_packages()
+    assert solved[a1].markers[MAIN_GROUP] == parse_marker("python_version < '3.12'")
+    assert solved[a2].markers[MAIN_GROUP] == parse_marker("python_version >= '3.12'")
+
+
+def test_solver_keeps_a_strict_python_bound_at_the_start_of_the_project_range(
+    solver: Solver, repo: Repository, package: ProjectPackage
+) -> None:
+    """Within the project range, >3.11 excludes only the first Python release.
+
+    Splitting at ==3.11.0 instead leaves a !=3.11.0 branch which >3.11
+    does not cover: the two constraints disagree about post-releases.
+    """
+    set_package_python_versions(solver.provider, ">=3.11,<3.13")
+    package.add_dependency(get_dependency("a"))
+    a1, a2 = get_package("a", "1.0"), get_package("a", "2.0")
+    a1.python_versions = ">3.11"
+    a2.python_versions = "<3.12"
+    repo.add_package(a1)
+    repo.add_package(a2)
+
+    solved = solver.solve().get_solved_packages()
+
+    assert solved[a1].markers[MAIN_GROUP] == parse_marker(
+        'python_full_version > "3.11.0"'
+    )
+    assert solved[a2].markers[MAIN_GROUP] == parse_marker(
+        'python_full_version == "3.11.0"'
+    )
+
+
+def test_solver_does_not_round_python_prerelease_bounds(
+    solver: Solver, repo: Repository, package: ProjectPackage
+) -> None:
+    set_package_python_versions(solver.provider, "3.11.1")
+    package.add_dependency(get_dependency("a"))
+    a = get_package("a", "1.0")
+    a.python_versions = "<=3.11.1rc2"
+    repo.add_package(a)
+
+    with pytest.raises(SolverProblemError):
+        solver.solve()
+
+
+def test_solver_preserves_prerelease_suffix_when_splitting_python_support(
+    solver: Solver, repo: Repository, package: ProjectPackage
+) -> None:
+    set_package_python_versions(solver.provider, ">=3.9,<3.13")
+    package.add_dependency(get_dependency("a"))
+    a1, a2 = get_package("a", "1.0"), get_package("a", "2.0")
+    a1.python_versions = "<=3.11rc2"
+    a2.python_versions = ">3.11rc2"
+    repo.add_package(a1)
+    repo.add_package(a2)
+
+    solved = solver.solve().get_solved_packages()
+
+    assert solved[a1].markers[MAIN_GROUP] == parse_marker(
+        'python_full_version <= "3.11.0rc2"'
+    )
+    assert solved[a2].markers[MAIN_GROUP] == parse_marker(
+        'python_full_version > "3.11.0rc2"'
+    )
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "patch"),
+    [
+        ("!=3.10", "<=3.10.0", 0),
+        (">=3.9,!=3.10.1", "==3.10.1", 1),
+        ("!=3.8,!=3.10.1", "==3.10.1", 1),
+    ],
+)
+def test_solver_splits_python_support_at_a_single_patch_release(
+    solver: Solver,
+    repo: Repository,
+    package: ProjectPackage,
+    first: str,
+    second: str,
+    patch: int,
+) -> None:
+    set_package_python_versions(solver.provider, ">=3.9,<3.13")
+    package.add_dependency(get_dependency("a"))
+    a1, a2 = get_package("a", "1.0"), get_package("a", "2.0")
+    a1.python_versions = first
+    a2.python_versions = second
+    for candidate in (a1, a2):
+        repo.add_package(candidate)
+
+    solved = solver.solve().get_solved_packages()
+
+    for micro in range(3):
+        env = {"python_version": "3.10", "python_full_version": f"3.10.{micro}"}
+        assert [
+            p for p, info in solved.items() if info.markers[MAIN_GROUP].validate(env)
+        ] == [a2 if micro == patch else a1]
 
 
 def test_solver_fails_if_mismatch_root_python_versions(
