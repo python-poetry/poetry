@@ -48,7 +48,6 @@ class DebugResolveCommand(InitCommand):
 
         from poetry.factory import Factory
         from poetry.puzzle.solver import Solver
-        from poetry.repositories.repository import Repository
         from poetry.repositories.repository_pool import RepositoryPool
         from poetry.utils.env import EnvManager
 
@@ -99,12 +98,9 @@ class DebugResolveCommand(InitCommand):
 
         if self.option("install"):
             env = EnvManager(self.poetry).get()
-            pool = RepositoryPool(config=self.poetry.config)
-            locked_repository = Repository("poetry-locked")
-            for op in ops:
-                locked_repository.add_package(op.package)
-
-            pool.add_repository(locked_repository)
+            pool = RepositoryPool.from_packages(
+                [op.package for op in ops], self.poetry.config
+            )
 
             solver = Solver(package, pool, [], [], NullIO())
             with solver.use_environment(env):

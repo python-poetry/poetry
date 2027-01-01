@@ -4,15 +4,18 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from poetry.core.packages.package import Package
 from poetry.core.version.markers import parse_marker
 
 from poetry.factory import Factory
+from poetry.repositories.repository import Repository
 from tests.helpers import get_package
 
 
 if TYPE_CHECKING:
     from cleo.testers.command_tester import CommandTester
 
+    from poetry.poetry import Poetry
     from tests.helpers import DummyRepository
     from tests.types import CommandTesterFactory
 
@@ -83,6 +86,29 @@ def test_debug_resolve_tree_filters_dependencies_for_install(
     output = tester.io.fetch_output()
     assert "cleo" in output
     assert ("pendulum" in output) is not install
+
+
+def test_debug_resolve_install_tree_with_source(
+    tester: CommandTester, poetry: Poetry
+) -> None:
+    repo = Repository("custom")
+    repo.add_package(
+        Package(
+            "example",
+            "1.0",
+            source_type="legacy",
+            source_reference=repo.name,
+            source_url="https://example.org/simple/",
+        )
+    )
+    poetry.pool.add_repository(repo)
+    poetry.package.add_dependency(
+        Factory.create_dependency("example", {"version": "*", "source": repo.name})
+    )
+
+    tester.execute("--tree --install")
+
+    assert "example 1.0" in tester.io.fetch_output()
 
 
 def test_debug_resolve_shows_marker_when_present(
