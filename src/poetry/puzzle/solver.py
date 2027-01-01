@@ -25,6 +25,7 @@ from poetry.puzzle.provider import get_override_marker
 
 if TYPE_CHECKING:
     from collections.abc import Collection
+    from collections.abc import Generator
     from collections.abc import Iterator
     from collections.abc import Sequence
     from typing import Self
@@ -78,7 +79,7 @@ class Solver:
         return self._provider
 
     @contextmanager
-    def use_environment(self, env: Env) -> Iterator[None]:
+    def use_environment(self, env: Env) -> Generator[None]:
         with self.provider.use_environment(env):
             yield
 
@@ -134,7 +135,7 @@ class Solver:
         )
 
     @contextmanager
-    def _progress(self) -> Iterator[None]:
+    def _progress(self) -> Generator[None]:
         if not self._io.output.is_decorated() or self._provider.is_debugging():
             self._io.write_line("Resolving dependencies...")
             yield

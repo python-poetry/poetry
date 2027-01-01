@@ -38,6 +38,8 @@ from poetry.utils.helpers import remove_directory
 
 
 if TYPE_CHECKING:
+    import builtins
+
     from typing import Any
 
     from cleo.io.io import IO
@@ -255,7 +257,7 @@ class EnvManager:
         assert env_prefix
         return VirtualEnv(Path(env_prefix))
 
-    def list(self, name: str | None = None) -> list[VirtualEnv]:
+    def list(self, name: str | None = None) -> builtins.list[VirtualEnv]:
         if name is None:
             name = self._poetry.package.name
 

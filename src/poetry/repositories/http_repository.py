@@ -43,8 +43,8 @@ from poetry.utils.patterns import wheel_file_re
 
 
 if TYPE_CHECKING:
+    from collections.abc import Generator
     from collections.abc import Iterable
-    from collections.abc import Iterator
 
     from packaging.utils import NormalizedName
     from poetry.core.packages.package import Package
@@ -149,7 +149,7 @@ class HTTPRepository(CachedRepository):
     @contextmanager
     def _downloaded_file(
         self, link: Link, *, raise_accepts_ranges: bool = False
-    ) -> Iterator[Path]:
+    ) -> Generator[Path]:
         self._log(f"Downloading: {link.url}", level="debug")
         with TemporaryDirectory(ignore_cleanup_errors=True) as temp_dir:
             # TODO: remove check as soon as this is handled in poetry-core
