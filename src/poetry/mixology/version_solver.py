@@ -9,17 +9,20 @@ from enum import IntEnum
 from typing import TYPE_CHECKING
 
 from poetry.core.packages.dependency import Dependency
+from poetry.core.version.markers import AnyMarker
 
 from poetry.mixology.failure import SolveFailureError
 from poetry.mixology.incompatibility import Incompatibility
 from poetry.mixology.incompatibility_cause import ConflictCauseError
 from poetry.mixology.incompatibility_cause import DependencyCauseError
 from poetry.mixology.incompatibility_cause import NoVersionsCauseError
+from poetry.mixology.incompatibility_cause import PythonCauseError
 from poetry.mixology.incompatibility_cause import RootCauseError
 from poetry.mixology.partial_solution import PartialSolution
 from poetry.mixology.result import SolverResult
 from poetry.mixology.set_relation import SetRelation
 from poetry.mixology.term import Term
+from poetry.packages import DependencyPackage
 from poetry.packages import PackageCollection
 
 
@@ -28,7 +31,6 @@ if TYPE_CHECKING:
     from poetry.core.packages.project_package import ProjectPackage
     from poetry.core.version.markers import BaseMarker
 
-    from poetry.packages import DependencyPackage
     from poetry.puzzle.provider import Provider
 
 
@@ -44,6 +46,19 @@ def _effective_marker(dependency: Dependency) -> BaseMarker:
     return dependency.transitive_marker.without_extras().intersect(
         dependency.marker.without_extras()
     )
+
+
+def _with_transitive_marker(
+    package: DependencyPackage, marker: BaseMarker
+) -> DependencyPackage:
+    """
+    Returns the package as if it was required by a dependency
+    that applies in exactly the environments covered by the marker.
+    """
+    dependency = package.dependency.clone()
+    dependency.marker = AnyMarker()
+    dependency.transitive_marker = marker
+    return DependencyPackage(dependency, package.package)
 
 
 class Preference(IntEnum):
@@ -171,7 +186,18 @@ class VersionSolver:
     def __init__(self, root: ProjectPackage, provider: Provider) -> None:
         self._root = root
         self._provider = provider
-        self._dependency_cache = DependencyCache(provider)
+        # Markers of packages that turned out to be required in more environments
+        # than known when they were selected, see _extend_known_markers().
+        self._known_markers: dict[str, BaseMarker] = {}
+        # The markers these packages were selected with instead.
+        self._incomplete_markers: dict[str, BaseMarker] = {}
+        self._reset()
+
+    def _reset(self) -> None:
+        self._dependency_cache = DependencyCache(self._provider)
+        # The selected package before its dependencies were completed, its transitive
+        # marker and the number of its incompatibilities.
+        self._selected: dict[str, tuple[DependencyPackage, BaseMarker, int]] = {}
         self._incompatibilities: dict[str, list[Incompatibility]] = {}
         self._contradicted_incompatibilities: set[Incompatibility] = set()
         self._contradicted_incompatibilities_by_level: dict[
@@ -193,17 +219,21 @@ class VersionSolver:
         root_dependency = Dependency(self._root.name, self._root.version)
         root_dependency.is_root = True
 
-        self._add_incompatibility(
-            Incompatibility([Term(root_dependency, False)], RootCauseError())
-        )
-
         try:
-            next: str | None = self._root.name
-            while next is not None:
-                self._propagate(next)
-                next = self._choose_package_version()
+            while True:
+                self._add_incompatibility(
+                    Incompatibility([Term(root_dependency, False)], RootCauseError())
+                )
 
-            return self._result()
+                next: str | None = self._root.name
+                while next is not None:
+                    self._propagate(next)
+                    next = self._choose_package_version()
+
+                if not self._extend_known_markers():
+                    return self._result()
+
+                self._reset()
         finally:
             self._log(
                 f"Version solving took {time.time() - start:.3f} seconds.\n"
@@ -526,6 +556,15 @@ class VersionSolver:
 
                 return self._provider.marker_split_overrides(world1)
 
+        # There was a solution when only some of the environments, in which a package
+        # is required, were considered. Try to solve them separately from the others.
+        for marker in self._incomplete_markers.values():
+            if not (
+                marker.intersect(current_markers).is_empty()
+                or marker.invert().intersect(current_markers).is_empty()
+            ):
+                return self._provider.marker_split_overrides(marker)
+
         return None
 
     def _get_comp_key(self, dependency: Dependency) -> CompKey:
@@ -675,10 +714,19 @@ class VersionSolver:
         else:
             package = locked
 
+        known_marker = self._known_markers.get(dependency.complete_name)
+        if known_marker is not None:
+            package = _with_transitive_marker(
+                package, dependency.transitive_marker.union(known_marker)
+            )
+
+        selected = package
+        selected_marker = _effective_marker(package.dependency)
         package = self._provider.complete_package(package)
+        incompatibilities = self._provider.incompatibilities_for(package)
 
         conflict = False
-        for incompatibility in self._provider.incompatibilities_for(package):
+        for incompatibility in incompatibilities:
             self._add_incompatibility(incompatibility)
 
             # If an incompatibility is already satisfied, then selecting version
@@ -694,6 +742,11 @@ class VersionSolver:
 
         if not conflict:
             self._solution.decide(package.package)
+            self._selected[package.package.complete_name] = (
+                selected,
+                selected_marker,
+                len(incompatibilities),
+            )
             self._log(
                 f"selecting {package.package.complete_name}"
                 f" ({package.package.full_pretty_version})"
@@ -701,6 +754,77 @@ class VersionSolver:
 
         complete_name = dependency.complete_name
         return complete_name
+
+    def _extend_known_markers(self) -> bool:
+        """
+        Checks whether all dependencies of the selected packages were considered.
+
+        When a package is selected, only those of its dependencies are considered
+        whose markers are compatible with the transitive marker of the package.
+        However, packages that are selected later on may require the package in
+        additional environments. If that results in further requirements, the markers
+        are remembered, so that they are known from the start in the next attempt.
+
+        Returns True if another attempt is necessary.
+        """
+        if all(marker.is_any() for _, marker, _ in self._selected.values()):
+            return False
+
+        extended = False
+        for name, marker in self._required_markers().items():
+            selected, selected_marker, count = self._selected[name]
+            marker = selected_marker.union(marker)
+            if marker == selected_marker:
+                continue
+
+            incompatibilities = self._provider.incompatibilities_for(
+                self._provider.complete_package(
+                    _with_transitive_marker(selected, marker)
+                )
+            )
+            if len(incompatibilities) > count or any(
+                isinstance(incompatibility.cause, PythonCauseError)
+                for incompatibility in incompatibilities
+            ):
+                self._log(f"{name} is also required if {marker}, solving again")
+                self._known_markers[name] = marker
+                self._incomplete_markers[name] = selected_marker
+                extended = True
+
+        return extended
+
+    def _required_markers(self) -> dict[str, BaseMarker]:
+        """
+        Determines the environments in which each selected package is required.
+        """
+        packages = {
+            package.complete_name: package for package in self._solution.decisions
+        }
+        markers = {
+            self._root.complete_name: self._provider._overrides_marker_intersection
+        }
+        # Extending a marker along a cycle does not add anything,
+        # so that each package has to be visited at most once per package.
+        visits = dict.fromkeys(packages, len(packages))
+        queue = collections.deque([self._root.complete_name])
+        while queue:
+            name = queue.popleft()
+            visits[name] -= 1
+            for dependency in packages[name].requires:
+                required = dependency.complete_name
+                if required not in packages:
+                    continue
+                old_marker = markers.get(required)
+                if old_marker is not None and old_marker.is_any():
+                    continue
+                marker = markers[name].intersect(dependency.marker.without_extras())
+                if old_marker is not None:
+                    marker = old_marker.union(marker)
+                if marker != old_marker and not marker.is_empty():
+                    markers[required] = marker
+                    if visits[required] and required not in queue:
+                        queue.append(required)
+        return markers
 
     def _result(self) -> SolverResult:
         """
