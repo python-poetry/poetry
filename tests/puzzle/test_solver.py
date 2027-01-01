@@ -449,10 +449,9 @@ def test_solver_reports_marker_of_failing_override(
     with pytest.raises(SolverProblemError) as exc:
         solver.solve()
 
-    message = str(exc.value)
-    assert 'platform_machine == "arm64"' in message
-    assert 'platform_machine != "arm64"' not in message
-    assert "numpy (>=1.20.0)" in message
+    header = 'Dependency resolution failed for platform_machine == "arm64":'
+    assert str(exc.value) == f"{header}\n\n{exc.value.error}"
+    assert "numpy (>=1.20.0)" in str(exc.value.error)
 
 
 def test_install_unpublished_package_fails(
