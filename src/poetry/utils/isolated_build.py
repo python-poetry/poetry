@@ -23,6 +23,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
     from pathlib import Path
 
+    from build import ConfigSettingsType
     from build import DistributionType
     from build import ProjectBuilder
     from poetry.core.packages.dependency import Dependency
@@ -179,6 +180,7 @@ def isolated_builder(
     python_executable: Path | None = None,
     pool: RepositoryPool | None = None,
     *,
+    config_settings: ConfigSettingsType | None = None,
     build_constraints: list[Dependency] | None = None,
 ) -> Iterator[ProjectBuilder]:
     from build import ProjectBuilder
@@ -215,14 +217,16 @@ def isolated_builder(
             )
 
             with redirect_stdout(stdout):
-                env.install(
-                    builder.build_system_requires, constraints=build_constraints
+                build_system_requires = builder.build_system_requires
+                env.install(build_system_requires, constraints=build_constraints)
+
+                additional_requires = builder.get_requires_for_build(
+                    distribution, config_settings=config_settings
                 )
 
-                # we repeat the build system requirements to avoid poetry installer from removing them
+                # Repeat the build system requirements so the installer keeps them.
                 env.install(
-                    builder.build_system_requires
-                    | builder.get_requires_for_build(distribution),
+                    build_system_requires | additional_requires,
                     constraints=build_constraints,
                 )
 
