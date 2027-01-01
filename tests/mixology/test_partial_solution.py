@@ -69,3 +69,28 @@ def test_exclusion_does_not_change_the_source_or_marker_of_a_requirement() -> No
         assert request.constraint == parse_constraint(">=1,!=2")
         assert not request.is_direct_origin()
         assert request.transitive_marker == requirement.transitive_marker
+
+
+def test_backtrack_restores_request_and_first_satisfier() -> None:
+    solution = PartialSolution()
+    cause = Incompatibility([], DependencyCauseError(AnyMarker()))
+    for name in ("a", "b"):
+        solution.derive(
+            LabeledTerm.from_dependency(Dependency(name, ">=1"), True), cause
+        )
+    upper = LabeledTerm.from_dependency(Dependency("a", "<4"), True)
+    solution.derive(upper, cause)
+    combined = LabeledTerm.from_dependency(Dependency("a", ">=1,<4"), True)
+
+    b = Package("b", "2")
+    solution.decide(Candidate(LabeledTerm.from_dependency(b.to_dependency(), True), b))
+    solution.derive(LabeledTerm.from_dependency(Dependency("a", ">=2"), True), cause)
+    a = Package("a", "2")
+    solution.decide(Candidate(LabeledTerm.from_dependency(a.to_dependency(), True), a))
+
+    assert solution.satisfier(combined.term).labeled_term is upper
+    solution.backtrack(1)
+    assert solution.unsatisfied == [Dependency("a", ">=2,<4")]
+    solution.backtrack(0)
+    assert solution.unsatisfied == [Dependency("a", ">=1,<4"), Dependency("b", ">=1")]
+    assert solution.satisfier(combined.term).labeled_term is upper

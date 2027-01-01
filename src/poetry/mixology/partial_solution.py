@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from bisect import bisect_left
 from typing import TYPE_CHECKING
 
 from poetry.core.packages.dependency import Dependency
@@ -39,14 +40,12 @@ class PartialSolution:
     """
 
     def __init__(self) -> None:
-        # The assignments that have been made so far, in the order they were
-        # assigned.
+        # Follow the global order to undo assignments, and the history of
+        # one package to find when it first satisfied a constraint.
         self._assignments: list[Assignment] = []
+        self._history: dict[str, list[Assignment]] = {}
 
         self._decisions: dict[str, Candidate] = {}
-
-        # The intersection of all assignments for each package.
-        self._terms: dict[str, Term] = {}
 
         # Required packages awaiting a decision, in the order they became
         # required. The solver uses this order to break ties.
@@ -94,11 +93,39 @@ class PartialSolution:
         self._assign(labeled_term, cause)
 
     def _assign(self, labeled_term: LabeledTerm, cause: Incompatibility | None) -> None:
+        name = labeled_term.term.variable
+        history = self._history.setdefault(name, [])
+        term = labeled_term.term
+        if history:
+            combined = history[-1].accumulated.intersect(term)
+            assert combined is not None
+            term = combined
+
+        index = len(self._assignments)
+        required_at = index
+        request = None
+        if (
+            term.positive
+            and name not in self._decisions
+            and not isinstance(labeled_term.dependency, DerivedFact)
+        ):
+            # Keep the first positive request, narrowing only its versions.
+            request = self._unsatisfied.get(name)
+            if request is None:
+                request = labeled_term.dependency
+            else:
+                required_at = history[-1].required_at
+            if request.constraint != term.constraint:
+                request = request.with_constraint(term.constraint)
+            self._unsatisfied[name] = request
+        else:
+            self._unsatisfied.pop(name, None)
+
         assignment = Assignment(
-            labeled_term, self.decision_level, len(self._assignments), cause
+            labeled_term, self.decision_level, index, cause, term, request, required_at
         )
         self._assignments.append(assignment)
-        self._register(labeled_term)
+        history.append(assignment)
 
     def backtrack(self, decision_level: int) -> None:
         """
@@ -108,74 +135,45 @@ class PartialSolution:
         self._backtracking = True
 
         packages = set()
-        while self._assignments[-1].decision_level > decision_level:
-            removed = self._assignments.pop(-1)
+        while (
+            self._assignments and self._assignments[-1].decision_level > decision_level
+        ):
+            removed = self._assignments.pop()
             name = removed.labeled_term.term.variable
+            self._history[name].pop()
+            self._unsatisfied.pop(name, None)
             packages.add(name)
             if removed.cause is None:
                 del self._decisions[name]
 
-        # Remove the accumulated constraints for affected packages.
-        for package in packages:
-            del self._terms[package]
-            self._unsatisfied.pop(package, None)
-
-        # Rebuild them in assignment order to preserve solver tie-breaking.
-        for assignment in self._assignments:
-            if assignment.labeled_term.term.variable in packages:
-                self._register(assignment.labeled_term)
-
-    def _register(self, labeled_term: LabeledTerm) -> None:
-        name = labeled_term.term.variable
-        previous = self._terms.get(name)
-        term = (
-            labeled_term.term
-            if previous is None
-            else previous.intersect(labeled_term.term)
-        )
-        assert term is not None
-        self._terms[name] = term
-
-        if (
-            not term.positive
-            or name in self._decisions
-            or isinstance(labeled_term.dependency, DerivedFact)
-        ):
-            self._unsatisfied.pop(name, None)
-            return
-
-        # Keep the first positive request. Other paths are checked against
-        # the selected packages, not folded into this request's marker.
-        request = self._unsatisfied.get(name, labeled_term.dependency)
-        if request.constraint != term.constraint:
-            request = request.with_constraint(term.constraint)
-        self._unsatisfied[name] = request
+        # Unaffected requests stay first. Restore the rest in the order
+        # they became required, not the order they were last narrowed.
+        pending = []
+        for name in packages:
+            history = self._history[name]
+            if not history:
+                del self._history[name]
+            elif (request := history[-1].request) is not None:
+                pending.append((history[-1].required_at, name, request))
+        for _, name, request in sorted(pending):
+            self._unsatisfied[name] = request
 
     def satisfier(self, term: Term) -> Assignment:
-        """
-        Returns the first Assignment in this solution such that the sublist of
-        assignments up to and including that entry collectively satisfies term.
-        """
-        assigned_term: Term | None = None
+        """Find the first assignment that made this term true."""
+        history = self._history[term.variable]
 
-        for assignment in self._assignments:
-            current = assignment.labeled_term.term
-            if current.variable != term.variable:
-                continue
-            if assignment.cause is None:
-                return assignment
+        # Each assignment only narrows the choices, so once the term is
+        # satisfied it stays satisfied until we backtrack.
+        def satisfied(assignment: Assignment) -> bool:
+            return (
+                assignment.cause is None
+                or assignment.accumulated.relation(term) == SetRelation.SUBSET
+            )
 
-            if assigned_term is None:
-                assigned_term = current
-            else:
-                assigned_term = assigned_term.intersect(current)
-
-            # As soon as we have enough assignments to satisfy term, return them.
-            assert assigned_term is not None
-            if assigned_term.relation(term) == SetRelation.SUBSET:
-                return assignment
-
-        raise RuntimeError(f"[BUG] {term} is not satisfied.")
+        index = bisect_left(history, True, key=satisfied)
+        if index == len(history):
+            raise RuntimeError(f"[BUG] {term} is not satisfied.")
+        return history[index]
 
     def satisfies(self, labeled_term: LabeledTerm) -> bool:
         return self.relation(labeled_term.term) == SetRelation.SUBSET
@@ -188,8 +186,8 @@ class PartialSolution:
             if term.constraint.allows(decision.package.version) == term.positive:
                 return SetRelation.SUBSET
             return SetRelation.DISJOINT
-        current = self._terms.get(term.variable)
-        if current is None:
+        history = self._history.get(term.variable)
+        if not history:
             return SetRelation.OVERLAPPING
 
-        return current.relation(term)
+        return history[-1].accumulated.relation(term)
