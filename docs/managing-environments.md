@@ -69,8 +69,8 @@ You can even just use the minor Python version in this case:
 poetry env use 3.7
 ```
 
-If you want to disable the explicitly activated virtual environment, you can use the
-special `system` Python version to retrieve the default behavior:
+Use `system` to clear the project's saved selection and restore Poetry's default
+environment detection. Any virtual environment active in your shell stays active.
 
 ```bash
 poetry env use system
