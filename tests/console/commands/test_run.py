@@ -193,6 +193,60 @@ def test_run_console_scripts_of_editable_dependencies_on_windows(
     assert tester.execute("quix") == 123
 
 
+def test_run_script_missing_project_package(
+    project_factory: ProjectFactory,
+    command_tester_factory: CommandTesterFactory,
+    env: MockEnv,
+) -> None:
+    poetry = project_factory(
+        pyproject_content="""\
+[project]
+name = "My-Project"
+version = "0.1.0"
+
+[tool.poetry.scripts]
+demo = "my_project.cli:main"
+"""
+    )
+    tester = command_tester_factory("run", poetry=poetry)
+
+    assert tester.execute("demo") == 1
+    message = tester.io.fetch_error()
+    assert "My-Project" in message
+    assert "my_project/" in message
+    assert "my_project.py" in message
+    assert "project root" in message
+    assert "src/" in message
+    assert "tool.poetry.packages" in message
+    assert env.executed == []
+
+
+def test_run_script_missing_package_in_non_package_mode(
+    project_factory: ProjectFactory,
+    command_tester_factory: CommandTesterFactory,
+    env: MockEnv,
+) -> None:
+    from poetry.core.masonry.utils.module import ModuleOrPackageNotFoundError
+
+    poetry = project_factory(
+        pyproject_content="""\
+[tool.poetry]
+package-mode = false
+
+[tool.poetry.scripts]
+demo = "other_module:main"
+"""
+    )
+    tester = command_tester_factory("run", poetry=poetry)
+
+    with pytest.raises(ModuleOrPackageNotFoundError) as exc:
+        tester.execute("demo")
+
+    assert "Could not find the main package" not in str(exc.value)
+    assert "tool.poetry.packages" not in str(exc.value)
+    assert env.executed == []
+
+
 def test_run_script_exit_code(
     poetry_with_scripts: Poetry,
     command_tester_factory: CommandTesterFactory,

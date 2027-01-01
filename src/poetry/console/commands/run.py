@@ -58,6 +58,9 @@ class RunCommand(EnvCommand):
         Otherwise (when an entry point script does not exist), ``sys.argv[0]`` is the
         script name only, i.e. ``poetry run foo`` has ``sys.argv == ['foo']``.
         """
+        from poetry.core.masonry.utils.module import ModuleOrPackageNotFoundError
+        from poetry.core.utils.helpers import module_name
+
         for script_dir in self.env.script_dirs:
             script_path = script_dir / args[0]
             if WINDOWS:
@@ -74,7 +77,23 @@ class RunCommand(EnvCommand):
 
         module, callable_ = script.split(":")
 
-        src_in_sys_path = "sys.path.append('src'); " if self._module.is_in_src() else ""
+        try:
+            in_src = self._module.is_in_src()
+        except ModuleOrPackageNotFoundError:
+            if not self.poetry.is_package_mode:
+                raise
+
+            package = self.poetry.package
+            name = module_name(package.name)
+            self.line_error(
+                f"Could not find the main package for '{package.pretty_name}'.\n"
+                f"Expected '{name}/' or '{name}.py' in the project root or 'src/'.\n"
+                "For a different layout, set `tool.poetry.packages` in pyproject.toml.",
+                style="error",
+            )
+            return 1
+
+        src_in_sys_path = "sys.path.append('src'); " if in_src else ""
 
         cmd = ["python", "-c"]
 
