@@ -4,6 +4,8 @@ import json
 import logging
 import os
 import re
+import shutil
+import tempfile
 import tomllib
 import warnings
 
@@ -266,8 +268,8 @@ class Locker:
             # for reading the lockfile is to determine the line endings. Thus,
             # we do that part for ourselves here, which only takes about 10 ms.
 
-            # get original line endings
-            with open(self.lock, encoding="utf-8", newline="") as f:
+            # Check write access without truncating the file while reading its line ending.
+            with open(self.lock, "r+", encoding="utf-8", newline="") as f:
                 line = f.readline()
             linesep = "\r\n" if line.endswith("\r\n") else "\n"
 
@@ -277,8 +279,27 @@ class Locker:
                 content = content.replace("\r\n", "\n")
             elif linesep == "\r\n":
                 content = re.sub(r"(?<!\r)\n", "\r\n", content)
-            with open(self.lock, "w", encoding="utf-8", newline="") as f:
-                f.write(content)
+            # Stage beside the resolved target so a failed write or close cannot
+            # truncate the existing lock file or replace a symlink to it.
+            target = self.lock.resolve()
+            with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
+                staged = Path(tmp) / target.name
+                staged.write_text(content, encoding="utf-8", newline="")
+                try:
+                    if hasattr(os, "chown"):
+                        src, dst = target.stat(), staged.stat()
+                        if (src.st_uid, src.st_gid) != (dst.st_uid, dst.st_gid):
+                            os.chown(staged, src.st_uid, src.st_gid)
+                    # copystat also copies Linux extended attributes, including
+                    # access ACLs. Keep the new write time for change detection.
+                    shutil.copystat(target, staged)
+                    os.utime(staged)
+                    staged.replace(target)
+                except PermissionError as e:
+                    raise PermissionError(
+                        f"Cannot replace {target} while preserving ownership."
+                        " Check file ownership and directory permissions."
+                    ) from e
 
         else:
             lockfile = TOMLFile(self.lock)
