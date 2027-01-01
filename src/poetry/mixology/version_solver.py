@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import collections
 import functools
+import itertools
 import time
 
 from enum import IntEnum
@@ -18,9 +19,11 @@ from poetry.mixology.incompatibility_cause import NoVersionsCauseError
 from poetry.mixology.incompatibility_cause import PythonCauseError
 from poetry.mixology.incompatibility_cause import RootCauseError
 from poetry.mixology.partial_solution import PartialSolution
+from poetry.mixology.partial_solution import Reachability
 from poetry.mixology.result import SolverResult
 from poetry.mixology.set_relation import SetRelation
 from poetry.mixology.term import Term
+from poetry.packages import DependencyPackage
 from poetry.packages import PackageCollection
 
 
@@ -28,8 +31,8 @@ if TYPE_CHECKING:
     from poetry.core.constraints.version import VersionConstraint
     from poetry.core.packages.package import Package
     from poetry.core.packages.project_package import ProjectPackage
+    from poetry.core.version.markers import BaseMarker
 
-    from poetry.packages import DependencyPackage
     from poetry.puzzle.provider import Provider
 
 
@@ -180,6 +183,9 @@ class VersionSolver:
         ] = collections.defaultdict(set)
         self._solution = PartialSolution()
         self._get_comp_key_cached = functools.cache(self._get_comp_key)
+        self._reachability: dict[
+            str, dict[tuple[BaseMarker, Package | None], Term]
+        ] = {}
 
     @property
     def solution(self) -> PartialSolution:
@@ -199,12 +205,22 @@ class VersionSolver:
         )
 
         try:
-            next: str | None = self._root.name
-            while next is not None:
+            next: str = self._root.name
+            while True:
                 self._propagate(next)
-                next = self._choose_package_version()
+                unsatisfied = self._solution.unsatisfied
+                if unsatisfied:
+                    next = self._choose_package_version(self._choose_next(unsatisfied))
+                    continue
 
-            return self._result()
+                # A later path may activate requirements skipped on the first
+                # path. Propagate them without discarding learned facts.
+                selected = {p.complete_name: p for p in self._solution.decisions}
+                missed = self._check_selection(selected)
+                if missed is None:
+                    return self._result(selected)
+                self._add_incompatibility(missed)
+                next = missed.terms[0].dependency.complete_name
         finally:
             self._log(
                 f"Version solving took {time.time() - start:.3f} seconds.\n"
@@ -621,22 +637,49 @@ class VersionSolver:
         """
         Chooses the next package to resolve.
         """
+        # After backtracking, give the paths that constrained a package a
+        # chance to be selected before trying another release of that package.
+        if self._reachability:
+            other = [
+                d
+                for d in unsatisfied
+                if d.is_direct_origin() or d.complete_name not in self._reachability
+            ]
+            if other:
+                unsatisfied = other
         return min(unsatisfied, key=self._get_comp_key_cached)
 
-    def _choose_package_version(self) -> str | None:
+    def _check_selection(self, selected: dict[str, Package]) -> Incompatibility | None:
+        missed = self._provider.check_selection(selected)
+        if missed is None:
+            return None
+        path, incompatibility = missed
+        # Factor a path into implications. For b -> c -> a, all versions
+        # of b that reach c under the same marker share the fact "c is
+        # needed here". Backtracking retracts that fact like any other term.
+        guards: list[Term] = []
+        for (parent, _), (child, marker) in itertools.pairwise(path):
+            regions = self._reachability.setdefault(child.complete_name, {})
+            key = marker, child if child.is_direct_origin() else None
+            if key not in regions:
+                fact = Reachability(child.complete_name, marker, len(regions))
+                regions[key] = Term(fact, True)
+            reached = regions[key]
+            if not self._solution.satisfies(reached):
+                return Incompatibility(
+                    [Term(parent.to_dependency(), True), *guards, reached.inverse],
+                    DependencyCauseError(marker),
+                )
+            guards = [reached]
+        return Incompatibility([*incompatibility.terms, *guards], incompatibility.cause)
+
+    def _choose_package_version(self, dependency: Dependency) -> str:
         """
         Tries to select a version of a required package.
 
         Returns the name of the package whose incompatibilities should be
-        propagated by _propagate(), or None indicating that version solving is
-        complete and a solution has been found.
+        propagated by _propagate().
         """
-        unsatisfied = self._solution.unsatisfied
-        if not unsatisfied:
-            return None
-
-        dependency = self._choose_next(unsatisfied)
-
         locked = self._provider.get_locked(dependency)
         if locked is None:
             packages = self._dependency_cache.search_for(
@@ -654,7 +697,10 @@ class VersionSolver:
                 complete_name = dependency.complete_name
                 return complete_name
 
-            package.dependency.transitive_marker = dependency.transitive_marker
+            # The cached dependency may also be used by an incompatibility.
+            candidate_dependency = package.dependency.clone()
+            candidate_dependency.transitive_marker = dependency.transitive_marker
+            package = DependencyPackage(candidate_dependency, package.package)
         else:
             package = locked
 
@@ -685,15 +731,13 @@ class VersionSolver:
         complete_name = dependency.complete_name
         return complete_name
 
-    def _result(self) -> SolverResult:
+    def _result(self, selected: dict[str, Package]) -> SolverResult:
         """
         Creates a #SolverResult from the decisions in _solution
         """
-        decisions = self._solution.decisions
-
         return SolverResult(
             self._root,
-            [p for p in decisions if not p.is_root()],
+            [p for p in selected.values() if not p.is_root()],
             self._solution.attempted_solutions,
         )
 
