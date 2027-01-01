@@ -159,6 +159,7 @@ The add command adds required packages to your <comment>pyproject.toml</> and in
         use_groups_section = False
         project_dependency_names: list[NormalizedName | Literal["<include-group>"]] = []
 
+        optional_key = optional
         # Run-Time Deps incl. extras
         if group == MAIN_GROUP:
             if (
@@ -167,9 +168,16 @@ The add command adds required packages to your <comment>pyproject.toml</> and in
             ):
                 use_project_section = True
                 if optional:
-                    project_section = project_content.get(
-                        "optional-dependencies", {}
-                    ).get(optional, Array())
+                    opt_deps = project_content.get("optional-dependencies", {})
+                    optional_key = next(
+                        (
+                            key
+                            for key in opt_deps
+                            if canonicalize_name(key) == canonicalize_name(optional)
+                        ),
+                        optional,
+                    )
+                    project_section = opt_deps.get(optional_key, Array())
                 else:
                     project_section = project_content.get("dependencies", Array())
                 project_dependency_names = [
@@ -357,8 +365,9 @@ The add command adds required packages to your <comment>pyproject.toml</> and in
         if project_section:
             assert group == MAIN_GROUP
             if optional:
+                assert optional_key is not None
                 opt_deps_table = project_content.ensure_table("optional-dependencies")
-                opt_deps_table.setdefault(optional, project_section)
+                opt_deps_table.setdefault(optional_key, project_section)
             elif "dependencies" not in project_content:
                 project_content["dependencies"] = project_section
 
