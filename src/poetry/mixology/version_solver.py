@@ -26,7 +26,7 @@ from poetry.mixology.partial_solution import PartialSolution
 from poetry.mixology.partial_solution import Reachability
 from poetry.mixology.result import SolverResult
 from poetry.mixology.set_relation import SetRelation
-from poetry.mixology.term import Term
+from poetry.mixology.term import LabeledTerm
 from poetry.packages import DependencyPackage
 from poetry.packages import PackageCollection
 
@@ -78,11 +78,11 @@ class Sources:
 
     def __init__(self, name: str) -> None:
         self.index = Index(name)
-        self.default = Term(self.index.to_dependency(), True)
-        self.origins: dict[Term, Dependency] = {}
+        self.default = LabeledTerm.from_dependency(self.index.to_dependency(), True)
+        self.origins: dict[LabeledTerm, Dependency] = {}
         self.requesters: set[Dependency] = set()
 
-    def require(self, dep: Dependency) -> Term:
+    def require(self, dep: Dependency) -> LabeledTerm:
         for pin, origin in self.origins.items():
             if (
                 origin.is_same_source_as(dep)
@@ -95,20 +95,20 @@ class Sources:
             if dep.source_name
             else str(dep.without_features())
         )
-        pin = Term(
+        pin = LabeledTerm.from_dependency(
             SourceChoice(dep.name, len(self.origins) + 1, description),
             True,
         )
         self.origins[pin] = dep
         return pin
 
-    def active(self, solution: PartialSolution) -> Term | None:
+    def active(self, solution: PartialSolution) -> LabeledTerm | None:
         return next((pin for pin in self.origins if solution.satisfies(pin)), None)
 
     def blocked(self, solution: PartialSolution) -> bool:
         return solution.satisfies(self.default.inverse) and not self.active(solution)
 
-    def guard(self, solution: PartialSolution) -> Term:
+    def guard(self, solution: PartialSolution) -> LabeledTerm:
         return self.active(solution) or self.default
 
 
@@ -266,7 +266,7 @@ class VersionSolver:
         ] = collections.defaultdict(set)
         self._solution = PartialSolution()
         self._get_comp_key_cached = functools.cache(self._get_comp_key)
-        self._reachability: dict[str, dict[BaseMarker, Term]] = {}
+        self._reachability: dict[str, dict[BaseMarker, LabeledTerm]] = {}
         self._closed_sources: set[str] = set()
 
     @property
@@ -290,7 +290,9 @@ class VersionSolver:
         root_dependency.is_root = True
 
         self._add_incompatibility(
-            Incompatibility([Term(root_dependency, False)], RootCauseError())
+            Incompatibility(
+                [LabeledTerm.from_dependency(root_dependency, False)], RootCauseError()
+            )
         )
 
         try:
@@ -328,7 +330,7 @@ class VersionSolver:
                 if missed is None:
                     return self._result(selected)
                 self._add_incompatibility(missed)
-                next = missed.terms[0].dependency.complete_name
+                next = missed.terms[0].term.variable
         finally:
             self._log(
                 f"Version solving took {time.time() - start:.3f} seconds.\n"
@@ -397,9 +399,11 @@ class VersionSolver:
         # inconclusive for incompatibility and we can't deduce anything.
         unsatisfied = None
 
-        for term in incompatibility.terms:
-            relation = self._solution.relation(term)
+        for labeled_term in incompatibility.terms:
+            relation = self._solution.relation(labeled_term.term)
 
+            if relation == SetRelation.SUBSET:
+                continue
             if relation == SetRelation.DISJOINT:
                 # If term is already contradicted by _solution, then
                 # incompatibility is contradicted as well and there's nothing new we
@@ -409,16 +413,9 @@ class VersionSolver:
                     self._solution.decision_level
                 ].add(incompatibility)
                 return None
-            elif relation == SetRelation.OVERLAPPING:
-                # If more than one term is inconclusive, we can't deduce anything about
-                # incompatibility.
-                if unsatisfied is not None:
-                    return None
-
-                # If exactly one term in incompatibility is inconclusive, then it's
-                # almost satisfied and [term] is the unsatisfied term. We can add the
-                # inverse of the term to _solution.
-                unsatisfied = term
+            if unsatisfied is not None:
+                return None
+            unsatisfied = labeled_term
 
         # If *all* terms in incompatibility are satisfied by _solution, then
         # incompatibility is satisfied and we have a conflict.
@@ -430,15 +427,10 @@ class VersionSolver:
             self._solution.decision_level
         ].add(incompatibility)
 
-        adverb = "not " if unsatisfied.is_positive() else ""
-        self._log(f"derived: {adverb}{unsatisfied.dependency}")
-
-        self._solution.derive(
-            unsatisfied.dependency, not unsatisfied.is_positive(), incompatibility
-        )
-
-        complete_name: str = unsatisfied.dependency.complete_name
-        return complete_name
+        derived = unsatisfied.inverse
+        self._log(f"derived: {derived}")
+        self._solution.derive(derived, incompatibility)
+        return derived.term.variable
 
     def _resolve_conflict(self, incompatibility: Incompatibility) -> Incompatibility:
         """
@@ -481,17 +473,17 @@ class VersionSolver:
             # closer to the final conclusion that no solution exists.
             previous_satisfier_level = 1
 
-            for term in incompatibility.terms:
-                satisfier = self._solution.satisfier(term)
+            for labeled_term in incompatibility.terms:
+                satisfier = self._solution.satisfier(labeled_term.term)
 
                 if most_recent_satisfier is None:
-                    most_recent_term = term
+                    most_recent_term = labeled_term
                     most_recent_satisfier = satisfier
                 elif most_recent_satisfier.index < satisfier.index:
                     previous_satisfier_level = max(
                         previous_satisfier_level, most_recent_satisfier.decision_level
                     )
-                    most_recent_term = term
+                    most_recent_term = labeled_term
                     most_recent_satisfier = satisfier
                     difference = None
                 else:
@@ -499,11 +491,13 @@ class VersionSolver:
                         previous_satisfier_level, satisfier.decision_level
                     )
 
-                if most_recent_term == term:
+                if most_recent_term == labeled_term:
                     # If most_recent_satisfier doesn't satisfy most_recent_term on its
                     # own, then the next-most-recent satisfier may be the one that
                     # satisfies the remainder.
-                    difference = most_recent_satisfier.difference(most_recent_term)
+                    difference = most_recent_satisfier.labeled_term.term.difference(
+                        labeled_term.term
+                    )
                     if difference is not None:
                         previous_satisfier_level = max(
                             previous_satisfier_level,
@@ -544,12 +538,17 @@ class VersionSolver:
             # incompatibility) while also approximating the intuitive notion of the
             # "root cause" of the conflict.
             new_terms = [
-                term for term in incompatibility.terms if term != most_recent_term
+                labeled_term
+                for labeled_term in incompatibility.terms
+                if labeled_term != most_recent_term
             ]
 
-            for term in most_recent_satisfier.cause.terms:
-                if term.dependency != most_recent_satisfier.dependency:
-                    new_terms.append(term)
+            for labeled_term in most_recent_satisfier.cause.terms:
+                if (
+                    labeled_term.term.variable
+                    != most_recent_satisfier.labeled_term.term.variable
+                ):
+                    new_terms.append(labeled_term)
 
             # The most_recent_satisfier may not satisfy most_recent_term on its own
             # if there are a collection of constraints on most_recent_term that
@@ -565,9 +564,9 @@ class VersionSolver:
             # .. _algorithm documentation:
             # https://github.com/dart-lang/pub/tree/master/doc/solver.md#conflict-resolution
             if difference is not None:
-                inverse = difference.inverse
-                if inverse.dependency != most_recent_satisfier.dependency:
-                    new_terms.append(inverse)
+                new_terms.append(
+                    most_recent_satisfier.labeled_term.with_term(difference.inverse)
+                )
 
             incompatibility = Incompatibility(
                 new_terms,
@@ -578,7 +577,7 @@ class VersionSolver:
             partially = "" if difference is None else " partially"
             self._log(
                 f"! {most_recent_term} is{partially} satisfied by"
-                f" {most_recent_satisfier}"
+                f" {most_recent_satisfier.labeled_term}"
             )
             self._log(f'! which is caused by "{most_recent_satisfier.cause}"')
             self._log(f"! thus: {incompatibility}")
@@ -766,7 +765,7 @@ class VersionSolver:
                 unsatisfied = other
         return min(unsatisfied, key=self._get_comp_key_cached)
 
-    def _source_for(self, dep: Dependency, parent: Term) -> Term:
+    def _source_for(self, dep: Dependency, parent: LabeledTerm) -> LabeledTerm:
         if dep.name not in self._sources:
             self._sources[dep.name] = Sources(dep.name)
         sources = self._sources[dep.name]
@@ -780,23 +779,35 @@ class VersionSolver:
         self._closed_sources.update(d.name for d in blocked)
         for dep in blocked:
             sources = self._sources[dep.name]
-            absent = [Term(d, False) for d in sources.requesters]
+            absent = [LabeledTerm.from_dependency(d, False) for d in sources.requesters]
             if absent and all(self._solution.satisfies(t) for t in absent):
                 return Incompatibility(
-                    [Term(dep, True), sources.default.inverse, *absent],
+                    [
+                        LabeledTerm.from_dependency(dep, True),
+                        sources.default.inverse,
+                        *absent,
+                    ],
                     IncompatibilityCauseError(),
                 )
 
         # An unselected parent is not necessarily excluded. Only reject this
         # dead end: at least one remaining package needs an index candidate
         # before it can request any other source.
-        terms = [Term(p.to_dependency(), True) for p in self._solution.decisions]
+        terms = [
+            LabeledTerm.from_dependency(p.to_dependency(), True)
+            for p in self._solution.decisions
+        ]
         for dep in blocked:
-            terms.extend([Term(dep, True), self._sources[dep.name].default.inverse])
+            terms.extend(
+                [
+                    LabeledTerm.from_dependency(dep, True),
+                    self._sources[dep.name].default.inverse,
+                ]
+            )
         return Incompatibility(terms, IncompatibilityCauseError())
 
     def _facts(
-        self, package: DependencyPackage, guards: list[Term]
+        self, package: DependencyPackage, guards: list[LabeledTerm]
     ) -> Iterator[Incompatibility]:
         for fact in self._provider.incompatibilities_for(package):
             if isinstance(fact.cause, DependencyCauseError):
@@ -819,18 +830,22 @@ class VersionSolver:
         # Factor a path into implications. For b -> c -> a, all versions
         # of b that reach c under the same marker share the fact "c is
         # needed here". Backtracking retracts that fact like any other term.
-        guards: list[Term] = []
+        guards: list[LabeledTerm] = []
         for (parent, _), (child, marker) in itertools.pairwise(path):
             if sources := self._sources.get(parent.name):
                 guards.append(sources.guard(self._solution))
             regions = self._reachability.setdefault(child.complete_name, {})
             if marker not in regions:
                 fact = Reachability(child.complete_name, marker, len(regions))
-                regions[marker] = Term(fact, True)
+                regions[marker] = LabeledTerm.from_dependency(fact, True)
             reached = regions[marker]
             if not self._solution.satisfies(reached):
                 return Incompatibility(
-                    [Term(parent.to_dependency(), True), *guards, reached.inverse],
+                    [
+                        LabeledTerm.from_dependency(parent.to_dependency(), True),
+                        *guards,
+                        reached.inverse,
+                    ],
                     DependencyCauseError(marker),
                 )
             guards = [reached]
@@ -881,7 +896,8 @@ class VersionSolver:
                 # add an incompatibility that indicates that.
                 self._add_incompatibility(
                     Incompatibility(
-                        [Term(dependency, True), *guards], NoVersionsCauseError()
+                        [LabeledTerm.from_dependency(dependency, True), *guards],
+                        NoVersionsCauseError(),
                     )
                 )
 
@@ -902,7 +918,13 @@ class VersionSolver:
                 raise
             candidate = package.package.with_features(dependency.features)
             self._add_incompatibility(
-                Incompatibility([Term(candidate.to_dependency(), True), *guards], error)
+                Incompatibility(
+                    [
+                        LabeledTerm.from_dependency(candidate.to_dependency(), True),
+                        *guards,
+                    ],
+                    error,
+                )
             )
             return dependency.complete_name
 
@@ -916,9 +938,9 @@ class VersionSolver:
             # We'll continue adding its dependencies, then go back to
             # unit propagation which will guide us to choose a better version.
             conflict = conflict or all(
-                term.dependency.complete_name == dependency.complete_name
-                or self._solution.satisfies(term)
-                for term in incompatibility.terms
+                labeled_term.term.variable == dependency.complete_name
+                or self._solution.satisfies(labeled_term)
+                for labeled_term in incompatibility.terms
             )
 
         if not conflict:
@@ -944,19 +966,10 @@ class VersionSolver:
     def _add_incompatibility(self, incompatibility: Incompatibility) -> None:
         self._log(f"fact: {incompatibility}")
 
-        for term in incompatibility.terms:
-            if term.dependency.complete_name not in self._incompatibilities:
-                self._incompatibilities[term.dependency.complete_name] = []
-
-            if (
-                incompatibility
-                in self._incompatibilities[term.dependency.complete_name]
-            ):
-                continue
-
-            self._incompatibilities[term.dependency.complete_name].append(
-                incompatibility
-            )
+        for labeled_term in incompatibility.terms:
+            related = self._incompatibilities.setdefault(labeled_term.term.variable, [])
+            if incompatibility not in related:
+                related.append(incompatibility)
 
     def _log(self, text: str) -> None:
         self._provider.debug(text, self._solution.attempted_solutions)

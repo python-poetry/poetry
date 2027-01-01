@@ -2,24 +2,39 @@ from __future__ import annotations
 
 from poetry.core.constraints.version import parse_constraint
 from poetry.core.packages.dependency import Dependency
-from poetry.core.packages.vcs_dependency import VCSDependency
 from poetry.core.version.markers import parse_marker
 
+from poetry.mixology.set_relation import SetRelation
+from poetry.mixology.term import LabeledTerm
 from poetry.mixology.term import Term
 
 
-def test_exclusion_does_not_change_the_source_or_marker_of_a_requirement() -> None:
-    requirement = Dependency("a", ">=1")
-    requirement.transitive_marker = parse_marker("python_version < '3.11'")
-    excluded = VCSDependency("a", "git", "https://example.org/a.git")
-    excluded.constraint = "2"
-    excluded.transitive_marker = parse_marker("python_version >= '3.11'")
+def test_marker_does_not_change_disjointness() -> None:
+    left = Dependency("a", "2")
+    left.transitive_marker = parse_marker("sys_platform == 'linux'")
+    right = Dependency("a", ">=1")
+    right.transitive_marker = parse_marker("sys_platform == 'win32'")
+    positive = LabeledTerm.from_dependency(left, True).term
+    negative = LabeledTerm.from_dependency(right, False).term
 
-    positive = Term(requirement, True)
-    negative = Term(excluded, False)
-    for result in (positive.intersect(negative), negative.intersect(positive)):
-        assert result is not None
-        assert result.is_positive()
-        assert result.constraint == parse_constraint(">=1,!=2")
-        assert not result.dependency.is_direct_origin()
-        assert result.dependency.transitive_marker == requirement.transitive_marker
+    assert positive.relation(negative) == SetRelation.DISJOINT
+    assert negative.relation(positive) == SetRelation.DISJOINT
+    assert positive.intersect(negative) is None
+
+
+def test_term_set_relations() -> None:
+    terms = [
+        Term("a", parse_constraint(constraint), positive)
+        for constraint in ("*", "1", "<2", ">=2", ">=1,<3", "!=2")
+        for positive in (False, True)
+    ]
+    for left in terms:
+        for right in terms:
+            intersection = left.intersect(right)
+            assert intersection == right.intersect(left)
+            assert (intersection is None) == (
+                left.relation(right) == SetRelation.DISJOINT
+            )
+            assert (left.difference(right) is None) == (
+                left.relation(right) == SetRelation.SUBSET
+            )

@@ -33,7 +33,7 @@ from poetry.mixology.incompatibility_cause import DependencyCauseError
 from poetry.mixology.incompatibility_cause import InvalidCandidateError
 from poetry.mixology.incompatibility_cause import NoVersionsCauseError
 from poetry.mixology.incompatibility_cause import PythonCauseError
-from poetry.mixology.term import Term
+from poetry.mixology.term import LabeledTerm
 from poetry.packages import DependencyPackage
 from poetry.packages.direct_origin import DirectOrigin
 from poetry.packages.package_collection import PackageCollection
@@ -516,7 +516,7 @@ class Provider:
             ):
                 return [unsupported]
 
-        parent = Term(package.to_dependency(), True)
+        parent = LabeledTerm.from_dependency(package.to_dependency(), True)
         incompatibilities = []
         for dep in dependencies:
             marker = dep.transitive_marker
@@ -527,12 +527,15 @@ class Provider:
                     continue
                 marker = dep.marker
             requirement = Incompatibility(
-                [parent, Term(dep, False)], DependencyCauseError(marker)
+                [parent, LabeledTerm.from_dependency(dep, False)],
+                DependencyCauseError(marker),
             )
             if self._is_unavailable_direct_origin(dep):
                 # Rule out only this parent version. Another version may
                 # require the same range from the index instead.
-                unavailable = Incompatibility([Term(dep, True)], NoVersionsCauseError())
+                unavailable = Incompatibility(
+                    [LabeledTerm.from_dependency(dep, True)], NoVersionsCauseError()
+                )
                 return [
                     Incompatibility(
                         [parent], ConflictCauseError(requirement, unavailable)
@@ -567,7 +570,7 @@ class Provider:
         if supported.allows_all(required):
             return None
         return Incompatibility(
-            [Term(package.to_dependency(), True)],
+            [LabeledTerm.from_dependency(package.to_dependency(), True)],
             PythonCauseError(
                 package.python_versions, str(self._python_constraint), supported
             ),
@@ -680,7 +683,10 @@ class Provider:
                 # Keep the edge inactive outside this path. Any conditional
                 # requirements of its child need their own reachability guards.
                 return path, Incompatibility(
-                    [Term(package.to_dependency(), True), Term(dep, False)],
+                    [
+                        LabeledTerm.from_dependency(package.to_dependency(), True),
+                        LabeledTerm.from_dependency(dep, False),
+                    ],
                     DependencyCauseError(needed),
                 )
         return None

@@ -7,7 +7,7 @@ from poetry.core.packages.url_dependency import URLDependency
 
 from poetry.mixology.incompatibility import Incompatibility
 from poetry.mixology.incompatibility_cause import DependencyCauseError
-from poetry.mixology.term import Term
+from poetry.mixology.term import LabeledTerm
 
 
 def get_url_dependency(name: str, url: str, version: str) -> URLDependency:
@@ -45,7 +45,10 @@ def test_str_dependency_cause(
     dependency1: Dependency, dependency2: Dependency, expected: str
 ) -> None:
     incompatibility = Incompatibility(
-        [Term(dependency1, True), Term(dependency2, False)],
+        [
+            LabeledTerm.from_dependency(dependency1, True),
+            LabeledTerm.from_dependency(dependency2, False),
+        ],
         DependencyCauseError(dependency2.transitive_marker),
     )
     assert str(incompatibility) == expected
