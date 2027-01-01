@@ -48,7 +48,6 @@ class DebugResolveCommand(InitCommand):
 
         from poetry.factory import Factory
         from poetry.puzzle.solver import Solver
-        from poetry.repositories.repository import Repository
         from poetry.repositories.repository_pool import RepositoryPool
         from poetry.utils.env import EnvManager
 
@@ -97,6 +96,17 @@ class DebugResolveCommand(InitCommand):
         self.line("Resolution results:")
         self.line("")
 
+        if self.option("install"):
+            env = EnvManager(self.poetry).get()
+            pool = RepositoryPool.from_packages(
+                [op.package for op in ops], self.poetry.config
+            )
+
+            solver = Solver(package, pool, [], [], NullIO())
+            with solver.use_environment(env):
+                ops = solver.solve().calculate_operations()
+            ops = [op for op in ops if not op.skipped]
+
         if self.option("tree"):
             show_command = self.get_application().find("show")
             assert isinstance(show_command, ShowCommand)
@@ -117,23 +127,7 @@ class DebugResolveCommand(InitCommand):
         table.style.set_vertical_border_chars("", " ")
         rows: Rows = []
 
-        if self.option("install"):
-            env = EnvManager(self.poetry).get()
-            pool = RepositoryPool(config=self.poetry.config)
-            locked_repository = Repository("poetry-locked")
-            for op in ops:
-                locked_repository.add_package(op.package)
-
-            pool.add_repository(locked_repository)
-
-            solver = Solver(package, pool, [], [], NullIO())
-            with solver.use_environment(env):
-                ops = solver.solve().calculate_operations()
-
         for op in ops:
-            if self.option("install") and op.skipped:
-                continue
-
             pkg = op.package
             row = [
                 f"<c1>{pkg.complete_name}</c1>",
