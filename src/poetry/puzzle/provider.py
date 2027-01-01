@@ -536,8 +536,11 @@ class Provider:
         parent = Term(package.to_dependency(), True)
         incompatibilities = []
         for dep in self._get_dependencies_with_overrides(dependencies, package):
+            marker = dep.transitive_marker.without_extras().intersect(
+                dep.marker.without_extras()
+            )
             requirement = Incompatibility(
-                [parent, Term(dep, False)], DependencyCauseError()
+                [parent, Term(dep, False)], DependencyCauseError(marker)
             )
             if self._is_unavailable_direct_origin(dep):
                 # Rule out only this parent version. Another version may
@@ -1106,7 +1109,9 @@ class Provider:
         return merged_dependencies
 
     def _is_relevant_marker(
-        self, marker: BaseMarker, active_extras: Collection[NormalizedName] | None
+        self,
+        marker: BaseMarker,
+        active_extras: Collection[NormalizedName] | None = None,
     ) -> bool:
         """Check whether the marker applies with the selected extras and Python range."""
         # An extra and a Python constraint must apply in the same marker branch.

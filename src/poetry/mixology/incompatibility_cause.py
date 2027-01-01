@@ -4,6 +4,8 @@ from typing import TYPE_CHECKING
 
 
 if TYPE_CHECKING:
+    from poetry.core.version.markers import BaseMarker
+
     from poetry.mixology.incompatibility import Incompatibility
 
 
@@ -22,7 +24,8 @@ class NoVersionsCauseError(IncompatibilityCauseError):
 
 
 class DependencyCauseError(IncompatibilityCauseError):
-    pass
+    def __init__(self, marker: BaseMarker) -> None:
+        self.marker = marker
 
 
 class ConflictCauseError(IncompatibilityCauseError):
