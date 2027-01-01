@@ -2,16 +2,29 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from poetry.core.packages.dependency import Dependency
+
 from poetry.mixology.assignment import Assignment
 from poetry.mixology.set_relation import SetRelation
 
 
 if TYPE_CHECKING:
-    from poetry.core.packages.dependency import Dependency
     from poetry.core.packages.package import Package
+    from poetry.core.version.markers import BaseMarker
 
     from poetry.mixology.incompatibility import Incompatibility
     from poetry.mixology.term import Term
+
+
+class Reachability(Dependency):
+    """A derived fact, not a package that needs a version decision."""
+
+    def __init__(self, name: str, marker: BaseMarker, index: int) -> None:
+        super().__init__(f"|{name}|{index}", "*")
+        self._description = f"{name} under {marker}" if not marker.is_any() else name
+
+    def __str__(self) -> str:
+        return self._description
 
 
 class PartialSolution:
@@ -70,6 +83,7 @@ class PartialSolution:
             term.dependency
             for term in self._positive.values()
             if term.dependency.complete_name not in self._decisions
+            and not isinstance(term.dependency, Reachability)
         ]
 
     def decide(self, package: Package) -> None:
