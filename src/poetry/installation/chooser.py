@@ -120,7 +120,9 @@ class Chooser:
                 package, links_seen, wheels_skipped, sdists_skipped, unsupported_wheels
             )
 
-        return self._choose_hash_verified_link(package, repository, links)
+        selected = self._choose_hash_verified_link(package, repository, links)
+        logger.debug("Selected %s for installation", selected.filename)
+        return selected
 
     def _no_links_found_error(
         self,
