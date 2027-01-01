@@ -593,13 +593,14 @@ class Provider:
                     return self.branch.split(marker)
         return None
 
-    def check_selection(
-        self, selected: dict[str, Package]
-    ) -> tuple[PackagePath, Package, Dependency | None, BaseMarker] | None:
-        """Find a requirement missed because a package was selected on another path.
+    def missed_requirements(
+        self, selected: dict[str, Package], *, source_for: Dependency | None = None
+    ) -> Iterator[tuple[PackagePath, Package, Dependency | None, BaseMarker]]:
+        """Find requirements missed when a package was first selected.
 
-        Return its path, parent, dependency and scope. A missing dependency
-        denotes the parent's Python requirement.
+        A dependency of None means the package needs a different Python version.
+        Before a lookup, check source pins for that request and for packages
+        already selected. Other dependencies can wait until the final check.
         """
         if not any(
             not p.python_constraint.allows_all(self._python_constraint)
@@ -609,9 +610,14 @@ class Provider:
             )
             for p in selected.values()
         ):
-            return None
+            return
 
         scope = self.branch.marker
+
+        def split_if_not_covered(scope: BaseMarker, *, by: BaseMarker) -> None:
+            if self._is_relevant_marker(scope.intersect(by.invert())):
+                raise OverrideNeededError(*self.branch.split(by))
+
         seen: dict[Package, BaseMarker] = {}
         pending: deque[tuple[Package, BaseMarker, PackagePath]] = deque(
             [(selected[self._package.complete_name], scope, ())]
@@ -628,8 +634,8 @@ class Provider:
 
             if not package.is_root():
                 path = (*path, (package, reached))
-                if not self.supports_python(package, reached):
-                    return path, package, None, reached
+                if source_for is None and not self.supports_python(package, reached):
+                    yield path, package, None, reached
 
             extras = expand_package_extras(package, package.features).keys()
             dependencies = (
@@ -645,25 +651,28 @@ class Provider:
                 if not self._is_relevant_marker(needed):
                     continue
                 child = selected.get(dep.complete_name)
-                if child is not None and dep.constraint.allows(child.version):
-                    if child.source_satisfies(dep):
-                        if all(p != child for p, _ in path):
-                            pending.append((child, needed, path))
+                if child is not None and child.satisfies(dep):
+                    if all(p != child for p, _ in path):
+                        pending.append((child, needed, path))
+                    continue
+                if source_for is not None:
+                    if not (dep.is_direct_origin() or dep.source_name):
                         continue
-                    if self._is_relevant_marker(
-                        self.branch.marker.intersect(needed.invert())
-                    ):
-                        raise OverrideNeededError(*self.branch.split(needed))
+                    if child is None:
+                        if dep.name != source_for.name:
+                            continue
+                        requested = scope.intersect(source_for.transitive_marker)
+                        split_if_not_covered(requested, by=needed)
+
+                if child is not None and dep.constraint.allows(child.version):
+                    split_if_not_covered(scope, by=needed)
                     if not dep.is_direct_origin():
                         raise IncompatibleConstraintsError(
                             package, dep, child.to_dependency(), with_sources=True
                         )
                 elif not dep.transitive_marker.is_empty():
                     continue
-                # Keep the edge inactive outside this path. Any conditional
-                # requirements of its child need their own reachability guards.
-                return path, package, dep, needed
-        return None
+                yield path, package, dep, needed
 
     @staticmethod
     def _files_list_for_cmp(files: Sequence[PackageFile]) -> list[str]:

@@ -34,6 +34,7 @@ if TYPE_CHECKING:
     from poetry.mixology.result import SolverResult
     from poetry.mixology.term import Term
     from poetry.packages import DependencyPackage
+    from poetry.puzzle.provider import PackagePath
     from poetry.puzzle.provider import Provider
 
 
@@ -122,6 +123,7 @@ class ResolutionModel:
         # For these packages we've ruled out versions assuming we knew
         # every way to get them. A new source can change that conclusion.
         self._assumed_complete: set[str] = set()
+        self._has_deferred_sources = False
 
     def backtrack(self, level: int) -> None:
         self._dependency_cache.clear_level(level)
@@ -182,6 +184,8 @@ class ResolutionModel:
                 # A different parent might still need this package, but
                 # not in the environments where this dependency applies.
                 if not dep.marker.is_any():
+                    if dep.is_direct_origin() or dep.source_name:
+                        self._has_deferred_sources = True
                     continue
                 marker = dep.marker
             if self._provider.unavailable_origin(dep):
@@ -232,11 +236,23 @@ class ResolutionModel:
             [parent, LabeledTerm.from_dependency(dep, False), *guards], cause
         )
 
-    def _check_selection(self) -> Incompatibility | None:
-        missed = self._provider.check_selection(self._solution.packages)
-        if missed is None:
-            return None
-        path, package, dep, needed = missed
+    def _check_selection(
+        self, *, source_for: Dependency | None = None
+    ) -> Incompatibility | None:
+        for missed in self._provider.missed_requirements(
+            self._solution.packages, source_for=source_for
+        ):
+            if requirement := self._missing_requirement(*missed):
+                return requirement
+        return None
+
+    def _missing_requirement(
+        self,
+        path: PackagePath,
+        package: Package,
+        dep: Dependency | None,
+        needed: BaseMarker,
+    ) -> Incompatibility | None:
         # If several versions of b need c on Windows, they can share the
         # same condition: "c is needed on Windows". If we switch to a version
         # of b that doesn't need c, PubGrub can undo that condition.
@@ -272,6 +288,13 @@ class ResolutionModel:
         return None
 
     def _candidate(self, dependency: Dependency) -> Candidate | Incompatibility:
+        # Another path may now require foo from Git. Check before trying
+        # foo from the index: if both provide 1.0 and the index copy has a
+        # missing dependency, we could wrongly rule out 1.0 altogether.
+        if self._has_deferred_sources:
+            missed = self._check_selection(source_for=dependency)
+            if missed is not None:
+                return missed
         guards = []
         if source := self._source(dependency.name):
             sources = self._sources[dependency.name]

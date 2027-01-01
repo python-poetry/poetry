@@ -78,6 +78,81 @@ def test_named_repository_in_debug_output(
     assert "lib from repo" in io.fetch_output()
 
 
+@pytest.mark.parametrize("constraint", ["*", "2.0"])
+@pytest.mark.parametrize("broken_index_release", [False, True])
+def test_later_path_introduces_git_before_index_lookup_fails(
+    package: ProjectPackage,
+    repo: Repository,
+    solver: Solver,
+    git: Package,
+    constraint: str,
+    broken_index_release: bool,
+) -> None:
+    package.add_dependency(get_dependency("a", {"platform": "linux"}))
+    package.add_dependency(get_dependency("b"))
+    package.add_dependency(
+        get_dependency("lib", {"platform": "win32", "version": constraint})
+    )
+    a = get_package("a", "1")
+    dep = git_requirement()
+    dep.marker = "sys_platform == 'win32'"
+    a.add_dependency(dep)
+    b = get_package("b", "1")
+    b.add_dependency(get_dependency("a", {"version": "<2", "platform": "win32"}))
+    repo.add_package(a)
+    repo.add_package(b)
+    if broken_index_release:
+        index = get_package("lib", "2.0")
+        index.add_dependency(get_dependency("missing"))
+        repo.add_package(index)
+
+    assert solver.solve().get_solved_packages().keys() == {a, b, git}
+
+
+def test_missing_index_package_does_not_trigger_an_unrelated_git_fetch(
+    package: ProjectPackage, repo: Repository, solver: Solver, mocker: MockerFixture
+) -> None:
+    package.add_dependency(get_dependency("a", {"platform": "linux"}))
+    package.add_dependency(get_dependency("z"))
+    a = get_package("a", "1")
+    dep = git_requirement()
+    dep.marker = "sys_platform == 'win32'"
+    a.add_dependency(dep)
+    older = get_package("z", "1")
+    newer = get_package("z", "2")
+    newer.add_dependency(get_dependency("a", {"platform": "win32"}))
+    newer.add_dependency(get_dependency("missing"))
+    for candidate in (a, older, newer):
+        repo.add_package(candidate)
+    fetch = mocker.patch.object(
+        solver.provider, "_search_for_vcs", side_effect=AssertionError
+    )
+
+    assert solver.solve().get_solved_packages().keys() == {a, older}
+    fetch.assert_not_called()
+
+
+def test_an_already_known_requirement_does_not_hide_a_later_source(
+    package: ProjectPackage, repo: Repository, solver: Solver, git: Package
+) -> None:
+    z = get_package("z", "2")
+    for name, dep in (("a", get_dependency("lib")), ("b", git_requirement())):
+        package.add_dependency(get_dependency(name, {"platform": "linux"}))
+        parent = get_package(name, "1")
+        dep.marker = "sys_platform == 'win32'"
+        parent.add_dependency(dep)
+        repo.add_package(parent)
+        z.add_dependency(get_dependency(name, {"platform": "win32"}))
+    repo.add_package(z)
+    repo.add_package(get_package("z", "1"))
+    package.add_dependency(get_dependency("z"))
+    package.add_dependency(get_dependency("lib", {"platform": "win32"}))
+
+    solved = solver.solve().get_solved_packages()
+    assert git in solved
+    assert z in solved
+
+
 @pytest.mark.parametrize("versions", [("1",), ("1", "2")])
 def test_later_requirement_cannot_change_a_decided_build(
     package: ProjectPackage, repo: Repository, solver: Solver, versions: tuple[str, ...]

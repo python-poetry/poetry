@@ -3848,7 +3848,7 @@ def test_solver_propagates_unconditional_descendants_of_a_late_path(
         parent.add_dependency(get_dependency(child.name))
     for candidate in (a, b, c, *chain):
         repo.add_package(candidate)
-    checks = mocker.spy(solver.provider, "check_selection")
+    checks = mocker.spy(solver.provider, "missed_requirements")
 
     solved = solver.solve().get_solved_packages()
 
