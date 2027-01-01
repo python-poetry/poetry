@@ -27,13 +27,9 @@ from poetry.core.version.markers import EmptyMarker
 from poetry.core.version.markers import parse_marker
 from poetry.core.version.markers import union as marker_union
 
-from poetry.mixology.incompatibility import Incompatibility
-from poetry.mixology.incompatibility_cause import ConflictCauseError
 from poetry.mixology.incompatibility_cause import DependencyCauseError
 from poetry.mixology.incompatibility_cause import InvalidCandidateError
-from poetry.mixology.incompatibility_cause import NoVersionsCauseError
 from poetry.mixology.incompatibility_cause import PythonCauseError
-from poetry.mixology.term import LabeledTerm
 from poetry.packages import DependencyPackage
 from poetry.packages.direct_origin import DirectOrigin
 from poetry.packages.package_collection import PackageCollection
@@ -62,6 +58,7 @@ if TYPE_CHECKING:
     from poetry.core.packages.vcs_dependency import VCSDependency
     from poetry.core.version.markers import BaseMarker
 
+    from poetry.mixology.incompatibility import Incompatibility
     from poetry.repositories import RepositoryPool
     from poetry.utils.env import Env
 
@@ -493,63 +490,11 @@ class Provider:
 
         return package
 
-    def incompatibilities_for(
-        self, dependency_package: DependencyPackage
-    ) -> list[Incompatibility]:
-        """
-        Returns incompatibilities that encapsulate a given package's dependencies,
-        or that it can't be safely selected.
-
-        If multiple subsequent versions of this package have the same
-        dependencies, this will return incompatibilities that reflect that. It
-        won't return incompatibilities that have already been returned by a
-        previous call to _incompatibilities_for().
-        """
-        package = dependency_package.package
-        if package.is_root():
-            dependencies = package.all_requires
-        else:
-            dependencies = package.requires
-
-            if unsupported := self._python_incompatibility(
-                package, dependency_package.dependency.transitive_marker
-            ):
-                return [unsupported]
-
-        parent = LabeledTerm.from_dependency(package.to_dependency(), True)
-        incompatibilities = []
-        for dep in dependencies:
-            marker = dep.transitive_marker
-            if marker.is_empty():
-                # A conditional path can disappear on backtracking. Only an
-                # unconditional edge follows from the parent version alone.
-                if not dep.marker.is_any():
-                    continue
-                marker = dep.marker
-            requirement = Incompatibility(
-                [parent, LabeledTerm.from_dependency(dep, False)],
-                DependencyCauseError(marker),
-            )
-            if self._is_unavailable_direct_origin(dep):
-                # Rule out only this parent version. Another version may
-                # require the same range from the index instead.
-                unavailable = Incompatibility(
-                    [LabeledTerm.from_dependency(dep, True)], NoVersionsCauseError()
-                )
-                return [
-                    Incompatibility(
-                        [parent], ConflictCauseError(requirement, unavailable)
-                    )
-                ]
-            incompatibilities.append(requirement)
-        return incompatibilities
-
-    def _is_unavailable_direct_origin(self, dep: Dependency) -> bool:
+    def unavailable_origin(self, dep: Dependency) -> bool:
         if not self._load_deferred or not dep.is_direct_origin():
             return False
-
-        # complete_package may have fetched this origin for a different
-        # constraint, even though the lock satisfies this one.
+        # A different constraint may have required a fresh lookup even
+        # though the lock satisfies this request.
         origin = self._deferred_cache.get(dep)
         return (
             origin is not None
@@ -557,24 +502,62 @@ class Provider:
             and self.get_locked(dep) is None
         )
 
-    def _python_incompatibility(
-        self, package: Package, reached: BaseMarker
-    ) -> Incompatibility | None:
+    @property
+    def python_constraint(self) -> VersionConstraint:
+        return self._python_constraint
+
+    def supports_python(self, package: Package, reached: BaseMarker) -> bool:
         supported = package.python_constraint
         if supported.allows_all(self._python_constraint):
-            return None
+            return True
         scope = self.branch.marker.intersect(reached)
         required = self._python_constraint.intersect(
             get_python_constraint_from_marker(scope)
         )
-        if supported.allows_all(required):
+        return supported.allows_all(required)
+
+    def recover_from_marker_conflict(
+        self, incompatibility: Incompatibility
+    ) -> tuple[ResolutionBranch, ...] | None:
+        """
+        Split if the requirements behind the failure have no common environment.
+
+        The conflict need not be between two requirements on the same package
+        (#5506). For example, one version may require a missing package on Linux
+        and another a different missing package on Windows.
+        """
+        scope = self.branch.marker
+        common = scope
+        # Python exclusions need not round-trip through PEP 508 markers.
+        # Keep them as constraints until a split is actually needed.
+        python = self._python_constraint
+        python_split = None
+        for incompat in incompatibility.external_incompatibilities:
+            overlap = common
+            remaining = python
+            if isinstance(incompat.cause, PythonCauseError):
+                remaining = python.difference(incompat.cause.supported)
+            elif isinstance(incompat.cause, DependencyCauseError):
+                overlap = common.intersect(incompat.cause.marker)
+            else:
+                continue
+
+            if self._is_relevant_marker(overlap) and remaining.allows_any(
+                get_python_constraint_from_marker(overlap)
+            ):
+                if isinstance(incompat.cause, PythonCauseError) and remaining != python:
+                    python_split = incompat.cause.supported
+                common = overlap
+                python = remaining
+                continue
+
+            # Split on a condition that narrowed the common environment.
+            if self._is_relevant_marker(scope.intersect(common.invert())):
+                return self.branch.split(common)
+            if python_split is not None:
+                return self.split_by_python(python_split)
             return None
-        return Incompatibility(
-            [LabeledTerm.from_dependency(package.to_dependency(), True)],
-            PythonCauseError(
-                package.python_versions, str(self._python_constraint), supported
-            ),
-        )
+        return None
 
     def split_by_python(
         self, versions: VersionConstraint
@@ -616,10 +599,11 @@ class Provider:
 
     def check_selection(
         self, selected: dict[str, Package]
-    ) -> tuple[PackagePath, Incompatibility] | None:
+    ) -> tuple[PackagePath, Package, Dependency | None, BaseMarker] | None:
         """Find a requirement missed because a package was selected on another path.
 
-        Return the path needed to justify the requirement.
+        Return its path, parent, dependency and scope. A missing dependency
+        denotes the parent's Python requirement.
         """
         if not any(
             not p.python_constraint.allows_all(self._python_constraint)
@@ -648,8 +632,8 @@ class Provider:
 
             if not package.is_root():
                 path = (*path, (package, reached))
-                if unsupported := self._python_incompatibility(package, reached):
-                    return path, unsupported
+                if not self.supports_python(package, reached):
+                    return path, package, None, reached
 
             extras = expand_package_extras(package, package.features).keys()
             dependencies = (
@@ -682,13 +666,7 @@ class Provider:
                     continue
                 # Keep the edge inactive outside this path. Any conditional
                 # requirements of its child need their own reachability guards.
-                return path, Incompatibility(
-                    [
-                        LabeledTerm.from_dependency(package.to_dependency(), True),
-                        LabeledTerm.from_dependency(dep, False),
-                    ],
-                    DependencyCauseError(needed),
-                )
+                return path, package, dep, needed
         return None
 
     @staticmethod

@@ -7,7 +7,7 @@ from unittest import mock
 import pytest
 
 from poetry.factory import Factory
-from poetry.mixology.version_solver import DependencyCache
+from poetry.puzzle.dependency_cache import DependencyCache
 from tests.helpers import MOCK_DEFAULT_GIT_REVISION
 from tests.mixology.helpers import add_to_repo
 

@@ -7,6 +7,7 @@ from poetry.core.packages.package import Package
 from poetry.factory import Factory
 from poetry.mixology.failure import SolveFailureError
 from poetry.mixology.version_solver import VersionSolver
+from poetry.puzzle.resolution_model import ResolutionModel
 
 
 if TYPE_CHECKING:
@@ -48,7 +49,7 @@ def check_solver_result(
     tries: int | None = None,
     use_latest: list[NormalizedName] | None = None,
 ) -> SolverResult | None:
-    solver = VersionSolver(root, provider)
+    solver = VersionSolver(root, ResolutionModel(provider))
     with provider.use_latest_for(use_latest or []):
         try:
             solution = solver.solve()

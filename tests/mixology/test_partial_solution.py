@@ -10,8 +10,8 @@ from poetry.core.version.markers import parse_marker
 from poetry.mixology.incompatibility import Incompatibility
 from poetry.mixology.incompatibility_cause import DependencyCauseError
 from poetry.mixology.partial_solution import PartialSolution
-from poetry.mixology.partial_solution import Reachability
 from poetry.mixology.term import LabeledTerm
+from poetry.puzzle.resolution_model import Reachability
 
 
 def test_unsatisfied_order_after_backtracking() -> None:

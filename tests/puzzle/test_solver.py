@@ -6686,7 +6686,7 @@ def test_solver_should_not_raise_errors_for_irrelevant_transitive_python_constra
         raise RuntimeError
 
     mocker.patch(
-        "poetry.mixology.version_solver.VersionSolver._choose_next",
+        "poetry.puzzle.resolution_model.ResolutionModel.choose_next",
         side_effect=patched_choose_next,
     )
 
@@ -6748,7 +6748,7 @@ def test_solver_should_not_raise_errors_for_irrelevant_transitive_python_constra
         raise RuntimeError
 
     mocker.patch(
-        "poetry.mixology.version_solver.VersionSolver._choose_next",
+        "poetry.puzzle.resolution_model.ResolutionModel.choose_next",
         side_effect=patched_choose_next,
     )
 

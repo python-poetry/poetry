@@ -14,14 +14,14 @@ if TYPE_CHECKING:
 
 class SolveFailureError(Exception):
     def __init__(self, incompatibility: Incompatibility) -> None:
-        self._incompatibility = incompatibility
+        self.incompatibility = incompatibility
 
     @property
     def message(self) -> str:
         return str(self)
 
     def __str__(self) -> str:
-        return _Writer(self._incompatibility).write()
+        return _Writer(self.incompatibility).write()
 
 
 class _Writer:

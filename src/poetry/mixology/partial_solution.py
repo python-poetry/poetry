@@ -11,7 +11,6 @@ from poetry.mixology.term import LabeledTerm
 
 if TYPE_CHECKING:
     from poetry.core.packages.package import Package
-    from poetry.core.version.markers import BaseMarker
 
     from poetry.mixology.incompatibility import Incompatibility
     from poetry.mixology.term import Term
@@ -19,15 +18,6 @@ if TYPE_CHECKING:
 
 class DerivedFact(Dependency):
     """A derived fact, not a package that needs a version decision."""
-
-
-class Reachability(DerivedFact):
-    def __init__(self, name: str, marker: BaseMarker, index: int) -> None:
-        super().__init__(f"|{name}|{index}", "*")
-        self._description = f"{name} under {marker}" if not marker.is_any() else name
-
-    def __str__(self) -> str:
-        return self._description
 
 
 class PartialSolution:

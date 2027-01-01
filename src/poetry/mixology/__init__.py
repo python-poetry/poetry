@@ -2,8 +2,6 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from poetry.mixology.version_solver import VersionSolver
-
 
 if TYPE_CHECKING:
     from poetry.core.packages.project_package import ProjectPackage
@@ -13,6 +11,6 @@ if TYPE_CHECKING:
 
 
 def resolve_version(root: ProjectPackage, provider: Provider) -> SolverResult:
-    solver = VersionSolver(root, provider)
+    from poetry.puzzle.resolution_model import ResolutionModel
 
-    return solver.solve()
+    return ResolutionModel(provider).solve(root)
