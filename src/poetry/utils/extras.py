@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections import defaultdict
 from typing import TYPE_CHECKING
 
 
@@ -28,8 +29,11 @@ def get_extra_package_names(
     if not extra_names:
         return set()
 
-    # lookup for packages by name, faster than looping over packages repeatedly
-    packages_by_name = {package.name: package for package in packages}
+    # lookup for packages by name, keeping all entries when a package appears
+    # multiple times (e.g. different versions or sources)
+    packages_by_name: dict[NormalizedName, list[Package]] = defaultdict(list)
+    for package in packages:
+        packages_by_name[package.name].append(package)
 
     # Depth-first search, with our entry points being the packages directly required by
     # extras.
@@ -44,12 +48,13 @@ def get_extra_package_names(
         package_name = stack.pop()
 
         # We expect to find all packages, but can just carry on if we don't.
-        package = packages_by_name.get(package_name)
-        if package is None or package.name in seen_package_names:
+        matched_packages = packages_by_name.get(package_name)
+        if matched_packages is None or package_name in seen_package_names:
             continue
 
-        seen_package_names.add(package.name)
+        seen_package_names.add(package_name)
 
-        stack += [dependency.name for dependency in package.requires]
+        for package in matched_packages:
+            stack.extend(dependency.name for dependency in package.requires)
 
     return seen_package_names
