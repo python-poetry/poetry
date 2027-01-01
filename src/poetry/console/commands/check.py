@@ -27,7 +27,8 @@ class CheckCommand(Command):
             "lock",
             None,
             "Checks that <comment>poetry.lock</> exists for the current"
-            " version of <comment>pyproject.toml</>.",
+            " version of <comment>pyproject.toml</> and checks the requirements"
+            " of local directory dependencies.",
         ),
         option(
             "strict",
@@ -176,15 +177,26 @@ class CheckCommand(Command):
         check_result["errors"] += self._validate_dependencies_source(poetry_config)
 
         # Verify that lock file is consistent
-        if self.option("lock") and not self.poetry.locker.is_locked():
-            check_result["errors"] += ["poetry.lock was not found."]
-        if self.poetry.locker.is_locked() and not self.poetry.locker.is_fresh():
-            check_result["errors"] += [
-                (
-                    "pyproject.toml changed significantly since poetry.lock was last generated. "
-                    "Run `poetry lock` to fix the lock file."
+        if self.poetry.locker.is_locked():
+            stale, unverified, non_static = self.poetry.locker.get_pyproject_issues(
+                include_directories=self.option("lock")
+            )
+            for path in stale:
+                check_result["errors"].append(
+                    f"{path.as_posix()} changed significantly since poetry.lock was"
+                    " last generated. Run `poetry lock` to fix the lock file."
                 )
-            ]
+            for path in unverified:
+                check_result["warnings"].append(
+                    f"{path.as_posix()} has no recorded hash in poetry.lock."
+                    " Run `poetry lock` to enable checks for this dependency."
+                )
+            for path in non_static:
+                check_result["warnings"].append(
+                    f"Cannot verify the requirements of {path.as_posix()} statically."
+                )
+        elif self.option("lock"):
+            check_result["errors"].append("poetry.lock was not found.")
 
         return_code = 0
 

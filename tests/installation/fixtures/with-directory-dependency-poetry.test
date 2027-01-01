@@ -27,6 +27,7 @@ extras-b = ["cachy (>=0.2.0)"]
 [package.source]
 type = "directory"
 url = "tests/fixtures/project_with_extras"
+resolved_reference = "sha256:1c909d1c838b947d735629785cd8fcef72ec22b2da6722dbf608fa561e0e19ee"
 
 [metadata]
 content-hash = "123456789"

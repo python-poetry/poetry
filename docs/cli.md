@@ -291,6 +291,12 @@ poetry check
 #### Options
 
 * `--lock`: Verifies that `poetry.lock` exists for the current `pyproject.toml`.
+  It also checks whether the requirements declared in a directory dependency's
+  `pyproject.toml` have changed since the last lock. If an older lock file has
+  no recorded hash for a dependency, Poetry warns you to run `poetry lock` once
+  to enable the check. Poetry warns if it cannot determine requirements statically,
+  for example when a project only has `setup.py`. It skips unavailable directories
+  and unreadable manifests without running build backends.
 * `--strict`: Fail if check reports warnings.
 
 ## config

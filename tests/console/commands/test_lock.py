@@ -155,6 +155,13 @@ def test_lock_always_updates_path_dependencies(
         pyproject_data=poetry_with_nested_path_deps_old_lockfile.locker._pyproject_data,
     )
     poetry_with_nested_path_deps_old_lockfile.set_locker(locker)
+    # The old lock has no directory digest. We cannot tell whether quix
+    # changed until the next lock, so warn instead of declaring it stale.
+    check = command_tester_factory(
+        "check", poetry=poetry_with_nested_path_deps_old_lockfile
+    )
+    check.execute("--lock")
+    assert "Warning: quix/pyproject.toml" in check.io.fetch_error()
 
     tester = command_tester_factory(
         "lock", poetry=poetry_with_nested_path_deps_old_lockfile
@@ -164,6 +171,8 @@ def test_lock_always_updates_path_dependencies(
     packages = locker.locked_repository().packages
 
     assert {p.name for p in packages} == {"quix", "sampleproject"}
+    assert check.execute("--lock") == 0
+    assert "quix/pyproject.toml" not in check.io.fetch_error()
 
 
 @pytest.mark.parametrize("regenerate", [True, False])
