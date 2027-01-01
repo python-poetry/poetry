@@ -155,3 +155,38 @@ def test_rejected_parent_does_not_authorize_git(
         repo.add_package(candidate)
     with pytest.raises(SolverProblemError):
         solver.solve()
+
+
+def test_source_from_another_branch_does_not_exhaust_unrelated_versions(
+    package: ProjectPackage,
+    repo: Repository,
+    solver: Solver,
+    git: Package,
+    mocker: MockerFixture,
+) -> None:
+    for version, op in (("1", "=="), ("2", "!=")):
+        package.add_dependency(
+            get_dependency(
+                "gate", {"version": version, "markers": f"sys_platform {op} 'win32'"}
+            )
+        )
+        gate = get_package("gate", version)
+        gate.add_dependency(
+            git_requirement() if version == "1" else get_dependency("lib")
+        )
+        repo.add_package(gate)
+    for name in ("x", "y"):
+        package.add_dependency(get_dependency(name))
+        for version in ("1", "2", "3"):
+            repo.add_package(get_package(name, version))
+
+    complete = mocker.spy(solver.provider, "complete_package")
+    with pytest.raises(SolverProblemError):
+        solver.solve()
+
+    assert any(call.args[0].package == git for call in complete.call_args_list)
+    assert not any(
+        call.args[0].package.name in {"x", "y"}
+        and call.args[0].package.version.text != "3"
+        for call in complete.call_args_list
+    )

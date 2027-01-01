@@ -134,9 +134,9 @@ class ResolutionModel:
 
     def __init__(self, provider: Provider) -> None:
         self._provider = provider
-        # A sibling branch may already have found another source. It can
-        # change the search order, but it cannot authorize that source here.
-        self._sources = {name: Sources(name) for name in provider.direct_origin_names}
+        # Remember which releases can request a source across marker splits.
+        # Only a fact on the current trail can activate it.
+        self._sources = {name: Sources(name) for name in provider.origin_requesters}
 
     def solve(self, root: ProjectPackage) -> SolverResult:
         while True:
@@ -341,6 +341,8 @@ class ResolutionModel:
         for dep in blocked:
             sources = self._sources[dep.name]
             absent = [LabeledTerm.from_dependency(d, False) for d in sources.requesters]
+            if not absent:
+                absent = self._other_parent_versions(dep)
             if absent and all(self._solution.satisfies(t) for t in absent):
                 return Incompatibility(
                     [
@@ -366,6 +368,20 @@ class ResolutionModel:
                 ]
             )
         return Incompatibility(terms, IncompatibilityCauseError())
+
+    def _other_parent_versions(self, dep: Dependency) -> list[LabeledTerm]:
+        """Account for sources seen only in sibling branches without
+        enumerating every version of unrelated packages.
+        """
+        selected = self.selected()
+        parents = {}
+        for requester in self._provider.origin_requesters[dep.name]:
+            name = requester.complete_name
+            parent = selected.get(name)
+            if parent is None or requester.version.allows(parent.version):
+                return []
+            parents[name] = LabeledTerm.from_dependency(parent.to_dependency(), True)
+        return list(parents.values())
 
     def _facts(
         self, candidate: DependencyPackage, guards: list[LabeledTerm]

@@ -245,6 +245,7 @@ class Provider:
         self._is_debugging: bool = self._io.is_debug() or self._io.is_very_verbose()
         self.branch = ResolutionBranch()
         self._deferred_cache: dict[Dependency, Package] = {}
+        self.origin_requesters: dict[str, set[Package]] = defaultdict(set)
         self._load_deferred = True
         self._source_root: Path | None = None
         self._direct_origin_packages: dict[str, Package] = {}
@@ -271,10 +272,6 @@ class Provider:
     @property
     def pool(self) -> RepositoryPool:
         return self._pool
-
-    @property
-    def direct_origin_names(self) -> set[str]:
-        return {dep.name for dep in self._deferred_cache}
 
     @property
     def use_latest(self) -> Collection[NormalizedName]:
@@ -802,6 +799,7 @@ class Provider:
                     continue
                 if self.get_locked(dep) is not None:
                     continue
+                self.origin_requesters[dep.name].add(package)
                 origin = self.search_for_direct_origin_dependency(dep)
                 # Otherwise, keep the request so that the solver reports it.
                 if dep.constraint.allows(origin.version):
