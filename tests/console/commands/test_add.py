@@ -394,6 +394,19 @@ Writing lock file
     }
 
 
+@pytest.mark.parametrize("revision", ["1.0.0", "1abc123"])
+def test_add_git_constraint_with_numeric_revision(
+    app: PoetryTestApplication, tester: CommandTester, revision: str
+) -> None:
+    tester.execute(f'"demo @ git+https://github.com/demo/demo.git@{revision}"')
+
+    dependencies = app.poetry.file.read()["tool"]["poetry"]["dependencies"]
+    assert dependencies["demo"] == {
+        "git": "https://github.com/demo/demo.git",
+        "rev": revision,
+    }
+
+
 def test_add_git_constraint_with_poetry(
     tester: CommandTester,
     tmp_venv: VirtualEnv,
