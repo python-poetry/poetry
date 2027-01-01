@@ -143,7 +143,8 @@ class ResolutionModel:
             try:
                 return VersionSolver(root, self).solve()
             except SourceChangedError:
-                # Discard proofs that assumed a closed catalogue.
+                # We ruled out versions before learning about another source.
+                # Try again with that source in mind.
                 continue
             except SolveFailureError as error:
                 overrides = self._provider.recover_from_marker_conflict(
@@ -317,6 +318,7 @@ class ResolutionModel:
                 d
                 for d in unsatisfied
                 if d.is_direct_origin()
+                or d.source_name
                 or (
                     d.complete_name not in self._reachability
                     and d.name not in self._sources
@@ -507,8 +509,6 @@ class ResolutionModel:
             package = next(iter(packages), None)
 
             if package is None:
-                # If there are no versions that satisfy the constraint,
-                # add an incompatibility that indicates that.
                 return None, [
                     Incompatibility(
                         [LabeledTerm.from_dependency(dependency, True), *guards],

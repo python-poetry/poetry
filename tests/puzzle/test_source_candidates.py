@@ -4,6 +4,8 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from cleo.io.buffered_io import BufferedIO
+from cleo.io.outputs.output import Verbosity
 from packaging.utils import canonicalize_name
 from poetry.core.packages.package import Package
 from poetry.core.packages.vcs_dependency import VCSDependency
@@ -47,6 +49,33 @@ def add_extra(package: Package, name: str) -> None:
     dep = get_dependency(name, {"markers": "extra == 'x'"}, optional=True)
     package.add_dependency(dep)
     package.extras = {canonicalize_name("x"): [dep]}
+
+
+def test_named_repository_can_introduce_a_git_only_dependency(
+    package: ProjectPackage, repo: Repository, solver: Solver, git: Package
+) -> None:
+    package.add_dependency(get_dependency("parent", {"source": "repo"}))
+    package.add_dependency(get_dependency("lib"))
+    parent = Package("parent", "1", source_type="legacy", source_reference="repo")
+    parent.add_dependency(git_requirement())
+    repo.add_package(parent)
+
+    assert solver.solve().get_solved_packages().keys() == {parent, git}
+
+
+def test_named_repository_in_debug_output(
+    package: ProjectPackage, repo: Repository, pool: RepositoryPool
+) -> None:
+    package.add_dependency(get_dependency("lib", {"source": "repo"}))
+    lib = Package("lib", "1", source_type="legacy", source_reference="repo")
+    repo.add_package(lib)
+    io = BufferedIO(decorated=False)
+    io.set_verbosity(Verbosity.DEBUG)
+
+    assert Solver(package, pool, [], [], io).solve().get_solved_packages().keys() == {
+        lib
+    }
+    assert "lib from repo" in io.fetch_output()
 
 
 @pytest.mark.parametrize("versions", [("1",), ("1", "2")])

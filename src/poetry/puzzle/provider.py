@@ -1020,10 +1020,7 @@ class Provider:
             return
 
         if message.startswith("fact:"):
-            if "depends on" in message:
-                m = re.match(r"fact: (.+?) depends on (.+?) \((.+?)\)", message)
-                if m is None:
-                    raise ValueError(f"Unable to parse fact: {message}")
+            if m := re.match(r"fact: (.+?) depends on (.+?) \((.+?)\)", message):
                 m2 = re.match(r"(.+?) \((.+?)\)", m.group(1))
                 if m2:
                     name = m2.group(1)
