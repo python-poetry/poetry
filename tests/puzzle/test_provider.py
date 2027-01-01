@@ -39,8 +39,11 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from poetry.core.constraints.version import Version
+    from poetry.core.packages.package import PackageFile
     from pytest_mock import MockerFixture
 
+    from poetry.repositories.legacy_repository import LegacyRepository
+    from tests.types import DistributionHashGetter
     from tests.types import FixtureDirGetter
 
 
@@ -1123,6 +1126,71 @@ def test_complete_package_no_refresh_on_url_size_upload_info(
     assert len(complete_package.package.files) == 2
     assert "url" in complete_package.package.files[0]
     assert pool_refresh_spy.call_count == 0
+
+
+@pytest.mark.parametrize("file_replaced", [False, True])
+def test_complete_package_calculates_missing_hashes_for_comparison(
+    root: ProjectPackage,
+    legacy_repository_html: LegacyRepository,
+    dist_hash_getter: DistributionHashGetter,
+    mocker: MockerFixture,
+    file_replaced: bool,
+) -> None:
+    repo = legacy_repository_html
+    pool = RepositoryPool([repo])
+    provider = Provider(root, pool, NullIO())
+    pool_refresh_spy = mocker.spy(provider.pool, "refresh")
+
+    # The index only provides an md5 hash for this file,
+    # so the sha256 in the lock file has to be calculated for the comparison.
+    sha256 = dist_hash_getter("demo-0.1.0.tar.gz").sha256
+    locked_hash = f"sha256:{'0' * 64 if file_replaced else sha256}"
+    package = Package(
+        "demo",
+        "0.1.0",
+        source_type="legacy",
+        source_url=repo.url,
+        source_reference=repo.name,
+    )
+    package.files = [{"file": "demo-0.1.0.tar.gz", "hash": locked_hash}]
+
+    provider.complete_package(DependencyPackage(package.to_dependency(), package))
+
+    assert pool_refresh_spy.call_count == (1 if file_replaced else 0)
+
+
+def test_complete_package_no_refresh_for_wheels_of_unsupported_python_versions(
+    root: ProjectPackage,
+    release_info: PackageInfo,
+    mocker: MockerFixture,
+) -> None:
+    root.python_versions = ">=3.10"
+    repo = MockCachedRepository("repo")
+    pool = RepositoryPool()
+    pool.add_repository(repo)
+    provider = Provider(root, pool, NullIO())
+    pool_refresh_spy = mocker.spy(provider.pool, "refresh")
+
+    assert release_info.name is not None
+    assert release_info.version is not None
+    py2_wheel: PackageFile = {
+        "file": f"{release_info.name}-{release_info.version}-py2-none-any.whl",
+        "hash": "sha256:0",
+    }
+    package = Package(release_info.name, release_info.version)
+    # a lock file from before such wheels were dropped
+    package.files = [*release_info.files, py2_wheel]
+    repo._get_release_info = lambda name, version: {  # type: ignore[method-assign]
+        **release_info.asdict(),
+        "files": [*release_info.files, py2_wheel],
+    }
+
+    complete_package = provider.complete_package(
+        DependencyPackage(package.to_dependency(), package)
+    )
+
+    assert pool_refresh_spy.call_count == 0
+    assert complete_package.package.files == release_info.files
 
 
 def test_source_dependency_is_satisfied_by_direct_origin(

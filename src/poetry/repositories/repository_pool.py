@@ -190,6 +190,19 @@ class RepositoryPool(AbstractRepository):
             repo.forget(package.name, package.version)
         return repo.package(package.name, package.version)
 
+    def calculate_missing_hashes(self, package: Package) -> None:
+        if all("hash" in f for f in package.files):
+            return
+
+        from poetry.repositories.http_repository import HTTPRepository
+
+        repository_name = package.source_reference or "PyPI"
+        if not self.has_repository(repository_name):
+            return
+        repo = self.repository(repository_name)
+        if isinstance(repo, HTTPRepository):
+            repo.calculate_missing_hashes(package)
+
     def log_age_filtered_versions(self, *, level: str, reset: bool) -> None:
         for repo in self.all_repositories:
             repo.log_age_filtered_versions(level=level, reset=reset)

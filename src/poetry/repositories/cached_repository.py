@@ -14,15 +14,18 @@ from poetry.utils.cache import FileCache
 
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from packaging.utils import NormalizedName
     from poetry.core.constraints.version import Version
     from poetry.core.packages.package import Package
+    from poetry.core.packages.package import PackageFile
 
     from poetry.inspection.info import PackageInfo
 
 
 class CachedRepository(Repository, ABC):
-    CACHE_VERSION = parse_constraint("2.1.0")
+    CACHE_VERSION = parse_constraint("2.2.0")
 
     def __init__(
         self, name: str, *, disable_cache: bool = False, config: Config | None = None
@@ -65,6 +68,34 @@ class CachedRepository(Repository, ABC):
             self._release_cache.put(f"{name}:{version}", cached)
 
         return PackageInfo.load(cached)
+
+    def _store_calculated_hashes(
+        self, name: NormalizedName, version: Version, files: Sequence[PackageFile]
+    ) -> None:
+        """
+        Add hashes that had to be calculated to the cached release information,
+        so that the files do not have to be downloaded again.
+        """
+        if self._disable_cache:
+            return
+
+        key = f"{name}:{version}"
+        cached = self._release_cache.get(key)
+        if (
+            cached is None
+            or parse_constraint(cached.get("_cache_version", "0.0.0"))
+            != self.CACHE_VERSION
+        ):
+            return
+
+        hashes = {f["file"]: f["hash"] for f in files}
+        changed = False
+        for cached_file in cached.get("files", []):
+            if "hash" not in cached_file and cached_file["file"] in hashes:
+                cached_file["hash"] = hashes[cached_file["file"]]
+                changed = True
+        if changed:
+            self._release_cache.put(key, cached)
 
     def package(self, name: str, version: Version) -> Package:
         return self.get_release_info(canonicalize_name(name), version).to_package(

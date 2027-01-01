@@ -13,6 +13,7 @@ import pytest
 
 from cleo.io.buffered_io import BufferedIO
 from packaging.utils import canonicalize_name
+from poetry.core.constraints.version import Version
 from poetry.core.packages.dependency import Dependency
 from poetry.core.packages.dependency_group import MAIN_GROUP
 from poetry.core.packages.dependency_group import DependencyGroup
@@ -53,6 +54,7 @@ if TYPE_CHECKING:
     from poetry.puzzle.transaction import Transaction
     from poetry.repositories.legacy_repository import LegacyRepository
     from poetry.repositories.pypi_repository import PyPiRepository
+    from tests.types import DistributionHashGetter
     from tests.types import FixtureDirGetter
     from tests.types import PackageFactory
 
@@ -3862,6 +3864,62 @@ def test_solver_can_solve_with_legacy_repository_using_proper_dists(
 
     futures = ops[0].package
     assert futures.python_versions == ">=2.6, <3"
+
+
+def test_solver_does_not_lock_wheels_for_unsupported_python_versions(
+    solver: Solver, repo: Repository, package: ProjectPackage
+) -> None:
+    package.python_versions = ">=3.10"
+    package.add_dependency(Factory.create_dependency("A", "*"))
+
+    package_a = get_package("A", "1.0")
+    package_a.files = [
+        {"file": "a-1.0.tar.gz", "hash": "sha256:1"},
+        {"file": "a-1.0-cp38-cp38-win_amd64.whl", "hash": "sha256:2"},
+        {"file": "a-1.0-cp38-abi3-win_amd64.whl", "hash": "sha256:3"},
+        {"file": "a-1.0-cp311-cp311-win_amd64.whl", "hash": "sha256:4"},
+        {"file": "a-1.0-py2-none-any.whl", "hash": "sha256:5"},
+    ]
+    repo.add_package(package_a)
+
+    transaction = solver.solve()
+
+    (solved_a,) = transaction.get_solved_packages()
+    assert [f["file"] for f in solved_a.files] == [
+        "a-1.0.tar.gz",
+        "a-1.0-cp38-abi3-win_amd64.whl",
+        "a-1.0-cp311-cp311-win_amd64.whl",
+    ]
+
+
+def test_solver_calculates_missing_hashes_of_solved_packages(
+    package: ProjectPackage,
+    io: NullIO,
+    legacy_repository: LegacyRepository,
+    dist_hash_getter: DistributionHashGetter,
+) -> None:
+    repo = legacy_repository
+    other_repo = Repository("other")
+    other_repo.add_package(get_package("pendulum", "2.0.0"))
+    pool = RepositoryPool([repo, other_repo])
+
+    # The index only provides an md5 hash for demo's sdist.
+    package.add_dependency(Factory.create_dependency("demo", "0.1.0"))
+    assert [
+        f.get("hash") for f in repo.package("demo", Version.parse("0.1.0")).files
+    ] == [None]
+
+    solver = Solver(package, pool, [], [], io)
+    transaction = solver.solve()
+
+    (demo,) = (p for p in transaction.get_solved_packages() if p.name == "demo")
+    assert demo.files == [
+        {
+            "file": "demo-0.1.0.tar.gz",
+            "hash": f"sha256:{dist_hash_getter('demo-0.1.0.tar.gz').sha256}",
+            "url": "https://files.pythonhosted.org/distributions/demo-0.1.0.tar.gz",
+        }
+    ]
 
 
 def test_solver_can_solve_with_legacy_repository_using_proper_python_compatible_dists(
