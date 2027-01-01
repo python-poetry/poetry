@@ -82,13 +82,19 @@ class PythonInstallCommand(Command):
 
         try:
             if installer.exists() and not reinstall:
+                installed = installer.version
+                remove_args = str(installed)
+                if free_threaded:
+                    remove_args += " --free-threaded"
+                if impl != "cpython":
+                    remove_args += f" --implementation {impl}"
                 self.io.write_error_line(
                     "Python version already installed at "
-                    f"<b>{PoetryPythonPathProvider.installation_dir(version, impl, free_threaded)}</>.\n"
+                    f"<b>{PoetryPythonPathProvider.installation_dir(installed, impl, free_threaded)}</>.\n"
                 )
                 self.io.write_error_line(
                     f"Use <c1>--reinstall</> to install anyway, "
-                    f"or use <c1>poetry python remove {version}</> first."
+                    f"or use <c1>poetry python remove {remove_args}</> first."
                 )
                 return 1
         except PythonDownloadNotFoundError:
