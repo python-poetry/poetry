@@ -32,6 +32,7 @@ from poetry.utils.helpers import is_dir_writable
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
+    from pytest import MonkeyPatch
     from pytest_mock import MockerFixture
 
     from poetry.poetry import Poetry
@@ -601,3 +602,18 @@ def test_marker_env_is_equal_for_all_envs(tmp_path: Path, manager: EnvManager) -
 
     assert venv_marker_env == generic_marker_env
     assert venv_marker_env == system_marker_env
+
+
+def test_virtual_env_converts_relative_path_to_absolute(
+    tmp_path: Path, manager: EnvManager, monkeypatch: MonkeyPatch
+) -> None:
+    manager.build_venv(tmp_path / ".venvs" / "demo")
+    monkeypatch.chdir(tmp_path)
+
+    venv = VirtualEnv(Path(".venvs") / "demo")
+
+    assert venv.path == tmp_path.resolve() / ".venvs" / "demo"
+    assert venv.bin_dir.is_absolute()
+    temp_environ = venv.get_temp_environ()
+    assert Path(temp_environ["VIRTUAL_ENV"]) == venv.path
+    assert Path(temp_environ["PATH"].split(os.pathsep)[0]) == venv.bin_dir
