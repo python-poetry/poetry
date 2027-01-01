@@ -4846,6 +4846,30 @@ def test_solver_cannot_choose_another_version_for_file_dependencies(
         solver.solve()
 
 
+def test_solver_can_use_the_index_after_rejecting_a_git_release(
+    solver: Solver, repo: Repository, package: ProjectPackage, mocker: MockerFixture
+) -> None:
+    package.add_dependency(get_dependency("a"))
+    a1 = get_package("a", "1.0")
+    a1.add_dependency(get_dependency("b"))
+    a2 = get_package("a", "2.0")
+    url = "https://example.org/b.git"
+    a2.add_dependency(get_dependency("b", {"git": url, "branch": "main"}))
+
+    git = Package(
+        "b", "4.0", source_type="git", source_url=url, source_reference="main"
+    )
+    git.add_dependency(get_dependency("missing"))
+    mocker.patch.object(solver.provider, "_search_for_vcs", return_value=git)
+    index = get_package("b", "3.0")
+    for candidate in (a1, a2, index):
+        repo.add_package(candidate)
+
+    solved = solver.solve().get_solved_packages()
+
+    assert solved.keys() == {a1, index}
+
+
 def test_solver_cannot_choose_another_version_for_git_dependencies(
     solver: Solver, repo: Repository, package: ProjectPackage
 ) -> None:
