@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import logging
+
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -17,6 +19,7 @@ from poetry.utils.env import MockEnv
 
 if TYPE_CHECKING:
     from poetry.core.packages.package import PackageFile
+    from pytest import LogCaptureFixture
     from pytest_mock import MockerFixture
 
     from poetry.repositories.repository_pool import RepositoryPool
@@ -95,9 +98,13 @@ def test_chooser_no_binary_policy(
     policy: str,
     filename: str,
     config: Config,
+    caplog: LogCaptureFixture,
 ) -> None:
     config.merge({"installer": {"no-binary": policy.split(",")}})
-    check_chosen_link_filename(env, source_type, pool, filename, config)
+    with caplog.at_level(logging.DEBUG, logger="poetry.installation.chooser"):
+        check_chosen_link_filename(env, source_type, pool, filename, config)
+
+    assert f"Selected {filename} for installation" in caplog.messages
 
 
 @pytest.mark.parametrize(
