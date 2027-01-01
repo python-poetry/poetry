@@ -3714,15 +3714,21 @@ def test_solver_backtracks_from_a_conflicting_source(
     assert not solver._branches
 
 
+@pytest.mark.parametrize("constraint", [">=2", "*"])
+@pytest.mark.parametrize("extras", [True, False])
 def test_solver_does_not_inherit_a_disjoint_explicit_source_pin(
-    solver: Solver, repo: Repository, package: ProjectPackage
+    solver: Solver,
+    repo: Repository,
+    package: ProjectPackage,
+    constraint: str,
+    extras: bool,
 ) -> None:
     package.add_dependency(
         get_dependency(
             "target",
             {
                 "version": "<2",
-                "extras": ["foo"],
+                "extras": ["foo"] if extras else [],
                 "platform": "linux",
                 "source": "private",
             },
@@ -3732,7 +3738,12 @@ def test_solver_does_not_inherit_a_disjoint_explicit_source_pin(
     parent = get_package("parent", "1.0")
     parent.add_dependency(
         get_dependency(
-            "target", {"version": ">=2", "extras": ["bar"], "platform": "win32"}
+            "target",
+            {
+                "version": constraint,
+                "extras": ["bar"] if extras else [],
+                "platform": "win32",
+            },
         )
     )
     private = Package("target", "1.0", source_type="legacy", source_reference="private")
@@ -3748,6 +3759,52 @@ def test_solver_does_not_inherit_a_disjoint_explicit_source_pin(
     solved = solver.solve().get_solved_packages()
     assert _platforms(solved[private].markers[MAIN_GROUP]) == {"linux"}
     assert _platforms(solved[public].markers[MAIN_GROUP]) == {"win32"}
+
+
+@pytest.mark.parametrize("explicit", ["private", "PyPI"])
+def test_explicit_source_scope_survives_locking_and_installation(
+    package: ProjectPackage, io: NullIO, explicit: str
+) -> None:
+    package.add_dependency(
+        get_dependency(
+            "target", {"source": explicit, "platform": "linux", "extras": ["foo"]}
+        )
+    )
+    package.add_dependency(get_dependency("parent"))
+    parent = (
+        Package("parent", "1", source_type="legacy", source_reference="private")
+        if explicit == "PyPI"
+        else get_package("parent", "1")
+    )
+    parent.add_dependency(
+        get_dependency("target", {"platform": "win32", "extras": ["bar"]})
+    )
+    # The explicit source offers the newer release, so an unqualified
+    # search would prefer it if it were allowed.
+    pypi = get_package("target", "2" if explicit == "PyPI" else "1")
+    private = Package(
+        "target",
+        "2" if explicit == "private" else "1",
+        source_type="legacy",
+        source_reference="private",
+    )
+    pinned, default = (pypi, private) if explicit == "PyPI" else (private, pypi)
+    primary = "private" if explicit == "PyPI" else "PyPI"
+    pool = RepositoryPool([Repository(primary, [parent, default])])
+    pool.add_repository(Repository(explicit, [pinned]), priority=Priority.EXPLICIT)
+
+    locked = list(Solver(package, pool, [], [], io).solve().get_solved_packages())
+    solved = Solver(package, pool, [], locked, io).solve().get_solved_packages()
+    assert _platforms(solved[pinned].markers[MAIN_GROUP]) == {"linux"}
+    assert _platforms(solved[default].markers[MAIN_GROUP]) == {"win32"}
+
+    for platform, expected in (("linux", pinned), ("win32", default)):
+        offline = RepositoryPool.from_packages(locked, None, source_pool=pool)
+        solver = Solver(package, offline, [], locked, io)
+        solver.provider.load_deferred(False)
+        with solver.use_environment(MockEnv(platform=platform)):
+            ops = solver.solve().calculate_operations()
+        assert {op.package for op in ops if not op.skipped} == {parent, expected}
 
 
 @pytest.mark.parametrize(

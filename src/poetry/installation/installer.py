@@ -308,7 +308,9 @@ class Installer:
 
             # We resolve again by only using the lock file
             packages = lockfile_repo.packages + locked_repository.packages
-            pool = RepositoryPool.from_packages(packages, self._config)
+            pool = RepositoryPool.from_packages(
+                packages, self._config, source_pool=self._pool
+            )
 
             solver = Solver(
                 root,

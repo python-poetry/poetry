@@ -581,8 +581,8 @@ class Provider:
         if not any(
             not p.python_constraint.allows_all(self._python_constraint)
             or any(
-                d.transitive_marker.is_empty() or d.is_direct_origin()
-                for d in p.requires
+                d.transitive_marker.is_empty() or d.is_direct_origin() or d.source_name
+                for d in (p.all_requires if p.is_root() else p.requires)
             )
             for p in selected.values()
         ):
@@ -595,6 +595,7 @@ class Provider:
                 raise OverrideNeededError(*self.branch.split(by))
 
         seen: dict[Package, BaseMarker] = {}
+        explicit: dict[str, BaseMarker] = {}
         pending: deque[tuple[Package, BaseMarker, PackagePath]] = deque(
             [(selected[self._package.complete_name], scope, ())]
         )
@@ -628,6 +629,18 @@ class Provider:
                     continue
                 child = selected.get(dep.complete_name)
                 if child is not None and child.satisfies(dep):
+                    # The extra's dependency on its own base package isn't
+                    # an independent request for the repository.
+                    if (
+                        dep.source_name
+                        and dep.name != package.name
+                        and self._pool.has_repository(dep.source_name)
+                        and self._pool.get_priority(dep.source_name)
+                        == Priority.EXPLICIT
+                    ):
+                        explicit[dep.name] = explicit.get(
+                            dep.name, EmptyMarker()
+                        ).union(needed)
                     if all(p != child for p, _ in path):
                         pending.append((child, needed, path))
                     continue
@@ -657,6 +670,15 @@ class Provider:
                             package, dep, child.to_dependency(), with_sources=True
                         )
                 yield path, package, dep, needed
+
+        # An explicit repository can supply a package only where a dependency
+        # asks for it. Other environments must use the normal repository search,
+        # even if they accept the same version.
+        if source_for is None and explicit:
+            for package, reached in seen.items():
+                pinned = explicit.get(package.name)
+                if pinned is not None:
+                    split_if_not_covered(reached, by=pinned)
 
     @staticmethod
     def _files_list_for_cmp(files: Sequence[PackageFile]) -> list[str]:
@@ -985,12 +1007,12 @@ class Provider:
             ):
                 continue
             if self._can_use(package, dependency):
+                repository = package.source_reference or "PyPI"
                 if (
                     not dependency.source_name
-                    and package.source_type == "legacy"
-                    and package.source_reference
-                    and self._pool.get_priority(package.source_reference)
-                    == Priority.EXPLICIT
+                    and not package.is_direct_origin()
+                    and self._pool.has_repository(repository)
+                    and self._pool.get_priority(repository) == Priority.EXPLICIT
                 ):
                     continue
                 return DependencyPackage(dependency, package)
