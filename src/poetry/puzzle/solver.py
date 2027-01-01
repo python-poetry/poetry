@@ -184,7 +184,7 @@ class Solver:
         except OverrideNeededError as e:
             return self._solve_in_compatibility_mode(e.overrides)
         except SolveFailureError as e:
-            raise SolverProblemError(e)
+            raise SolverProblemError(e, self._provider._overrides_marker_intersection)
 
         return self._aggregate_solved_packages(packages)
 

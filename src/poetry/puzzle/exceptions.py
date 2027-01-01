@@ -6,15 +6,21 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from poetry.core.packages.dependency import Dependency
     from poetry.core.packages.package import Package
+    from poetry.core.version.markers import BaseMarker
 
     from poetry.mixology.failure import SolveFailureError
 
 
 class SolverProblemError(Exception):
-    def __init__(self, error: SolveFailureError) -> None:
+    def __init__(
+        self, error: SolveFailureError, marker: BaseMarker | None = None
+    ) -> None:
         self._error = error
 
-        super().__init__(str(error))
+        message = str(error)
+        if marker is not None and not marker.is_any():
+            message = f"Dependency resolution failed for {marker}:\n\n{message}"
+        super().__init__(message)
 
     @property
     def error(self) -> SolveFailureError:
