@@ -156,6 +156,8 @@ class PartialSolution:
             current = assignment.labeled_term.term
             if current.variable != term.variable:
                 continue
+            if assignment.cause is None:
+                return assignment
 
             if assigned_term is None:
                 assigned_term = current
@@ -173,6 +175,12 @@ class PartialSolution:
         return self.relation(labeled_term.term) == SetRelation.SUBSET
 
     def relation(self, term: Term) -> str:
+        if package := self._decisions.get(term.variable):
+            # A requirement for 1 accepts 1+cpu, but choosing 1 does not
+            # mean we can satisfy a later requirement for 1+cpu.
+            if term.constraint.allows(package.version) == term.positive:
+                return SetRelation.SUBSET
+            return SetRelation.DISJOINT
         current = self._terms.get(term.variable)
         if current is None:
             return SetRelation.OVERLAPPING

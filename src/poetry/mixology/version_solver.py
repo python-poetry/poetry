@@ -243,7 +243,7 @@ class VersionSolver:
                         previous_satisfier_level, satisfier.decision_level
                     )
 
-                if most_recent_term == labeled_term:
+                if most_recent_term == labeled_term and satisfier.cause is not None:
                     # If most_recent_satisfier doesn't satisfy most_recent_term on its
                     # own, then the next-most-recent satisfier may be the one that
                     # satisfies the remainder.

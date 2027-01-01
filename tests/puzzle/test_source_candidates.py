@@ -49,6 +49,24 @@ def add_extra(package: Package, name: str) -> None:
     package.extras = {canonicalize_name("x"): [dep]}
 
 
+@pytest.mark.parametrize("versions", [("1",), ("1", "2")])
+def test_later_requirement_cannot_change_a_decided_build(
+    package: ProjectPackage, repo: Repository, solver: Solver, versions: tuple[str, ...]
+) -> None:
+    package.add_dependency(get_dependency("parent", {"source": "repo"}))
+    package.add_dependency(get_dependency("lib"))
+    for version in versions:
+        parent = Package(
+            "parent", version, source_type="legacy", source_reference="repo"
+        )
+        parent.add_dependency(get_dependency("lib", "1+cpu"))
+        repo.add_package(parent)
+    repo.add_package(get_package("lib", "1"))
+
+    with pytest.raises(SolverProblemError):
+        solver.solve()
+
+
 def test_reject_git_but_not_the_same_index_version(
     package: ProjectPackage, repo: Repository, solver: Solver, git: Package
 ) -> None:

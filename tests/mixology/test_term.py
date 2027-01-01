@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from poetry.core.constraints.version import Version
 from poetry.core.constraints.version import parse_constraint
 from poetry.core.packages.dependency import Dependency
 from poetry.core.version.markers import parse_marker
@@ -38,3 +39,12 @@ def test_term_set_relations() -> None:
             assert (left.difference(right) is None) == (
                 left.relation(right) == SetRelation.SUBSET
             )
+
+
+def test_excluding_a_local_build_rules_out_that_build() -> None:
+    any_version = Term("a", parse_constraint("*"), True)
+    cpu = Term("a", parse_constraint("1+cpu"), True)
+    remaining = any_version.difference(cpu)
+    assert remaining is not None
+    assert remaining.relation(cpu) == SetRelation.DISJOINT
+    assert remaining.constraint.allows(Version.parse("1"))

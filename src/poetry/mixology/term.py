@@ -13,7 +13,9 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True, slots=True)
 class Term:
-    """A proposition about one solver variable. Negative terms allow absence."""
+    """Require or exclude a set of versions. Excluding versions doesn't
+    require the package to be installed.
+    """
 
     variable: str
     constraint: VersionConstraint
@@ -31,7 +33,7 @@ class Term:
         if self.positive:
             if right.allows_all(left):
                 return SetRelation.SUBSET if other.positive else SetRelation.DISJOINT
-            if not left.allows_any(right):
+            if left.intersect(right).is_empty():
                 return SetRelation.DISJOINT if other.positive else SetRelation.SUBSET
         elif left.allows_all(right):
             return SetRelation.DISJOINT if other.positive else SetRelation.SUBSET
@@ -58,7 +60,7 @@ class Term:
 
 @dataclass(frozen=True, eq=False, slots=True)
 class LabeledTerm:
-    """A clause occurrence, retaining the request for lookup and diagnostics."""
+    """A term and the original request used to look up packages and explain errors."""
 
     term: Term
     dependency: Dependency
