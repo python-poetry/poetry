@@ -45,6 +45,7 @@ def test_str_dependency_cause(
     dependency1: Dependency, dependency2: Dependency, expected: str
 ) -> None:
     incompatibility = Incompatibility(
-        [Term(dependency1, True), Term(dependency2, False)], DependencyCauseError()
+        [Term(dependency1, True), Term(dependency2, False)],
+        DependencyCauseError(dependency2.transitive_marker),
     )
     assert str(incompatibility) == expected

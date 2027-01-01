@@ -7,9 +7,10 @@ import re
 import time
 
 from collections import defaultdict
+from collections import deque
 from contextlib import contextmanager
+from dataclasses import replace
 from typing import TYPE_CHECKING
-from typing import Any
 from typing import ClassVar
 from typing import cast
 
@@ -60,6 +61,8 @@ if TYPE_CHECKING:
     from poetry.repositories import RepositoryPool
     from poetry.utils.env import Env
 
+    PackagePath = tuple[tuple[Package, BaseMarker], ...]
+
 
 logger = logging.getLogger(__name__)
 
@@ -79,7 +82,16 @@ MARKER_SPLIT = "|marker-split|"
 _MARKER_SPLIT_PACKAGE = Package(MARKER_SPLIT, "0")
 
 
-def _expand_package_extras(
+def _apply_active_extras(
+    marker: BaseMarker, active_extras: Collection[NormalizedName] | None
+) -> BaseMarker:
+    # Root extras are not selected during locking.
+    if active_extras is None:
+        return marker
+    return marker.apply({"extra": active_extras})
+
+
+def expand_package_extras(
     package: Package, extras: Collection[NormalizedName]
 ) -> dict[NormalizedName, list[Dependency]]:
     """Group dependencies by extra, following references to the package's own extras."""
@@ -113,7 +125,7 @@ def get_override_marker(overrides: dict[Package, dict[str, Dependency]]) -> Base
         local_extras = (
             None
             if package.is_root() or package == _MARKER_SPLIT_PACKAGE
-            else _expand_package_extras(package, package.features).keys()
+            else expand_package_extras(package, package.features).keys()
         )
 
         for dependency in dependencies.values():
@@ -504,40 +516,23 @@ class Provider:
         else:
             dependencies = package.requires
 
-            if not package.python_constraint.allows_all(self._python_constraint):
-                transitive_python_constraint = get_python_constraint_from_marker(
-                    dependency_package.dependency.transitive_marker
-                )
-                intersection = package.python_constraint.intersect(
-                    transitive_python_constraint
-                )
-                difference = transitive_python_constraint.difference(intersection)
-
-                # The difference is only relevant if it intersects
-                # the root package python constraint
-                difference = difference.intersect(self._python_constraint)
-                if (
-                    transitive_python_constraint.is_any()
-                    or self._python_constraint.intersect(
-                        dependency_package.dependency.python_constraint
-                    ).is_empty()
-                    or intersection.is_empty()
-                    or not difference.is_empty()
-                ):
-                    return [
-                        Incompatibility(
-                            [Term(package.to_dependency(), True)],
-                            PythonCauseError(
-                                package.python_versions, str(self._python_constraint)
-                            ),
-                        )
-                    ]
+            if unsupported := self._python_incompatibility(
+                package, dependency_package.dependency.transitive_marker
+            ):
+                return [unsupported]
 
         parent = Term(package.to_dependency(), True)
         incompatibilities = []
-        for dep in self._get_dependencies_with_overrides(dependencies, package):
+        for dep in dependencies:
+            marker = dep.transitive_marker
+            if marker.is_empty():
+                # A conditional path can disappear on backtracking. Only an
+                # unconditional edge follows from the parent version alone.
+                if not dep.marker.is_any():
+                    continue
+                marker = dep.marker
             requirement = Incompatibility(
-                [parent, Term(dep, False)], DependencyCauseError()
+                [parent, Term(dep, False)], DependencyCauseError(marker)
             )
             if self._is_unavailable_direct_origin(dep):
                 # Rule out only this parent version. Another version may
@@ -564,23 +559,158 @@ class Provider:
             and self.get_locked(dep) is None
         )
 
-    def check_python_support(
-        self, package: Package, markers: Collection[BaseMarker]
-    ) -> None:
-        # Another path may need the package on Python versions that were not
-        # considered when it was selected.
+    def _python_incompatibility(
+        self, package: Package, reached: BaseMarker
+    ) -> Incompatibility | None:
         supported = package.python_constraint
         if supported.allows_all(self._python_constraint):
-            return
+            return None
+        scope = self._overrides_marker_intersection.intersect(reached)
+        required = self._python_constraint.intersect(
+            get_python_constraint_from_marker(scope)
+        )
+        if supported.allows_all(required):
+            return None
+        return Incompatibility(
+            [Term(package.to_dependency(), True)],
+            PythonCauseError(
+                package.python_versions, str(self._python_constraint), supported
+            ),
+        )
 
-        marker = parse_marker(create_nested_marker("python_version", supported))
-        scope = self._overrides_marker_intersection
-        unsupported = scope.intersect(marker.invert()).intersect(marker_union(*markers))
-        # Both sides must be relevant so that each retry narrows the solve.
-        if self._is_relevant_marker(unsupported, None) and self._is_relevant_marker(
-            scope.intersect(marker), None
+    def python_split_overrides(
+        self, versions: VersionConstraint
+    ) -> tuple[dict[Package, dict[str, Dependency]], ...] | None:
+        """Partition a failed solve at a Python boundary, without rounding it."""
+        # Look for isolated versions before restricting to the current solve.
+        # Otherwise >3.11 within >=3.11 looks like !=3.11, which admits
+        # post-releases of 3.11 that the original constraint excludes.
+        for side in (versions, VersionRange().difference(versions)):
+            for part in side.flatten():
+                if isinstance(part, Version) and self._python_constraint.allows(part):
+                    marker = parse_marker(create_nested_marker("python_version", part))
+                    return self.marker_split_overrides(marker)
+
+        # One boundary is enough to make progress, even for a union of ranges.
+        for part in versions.flatten():
+            for bound, op in (
+                (part.min, ">=" if part.include_min else ">"),
+                (part.max, "<=" if part.include_max else "<"),
+            ):
+                if bound is None:
+                    continue
+                name = "python_full_version"
+                if bound.precision < 3 and bound.is_stable() and op in (">=", "<"):
+                    name = "python_version"
+                elif bound.precision < 3:
+                    bound = bound.replace(
+                        release=replace(bound.release, minor=bound.minor or 0, patch=0)
+                    )
+                marker = parse_marker(f'{name} {op} "{bound}"')
+                if all(
+                    self._python_constraint.allows_any(
+                        get_python_constraint_from_marker(m)
+                    )
+                    for m in (marker, marker.invert())
+                ):
+                    return self.marker_split_overrides(marker)
+        return None
+
+    def check_selection(
+        self, selected: dict[str, Package]
+    ) -> tuple[PackagePath, Incompatibility] | None:
+        """Find a requirement missed because a package was selected on another path.
+
+        Return the path needed to justify the requirement. Source changes
+        apply only to this tentative selection, not to PubGrub's decisions.
+        """
+        if not any(
+            not p.python_constraint.allows_all(self._python_constraint)
+            or any(
+                d.transitive_marker.is_empty() or d.is_direct_origin()
+                for d in p.requires
+            )
+            for p in selected.values()
         ):
-            raise OverrideNeededError(*self.marker_split_overrides(marker))
+            return None
+
+        scope = self._overrides_marker_intersection
+        seen: dict[Package, BaseMarker] = {}
+        pending: deque[tuple[Package, BaseMarker, PackagePath]] = deque(
+            [(selected[self._package.complete_name], scope, ())]
+        )
+        while pending:
+            package, reached, path = pending.popleft()
+            previous = seen.get(package)
+            if previous is not None:
+                if reached.intersect(previous.invert()).is_empty():
+                    continue
+                seen[package] = previous.union(reached)
+            else:
+                seen[package] = reached
+
+            if not package.is_root():
+                path = (*path, (package, reached))
+                if unsupported := self._python_incompatibility(package, reached):
+                    return path, unsupported
+
+            extras = expand_package_extras(package, package.features).keys()
+            dependencies = (
+                package.all_requires if package.is_root() else package.requires
+            )
+            for dep in dependencies:
+                marker = (
+                    dep.transitive_marker
+                    if package.is_root()
+                    else dep.marker.apply({"extra": extras})
+                )
+                needed = reached.intersect(marker)
+                if not self._is_relevant_marker(needed):
+                    continue
+                child = selected.get(dep.complete_name)
+                if child is not None and dep.constraint.allows(child.version):
+                    if not child.source_satisfies(dep):
+                        child = self._resolve_source_conflict(
+                            package, dep, child, needed
+                        )
+                        selected[dep.complete_name] = child
+                    if all(p != child for p, _ in path):
+                        pending.append((child, needed, path))
+                    continue
+                if not dep.transitive_marker.is_empty():
+                    continue
+                # Keep the edge inactive outside this path. Any conditional
+                # requirements of its child need their own reachability guards.
+                return path, Incompatibility(
+                    [Term(package.to_dependency(), True), Term(dep, False)],
+                    DependencyCauseError(needed),
+                )
+        return None
+
+    def _resolve_source_conflict(
+        self, package: Package, dep: Dependency, child: Package, needed: BaseMarker
+    ) -> Package:
+        # A version incompatibility cannot distinguish the same release from
+        # two sources. Bind the source only in this tentative selection, so
+        # backtracking past the requesting package also removes its origin.
+        if self._is_relevant_marker(
+            self._overrides_marker_intersection.intersect(needed.invert())
+        ):
+            raise OverrideNeededError(*self.marker_split_overrides(needed))
+        if dep.is_direct_origin() and not child.is_direct_origin():
+            locked = self.get_locked(dep)
+            origin = (
+                locked.package
+                if locked
+                else self.search_for_direct_origin_dependency(dep)
+            )
+            if origin.version == child.version:
+                request = dep.clone()
+                request.transitive_marker = EmptyMarker()
+                return self.complete_package(DependencyPackage(request, origin)).package
+        raise IncompatibleConstraintsError(
+            package, dep, child.to_dependency(), with_sources=True
+        )
 
     @staticmethod
     def _files_list_for_cmp(files: Sequence[PackageFile]) -> list[str]:
@@ -641,11 +771,15 @@ class Provider:
             requires = package.requires
 
         expanded_extras = (
-            _expand_package_extras(package, dependency.extras)
+            expand_package_extras(package, dependency.extras)
             if dependency.extras
             else {}
         )
         found_extras = expanded_extras.keys()
+        is_root = package.is_root()
+        active_extras = self._active_root_extras if is_root else found_extras
+        solve_marker = self._overrides_marker_intersection
+
         optional_dependencies = {
             dep.name for deps in expanded_extras.values() for dep in deps
         }
@@ -673,8 +807,9 @@ class Provider:
             dependency_package = dependency_package.with_features(dependency.extras)
             package = dependency_package.package
             dependency = dependency_package.dependency
+            # The featured package always requires its base package.
             new_dependency = package.without_features().to_dependency()
-            new_dependency.marker = dependency.marker
+            new_dependency.marker = AnyMarker()
 
             # When adding dependency foo[extra] -> foo, preserve foo's source, if it's
             # specified. This prevents us from trying to get foo from PyPI
@@ -684,6 +819,9 @@ class Provider:
 
             _dependencies.append(new_dependency)
 
+        reached = dependency.transitive_marker
+        incoming_marker = solve_marker.intersect(reached)
+
         for dep in requires:
             if not self._python_constraint.allows_any(dep.python_constraint):
                 continue
@@ -691,23 +829,7 @@ class Provider:
             if dep.name in self.UNSAFE_PACKAGES:
                 continue
 
-            # When this run is restricted to a set of markers (see MARKER_SPLIT),
-            # skip any dependency that cannot apply within that set; otherwise its
-            # requirements would leak into a run where it never applies (see
-            # #5506).
-            if self._overrides_marker_intersection.intersect(dep.marker).is_empty():
-                continue
-
-            if self._env:
-                marker_values = (
-                    self._marker_values(self._active_root_extras)
-                    if package.is_root()
-                    else self._env.marker_env
-                )
-                if not dep.marker.validate(marker_values):
-                    continue
-
-            if not package.is_root() and (
+            if not is_root and (
                 (dep.is_optional() and dep.name not in optional_dependencies)
                 or (dep.in_extras and found_extras.isdisjoint(dep.in_extras))
             ):
@@ -720,7 +842,7 @@ class Provider:
             # which results in self._env being not None), this spoils the result
             # because we have to keep extras so that they are uninstalled
             # when calculating the operations of the transaction.
-            if self._env is None and package.is_root() and dep.in_extras:
+            if self._env is None and is_root and dep.in_extras:
                 # The clone is required for installation with re-resolving
                 # without an existing lock file because the root package is used
                 # once for solving and a second time for re-resolving for installation.
@@ -731,16 +853,27 @@ class Provider:
                     )
                 )
 
+            marker = _apply_active_extras(dep.marker, active_extras)
+            # Another path to this package may need a different duplicate variant.
+            if not self._is_relevant_marker(solve_marker.intersect(marker)):
+                continue
+
             _dependencies.append(dep)
 
         if self._load_deferred:
             # Retrieving constraints for deferred dependencies
             for index, dep in enumerate(_dependencies):
-                if dep.is_direct_origin() and self.get_locked(dep) is None:
-                    origin = self.search_for_direct_origin_dependency(dep)
-                    # Otherwise, keep the request so that the solver reports it.
-                    if dep.constraint.allows(origin.version):
-                        _dependencies[index] = self._resolved_dependency(dep, origin)
+                if not dep.is_direct_origin():
+                    continue
+                marker = _apply_active_extras(dep.marker, active_extras)
+                if not self._is_relevant_marker(incoming_marker.intersect(marker)):
+                    continue
+                if self.get_locked(dep) is not None:
+                    continue
+                origin = self.search_for_direct_origin_dependency(dep)
+                # Otherwise, keep the request so that the solver reports it.
+                if dep.constraint.allows(origin.version):
+                    _dependencies[index] = self._resolved_dependency(dep, origin)
 
         dependencies = self._get_dependencies_with_overrides(_dependencies, package)
 
@@ -781,11 +914,11 @@ class Provider:
             for dep in deps:
                 duplicates_by_extras[dep.complete_name].append(dep)
 
-            is_root = package.is_root()
-            active_extras = self._active_root_extras if is_root else found_extras
             same_child_extras = len(duplicates_by_extras) == 1
             if same_child_extras:
-                deps = self._resolve_overlapping_markers(package, deps, active_extras)
+                deps = self._resolve_overlapping_markers(
+                    package, deps, solve_marker, active_extras
+                )
             else:
                 # Resolve overlaps within each subgroup of duplicates that share
                 # the same extras. A sibling subgroup can cover environments a
@@ -794,7 +927,7 @@ class Provider:
                     if len(deps_by_extra) > 1:
                         duplicates_by_extras[complete_dep_name] = (
                             self._resolve_overlapping_markers(
-                                package, deps_by_extra, active_extras
+                                package, deps_by_extra, solve_marker, active_extras
                             )
                         )
                 if all(len(d) == 1 for d in duplicates_by_extras.values()) and all(
@@ -816,12 +949,9 @@ class Provider:
             covered: BaseMarker = EmptyMarker()
             relevant = []
 
-            # Evaluate package-local extras before joining the branches.
             for dep in deps:
-                marker = dep.marker
-                if not is_root:
-                    marker = marker.apply({"extra": found_extras})
-                if self._overrides_marker_intersection.intersect(marker).is_empty():
+                marker = _apply_active_extras(dep.marker, active_extras)
+                if solve_marker.intersect(marker).is_empty():
                     continue
 
                 relevant.append(dep)
@@ -832,13 +962,10 @@ class Provider:
             # A single requirement is handled like a non-duplicate one.
             # Splitting would only multiply the number of solves.
             if len(deps) > 1:
-                # This branch keeps packages needed where none of these
-                # dependency variants apply.
+                # The overrides split the whole solve, so keep packages needed
+                # where none of these dependency variants apply.
                 leftover = covered.invert()
-                if self._is_relevant_marker(
-                    self._overrides_marker_intersection.intersect(leftover),
-                    active_extras if is_root else None,
-                ):
+                if self._is_relevant_marker(solve_marker.intersect(leftover)):
                     unused = deps[0].with_constraint(EmptyConstraint())
                     unused.marker = leftover
                     deps.append(unused)
@@ -890,27 +1017,13 @@ class Provider:
         # Modifying dependencies as needed
         clean_dependencies = []
         for dep in dependencies:
-            if not dependency.transitive_marker.without_extras().is_any():
-                transitive_marker_intersection = (
-                    dependency.transitive_marker.without_extras().intersect(
-                        dep.marker.without_extras()
-                    )
-                )
-                if transitive_marker_intersection.is_empty():
-                    # The dependency is not needed, since the markers specified
-                    # for the current package selection are not compatible with
-                    # the markers for the current dependency, so we skip it
-                    continue
-
-                dep.transitive_marker = transitive_marker_intersection
-
-            if not dependency.python_constraint.is_any():
-                python_constraint_intersection = dep.python_constraint.intersect(
-                    dependency.python_constraint
-                )
-                if python_constraint_intersection.is_empty():
-                    # This dependency is not needed under current python constraint.
-                    continue
+            marker = _apply_active_extras(dep.marker, active_extras)
+            transitive_marker = reached.intersect(marker)
+            if not self._is_relevant_marker(solve_marker.intersect(transitive_marker)):
+                transitive_marker = EmptyMarker()
+            if transitive_marker != dep.transitive_marker:
+                dep = dep.clone()
+                dep.transitive_marker = transitive_marker
 
             clean_dependencies.append(dep)
 
@@ -1105,14 +1218,7 @@ class Provider:
 
         return merged_dependencies
 
-    def _is_relevant_marker(
-        self, marker: BaseMarker, active_extras: Collection[NormalizedName] | None
-    ) -> bool:
-        """Check whether the marker applies with the selected extras and Python range."""
-        # An extra and a Python constraint must apply in the same marker branch.
-        if active_extras is not None:
-            marker = marker.apply({"extra": active_extras})
-
+    def _is_relevant_marker(self, marker: BaseMarker) -> bool:
         return (
             not marker.is_empty()
             and self._python_constraint.allows_any(
@@ -1125,6 +1231,7 @@ class Provider:
         self,
         package: Package,
         dependencies: list[Dependency],
+        solve_marker: BaseMarker,
         active_extras: Collection[NormalizedName] | None,
     ) -> list[Dependency]:
         """
@@ -1163,13 +1270,15 @@ class Provider:
             for m in markers:
                 used_marker_intersection = used_marker_intersection.intersect(m)
 
-            if not self._is_relevant_marker(used_marker_intersection, active_extras):
+            marker = _apply_active_extras(used_marker_intersection, active_extras)
+            if not self._is_relevant_marker(solve_marker.intersect(marker)):
                 continue
 
             # intersection of constraints
             constraint: VersionConstraint = VersionRange()
             specific_source_dependency = None
             used_dependencies = list(itertools.compress(dependencies, uses))
+            conflict = None
             for dep in used_dependencies:
                 if dep.is_direct_origin() or dep.source_name:
                     # if direct origin or specific source:
@@ -1178,14 +1287,20 @@ class Provider:
                         not dep.is_same_source_as(specific_source_dependency)
                         or dep.source_name != specific_source_dependency.source_name
                     ):
-                        raise IncompatibleConstraintsError(
+                        conflict = IncompatibleConstraintsError(
                             package, dep, specific_source_dependency, with_sources=True
                         )
+                        break
                     specific_source_dependency = dep
                 constraint = constraint.intersect(dep.constraint)
-            if constraint.is_empty():
-                # conflict in overlapping area
-                raise IncompatibleConstraintsError(package, *used_dependencies)
+            if conflict is None and constraint.is_empty():
+                conflict = IncompatibleConstraintsError(package, *used_dependencies)
+            if conflict is not None:
+                # Check whether the package is needed in the conflicting region
+                # by solving that region separately.
+                if self._is_relevant_marker(solve_marker.intersect(marker.invert())):
+                    raise OverrideNeededError(*self.marker_split_overrides(marker))
+                raise conflict
 
             # build new dependency with intersected constraint and marker
             # (and correct source)
@@ -1201,19 +1316,3 @@ class Provider:
         # dependencies by constraint again. After overlapping markers were
         # resolved, there might be new dependencies with the same constraint.
         return self._merge_dependencies_by_constraint(new_dependencies)
-
-    def _marker_values(
-        self, extras: Collection[NormalizedName] | None = None
-    ) -> dict[str, Any]:
-        """
-        Marker values, from `self._env` if present plus the supplied extras
-
-        :param extras: the values to add to the 'extra' marker value
-        """
-        result = dict(self._env.marker_env) if self._env is not None else {}
-        if extras is not None:
-            assert "extra" not in result, (
-                "'extra' marker key is already present in environment"
-            )
-            result["extra"] = set(extras)
-        return result

@@ -20,6 +20,7 @@ from poetry.puzzle.exceptions import OverrideNeededError
 from poetry.puzzle.exceptions import SolverProblemError
 from poetry.puzzle.provider import Indicator
 from poetry.puzzle.provider import Provider
+from poetry.puzzle.provider import expand_package_extras
 from poetry.puzzle.provider import get_override_marker
 
 
@@ -98,6 +99,12 @@ class Solver:
                         transitive_info.markers[group] = simplify_marker(
                             marker, self._package.python_constraint
                         )
+                # A path in the graph may not apply in any environment.
+                packages = {
+                    package: info
+                    for package, info in packages.items()
+                    if not info.get_marker(info.groups).is_empty()
+                }
                 end = time.time()
 
                 if len(self._overrides) > 1:
@@ -180,11 +187,12 @@ class Solver:
 
         try:
             result = resolve_version(self._package, self._provider)
-            return self._aggregate_solved_packages(result.packages)
         except OverrideNeededError as e:
             return self._solve_in_compatibility_mode(e.overrides)
         except SolveFailureError as e:
             raise SolverProblemError(e)
+
+        return self._aggregate_solved_packages(result.packages)
 
     def _aggregate_solved_packages(
         self, packages: list[Package]
@@ -194,9 +202,6 @@ class Solver:
         )
         results = dict(aggregate_package_nodes(nodes) for nodes in combined_nodes)
         calculate_markers(results, markers)
-        for package, details in results.items():
-            if not package.is_root():
-                self._provider.check_python_support(package, details.markers.values())
 
         # Merging feature packages with base packages
         solved_packages = {}
@@ -304,6 +309,7 @@ def dfs_visit(
         return
     visited.add(node.id)
 
+    extras = expand_package_extras(node.package, node.package.features).keys()
     for out_neighbor in node.reachable():
         back_edges[out_neighbor.id].append(node)
         groups = out_neighbor.groups
@@ -311,7 +317,7 @@ def dfs_visit(
         new_marker = (
             out_neighbor.marker
             if node.package.is_root()
-            else out_neighbor.marker.without_extras()
+            else out_neighbor.marker.apply({"extra": extras})
         )
         markers[out_neighbor.package][node.package][groups] = prev_marker.union(
             new_marker

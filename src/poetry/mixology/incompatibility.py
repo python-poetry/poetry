@@ -8,6 +8,7 @@ from poetry.mixology.incompatibility_cause import NoVersionsCauseError
 from poetry.mixology.incompatibility_cause import PlatformCauseError
 from poetry.mixology.incompatibility_cause import PythonCauseError
 from poetry.mixology.incompatibility_cause import RootCauseError
+from poetry.mixology.partial_solution import Reachability
 
 
 if TYPE_CHECKING:
@@ -106,9 +107,11 @@ class Incompatibility:
         )
 
     def __str__(self) -> str:
-        if isinstance(self._cause, DependencyCauseError):
-            assert len(self._terms) == 2
-
+        if (
+            isinstance(self._cause, DependencyCauseError)
+            and len(self._terms) == 2
+            and not self._terms[1].is_positive()
+        ):
             depender = self._terms[0]
             dependee = self._terms[1]
             assert depender.is_positive()
@@ -119,12 +122,14 @@ class Incompatibility:
                 f" {self._terse(dependee)}"
             )
         elif isinstance(self._cause, PythonCauseError):
-            assert len(self._terms) == 1
             assert self._terms[0].is_positive()
 
             text = f"{self._terse(self._terms[0], allow_every=True)} requires "
             text += f"Python {self._cause.python_version}"
 
+            if len(self._terms) > 1:
+                parents = " and ".join(self._terse(term) for term in self._terms[1:])
+                return f"if {parents} then {text}"
             return text
         elif isinstance(self._cause, PlatformCauseError):
             assert len(self._terms) == 1
@@ -420,6 +425,8 @@ class Incompatibility:
         return "".join(buffer)
 
     def _terse(self, term: Term, allow_every: bool = False) -> str:
+        if isinstance(term.dependency, Reachability):
+            return str(term.dependency)
         if allow_every and term.constraint.is_any():
             return f"every version of {term.dependency.complete_name}"
 
