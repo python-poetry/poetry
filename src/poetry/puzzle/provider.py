@@ -359,6 +359,12 @@ class Provider:
 
         return package
 
+    def get_reusable_direct_origin(self, dependency: Dependency) -> Package | None:
+        package = self._direct_origin_packages.get(dependency.name)
+        if package is None or dependency.is_root or dependency.is_direct_origin():
+            return None
+        return package if self._can_use(package, dependency) else None
+
     def search_for(self, dependency: Dependency) -> list[DependencyPackage]:
         """
         Search for the specifications that match the given dependency.
@@ -374,14 +380,8 @@ class Provider:
             self._direct_origin_packages[dependency.name] = package
             return PackageCollection(dependency, [package])
 
-        # If we've previously found a direct-origin package that meets this dependency,
-        # use it.
-        #
-        # We rely on the VersionSolver resolving direct-origin dependencies first.
-        direct_origin_package = self._direct_origin_packages.get(dependency.name)
-        if direct_origin_package and direct_origin_package.satisfies(dependency):
-            packages = [direct_origin_package]
-            return PackageCollection(dependency, packages)
+        if direct_origin := self.get_reusable_direct_origin(dependency):
+            return PackageCollection(dependency, [direct_origin])
 
         packages = self._pool.find_packages(dependency)
 
@@ -901,6 +901,21 @@ class Provider:
 
         return dependency_package
 
+    def _can_use(self, package: Package, dependency: Dependency) -> bool:
+        """Check whether a known package can be used without looking for others."""
+        if not package.satisfies(dependency):
+            return False
+        if dependency.is_direct_origin() or not package.is_direct_origin():
+            return True
+
+        # A repository may have a version for Python versions
+        # that the package from the direct origin does not support.
+        return package.python_constraint.allows_all(
+            self._python_constraint.intersect(
+                get_python_constraint_from_marker(dependency.transitive_marker)
+            )
+        )
+
     def get_locked(self, dependency: Dependency) -> DependencyPackage | None:
         if dependency.name in self._use_latest:
             return None
@@ -908,7 +923,7 @@ class Provider:
         locked = self._locked.get(dependency.name, [])
         for dependency_package in locked:
             package = dependency_package.package
-            if package.satisfies(dependency):
+            if self._can_use(package, dependency):
                 if explicit_source := self._explicit_sources.get(dependency.name):
                     dependency.source_name = explicit_source
                 elif (

@@ -127,6 +127,12 @@ class DependencyCache:
         dependency: Dependency,
         decision_level: int,
     ) -> list[DependencyPackage]:
+        # Check for a reusable direct origin before reading or writing the
+        # repository cache. Two requests with the same key can need different
+        # Python versions, and the direct origin may support only one of them.
+        if direct_origin := self._provider.get_reusable_direct_origin(dependency):
+            return PackageCollection(dependency, [direct_origin])
+
         key = (
             dependency.name,
             dependency.source_type,

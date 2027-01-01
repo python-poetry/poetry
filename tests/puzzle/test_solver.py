@@ -4889,6 +4889,152 @@ def test_solver_cannot_choose_another_version_for_url_dependencies(
         solver.solve()
 
 
+def test_solver_uses_repository_where_url_dependency_does_not_support_python(
+    solver: Solver,
+    repo: Repository,
+    package: ProjectPackage,
+    pool: RepositoryPool,
+    io: NullIO,
+    mocker: MockerFixture,
+) -> None:
+    set_package_python_versions(solver.provider, ">=3.9")
+    url = "https://example.org/a-2.0-py3-none-any.whl"
+    package.add_dependency(get_dependency("a", {"url": url, "python": "<3.12"}))
+    package.add_dependency(get_dependency("a", {"version": "*", "python": ">=3.12"}))
+    direct = Package("a", "2.0", source_type="url", source_url=url)
+    direct.python_versions = "<3.12"
+    mocker.patch("poetry.puzzle.provider.Provider._search_for_url", return_value=direct)
+    other = get_package("a", "1.0")
+    repo.add_package(other)
+    expected = {
+        direct: parse_marker("python_version < '3.12'"),
+        other: parse_marker("python_version >= '3.12'"),
+    }
+
+    solved = solver.solve().get_solved_packages()
+    assert {p: info.markers[MAIN_GROUP] for p, info in solved.items()} == expected
+
+    # The locked package from the URL must not be used for Python >= 3.12 either.
+    relocked = Solver(package, pool, [], list(solved), io).solve().get_solved_packages()
+    assert {p: info.markers[MAIN_GROUP] for p, info in relocked.items()} == expected
+
+
+def test_solver_uses_repository_for_extras_where_url_dependency_does_not_support_python(
+    solver: Solver,
+    repo: Repository,
+    package: ProjectPackage,
+    mocker: MockerFixture,
+) -> None:
+    """
+    "a[x]" is only required for Python versions that the URL package does not support.
+    """
+    set_package_python_versions(solver.provider, ">=3.9")
+    url = "https://example.org/a-2.0-py3-none-any.whl"
+    package.add_dependency(get_dependency("a", {"url": url, "python": "<3.12"}))
+    package.add_dependency(get_dependency("b", {"version": "*", "python": ">=3.12"}))
+    direct = Package("a", "2.0", source_type="url", source_url=url)
+    direct.python_versions = "<3.12"
+    direct.extras = {canonicalize_name("x"): []}
+    mocker.patch("poetry.puzzle.provider.Provider._search_for_url", return_value=direct)
+    other = get_package("a", "1.0")
+    other.extras = {canonicalize_name("x"): []}
+    b = get_package("b", "1.0")
+    b.add_dependency(get_dependency("a", {"version": "*", "extras": ["x"]}))
+    repo.add_package(other)
+    repo.add_package(b)
+
+    solved = solver.solve().get_solved_packages()
+
+    assert {p: info.markers[MAIN_GROUP] for p, info in solved.items()} == {
+        direct: parse_marker("python_version < '3.12'"),
+        other: parse_marker("python_version >= '3.12'"),
+        b: parse_marker("python_version >= '3.12'"),
+    }
+
+
+def test_solver_does_not_lock_url_dependency_with_extras_for_unsupported_python(
+    solver: Solver,
+    repo: Repository,
+    package: ProjectPackage,
+    mocker: MockerFixture,
+) -> None:
+    """
+    "a[x]" is required for all Python versions, but the URL package does not support
+    all of them. Failing is fine, using the URL package for all of them is not.
+    """
+    set_package_python_versions(solver.provider, ">=3.9")
+    url = "https://example.org/a-2.0-py3-none-any.whl"
+    package.add_dependency(get_dependency("a", {"url": url, "python": "<3.12"}))
+    package.add_dependency(get_dependency("b", "*"))
+    direct = Package("a", "2.0", source_type="url", source_url=url)
+    direct.python_versions = "<3.12"
+    direct.extras = {canonicalize_name("x"): []}
+    mocker.patch("poetry.puzzle.provider.Provider._search_for_url", return_value=direct)
+    other = get_package("a", "1.0")
+    other.extras = {canonicalize_name("x"): []}
+    b = get_package("b", "1.0")
+    b.add_dependency(get_dependency("a", {"version": "*", "extras": ["x"]}))
+    repo.add_package(other)
+    repo.add_package(b)
+
+    try:
+        solved = solver.solve().get_solved_packages()
+    except SolverProblemError:
+        return
+
+    assert {p: info.markers[MAIN_GROUP] for p, info in solved.items()} == {
+        direct: parse_marker("python_version < '3.12'"),
+        other: parse_marker("python_version >= '3.12'"),
+        b: parse_marker(""),
+    }
+
+
+@pytest.mark.parametrize("requirements", [("b", "c"), ("c", "b")])
+def test_solver_does_not_reuse_url_dependency_when_python_scope_widens_later(
+    solver: Solver,
+    repo: Repository,
+    package: ProjectPackage,
+    pool: RepositoryPool,
+    io: NullIO,
+    mocker: MockerFixture,
+    requirements: tuple[str, str],
+) -> None:
+    """
+    "b" only requires "a" for Python versions that the URL package supports,
+    "c" requires it for all Python versions. The search result for the requirement
+    of "b" must not be reused after "c" has been selected.
+    """
+    set_package_python_versions(solver.provider, ">=3.9")
+    url = "https://example.org/a-2.0-py3-none-any.whl"
+    package.add_dependency(get_dependency("a", {"url": url, "python": "<3.10"}))
+    package.add_dependency(get_dependency("a", {"version": "*", "python": "~3.10"}))
+    for name in requirements:
+        package.add_dependency(get_dependency(name, "*"))
+    direct = Package("a", "2.0", source_type="url", source_url=url)
+    direct.python_versions = "<3.13"
+    mocker.patch("poetry.puzzle.provider.Provider._search_for_url", return_value=direct)
+    other = get_package("a", "1.0")
+    b = get_package("b", "1.0")
+    b.add_dependency(get_dependency("a", {"version": "*", "python": "<3.13"}))
+    c = get_package("c", "1.0")
+    c.add_dependency(get_dependency("a", "*"))
+    for candidate in (other, b, c):
+        repo.add_package(candidate)
+    expected = {
+        direct: parse_marker("python_version < '3.11'"),
+        other: parse_marker("python_version > '3.10'"),
+        b: parse_marker(""),
+        c: parse_marker(""),
+    }
+
+    solved = solver.solve().get_solved_packages()
+    assert {p: info.markers[MAIN_GROUP] for p, info in solved.items()} == expected
+
+    # Locking again must not change the result.
+    relocked = Solver(package, pool, [], list(solved), io).solve().get_solved_packages()
+    assert {p: info.markers[MAIN_GROUP] for p, info in relocked.items()} == expected
+
+
 @pytest.mark.parametrize("explicit_source", [True, False])
 def test_solver_cannot_choose_url_dependency_for_explicit_source(
     solver: Solver,
