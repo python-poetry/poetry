@@ -78,6 +78,44 @@ def test_named_repository_in_debug_output(
     assert "lib from repo" in io.fetch_output()
 
 
+def test_source_failure_explains_both_parent_versions(
+    package: ProjectPackage, repo: Repository, solver: Solver, git: Package
+) -> None:
+    package.add_dependency(get_dependency("parent"))
+    older = get_package("parent", "1")
+    older.add_dependency(get_dependency("lib"))
+    newer = get_package("parent", "2")
+    newer.add_dependency(git_requirement())
+    git.add_dependency(get_dependency("missing"))
+    repo.add_package(older)
+    repo.add_package(newer)
+
+    with pytest.raises(SolverProblemError) as exc:
+        solver.solve()
+
+    message = str(exc.value)
+    assert message.count("parent (2) requires lib") == 1
+    assert message.count("git+https://example.org/lib.git@main") == 2
+    assert "parent (1) requires lib." in message
+    assert "requires missing." in message
+    assert "No version of lib on the index is available." in message
+    assert "No version of missing is available." in message
+    assert "|source|" not in message
+
+
+def test_named_repository_failure_explains_the_source(
+    package: ProjectPackage, solver: Solver
+) -> None:
+    package.add_dependency(get_dependency("lib", {"source": "repo", "version": "2"}))
+    with pytest.raises(SolverProblemError) as exc:
+        solver.solve()
+    assert str(exc.value) == (
+        "Version solving failed because these requirements conflict:\n"
+        "  - root requires lib (2) from repo.\n"
+        "  - No version of lib in repo matches 2."
+    )
+
+
 @pytest.mark.parametrize("constraint", ["*", "2.0"])
 @pytest.mark.parametrize("broken_index_release", [False, True])
 def test_later_path_introduces_git_before_index_lookup_fails(

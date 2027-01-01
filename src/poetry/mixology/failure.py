@@ -1,14 +1,23 @@
 from __future__ import annotations
 
+from collections import defaultdict
+from collections import deque
 from typing import TYPE_CHECKING
 
+from poetry.core.constraints.version import Version
+from poetry.core.constraints.version import VersionRange
 from poetry.core.constraints.version import parse_constraint
 
 from poetry.mixology.incompatibility_cause import ConflictCauseError
+from poetry.mixology.incompatibility_cause import DependencyCauseError
+from poetry.mixology.incompatibility_cause import NoVersionsCauseError
 from poetry.mixology.incompatibility_cause import PythonCauseError
+from poetry.mixology.partial_solution import DerivedFact
 
 
 if TYPE_CHECKING:
+    from poetry.core.packages.dependency import Dependency
+
     from poetry.mixology.incompatibility import Incompatibility
 
 
@@ -31,39 +40,34 @@ class _Writer:
         self._lines: list[tuple[str, int | None]] = []
         self._line_numbers: dict[Incompatibility, int] = {}
 
-        self._count_derivations(self._root)
-
     def write(self) -> str:
         buffer = []
         version_solutions = []
         required_python_version_notification = False
-        for incompatibility in self._root.external_incompatibilities:
+        facts = list(dict.fromkeys(self._root.external_incompatibilities))
+        for incompatibility in facts:
             if isinstance(incompatibility.cause, PythonCauseError):
                 root_constraint = parse_constraint(
                     incompatibility.cause.root_python_version
                 )
                 constraint = parse_constraint(incompatibility.cause.python_version)
 
-                version_solutions.append(
-                    "For <fg=default;options=bold>"
-                    f"{incompatibility.terms[0].dependency.name}</>,"
-                    " a possible solution would be to set the"
-                    " `<fg=default;options=bold>python</>` property to"
-                    f' <fg=yellow>"{root_constraint.intersect(constraint)}"</>'
-                )
+                supported = root_constraint.intersect(constraint)
+                if not supported.is_empty():
+                    version_solutions.append(
+                        "For <fg=default;options=bold>"
+                        f"{incompatibility.terms[0].dependency.name}</>,"
+                        " a possible solution would be to set the"
+                        " `<fg=default;options=bold>python</>` property to"
+                        f' <fg=yellow>"{supported}"</>'
+                    )
                 if not required_python_version_notification:
                     buffer.append(
-                        "The current project's supported Python range"
-                        f" ({incompatibility.cause.root_python_version}) is not"
-                        " compatible with some of the required packages Python"
-                        " requirement:"
+                        "Some packages do not support the project's full Python"
+                        f" range ({incompatibility.cause.root_python_version}):"
                     )
                     required_python_version_notification = True
 
-                root_constraint = parse_constraint(
-                    incompatibility.cause.root_python_version
-                )
-                constraint = parse_constraint(incompatibility.cause.python_version)
                 buffer.append(
                     f"  - {incompatibility.terms[0].dependency.name} requires Python"
                     f" {incompatibility.cause.python_version}, so it will not be"
@@ -73,7 +77,14 @@ class _Writer:
         if required_python_version_notification:
             buffer.append("")
 
-        if isinstance(self._root.cause, ConflictCauseError):
+        if any(
+            isinstance(labeled_term.dependency, DerivedFact)
+            for fact in facts
+            for labeled_term in fact.terms
+        ):
+            buffer.extend(self._requirements(facts))
+        elif isinstance(self._root.cause, ConflictCauseError):
+            self._count_derivations(self._root)
             self._visit(self._root)
         else:
             self._write(self._root, f"Because {self._root}, version solving failed.")
@@ -125,10 +136,78 @@ class _Writer:
 
             buffer.append(
                 f"\n  <fg=blue;options=bold>* </>"
-                f"<fg=default;options=bold>Check your dependencies Python requirement</>:"
+                f"<fg=default;options=bold>Check your dependencies' Python requirements</>:"
                 f" {description}\n{links}\n",
             )
         return "\n".join(buffer)
+
+    @staticmethod
+    def _describe(dep: Dependency) -> str:
+        if dep.is_root or dep.is_direct_origin() or isinstance(dep, DerivedFact):
+            return str(dep)
+        text = dep.complete_pretty_name
+        if not dep.constraint.is_any():
+            text += f" ({dep.pretty_constraint})"
+        if dep.source_name:
+            text += f" from {dep.source_name}"
+        return text
+
+    def _requirements(self, facts: list[Incompatibility]) -> list[str]:
+        # The solver may use several rules for one dependency. Explain the
+        # requirements that led to the conflict, not the intermediate rules.
+        roots: deque[str] = deque()
+        dependencies: dict[str, list[tuple[str, str]]] = defaultdict(list)
+        python: list[str] = []
+        unavailable: list[str] = []
+        for fact in facts:
+            cause = fact.cause
+            parent = fact.terms[0].dependency
+            if isinstance(cause, DependencyCauseError):
+                dep = cause.dependency or fact.terms[1].dependency
+                text = f"{self._describe(parent)} requires {self._describe(dep)}"
+                if not cause.marker.is_any() and not isinstance(dep, DerivedFact):
+                    text += f" when {cause.marker}"
+                if parent.is_root:
+                    roots.append(parent.name)
+                dependencies[parent.name].append((dep.name, text))
+            elif isinstance(cause, PythonCauseError):
+                python.append(
+                    f"{self._describe(parent)} requires Python {cause.python_version}"
+                )
+            elif isinstance(cause, NoVersionsCauseError):
+                if parent.is_direct_origin():
+                    text = f"No matching version was found for {parent}"
+                else:
+                    name = parent.complete_pretty_name
+                    if parent.source_name:
+                        name += f" in {parent.source_name}"
+                    elif len(fact.terms) > 1:
+                        name += " on the index"
+                    if parent.constraint.is_any():
+                        text = f"No version of {name} is available"
+                    elif all(
+                        isinstance(v, Version)
+                        for v in VersionRange().difference(parent.constraint).flatten()
+                    ):
+                        text = f"No other versions of {name} are available"
+                    else:
+                        text = f"No version of {name} matches {parent.constraint}"
+                unavailable.append(text)
+
+        # Start with the project's requirements and follow them down to
+        # the problem, even if the solver found the problem first.
+        reasons = []
+        while roots:
+            for child, text in dependencies.pop(roots.popleft(), ()):
+                reasons.append(text)
+                roots.append(child)
+        reasons.extend(text for group in dependencies.values() for _, text in group)
+        reasons.extend(python)
+        reasons.extend(unavailable)
+        return [
+            "Version solving failed because these requirements conflict:",
+            *(f"  - {reason}." for reason in dict.fromkeys(reasons)),
+        ]
 
     def _write(
         self, incompatibility: Incompatibility, message: str, numbered: bool = False

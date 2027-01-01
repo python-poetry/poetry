@@ -221,7 +221,9 @@ class ResolutionModel:
         marker: BaseMarker,
         guards: list[LabeledTerm],
     ) -> Iterator[Incompatibility]:
-        cause = DependencyCauseError(marker)
+        # The version and source are separate choices, but users declared
+        # just one dependency. Keep it for the error message.
+        cause = DependencyCauseError(marker, dep)
         if (
             dep.is_direct_origin() or dep.source_name
         ) and dep.name != parent.dependency.name:
@@ -274,7 +276,7 @@ class ResolutionModel:
                         *guards,
                         reached.inverse,
                     ],
-                    DependencyCauseError(marker),
+                    DependencyCauseError(marker, reached.dependency),
                 )
             guards = [reached]
         parent_term = LabeledTerm.from_dependency(package.to_dependency(), True)

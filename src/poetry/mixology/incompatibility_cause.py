@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from poetry.core.constraints.version import VersionConstraint
+    from poetry.core.packages.dependency import Dependency
     from poetry.core.version.markers import BaseMarker
 
     from poetry.mixology.incompatibility import Incompatibility
@@ -29,8 +30,11 @@ class InvalidCandidateError(IncompatibilityCauseError):
 
 
 class DependencyCauseError(IncompatibilityCauseError):
-    def __init__(self, marker: BaseMarker) -> None:
+    def __init__(
+        self, marker: BaseMarker, dependency: Dependency | None = None
+    ) -> None:
         self.marker = marker
+        self.dependency = dependency
 
 
 class ConflictCauseError(IncompatibilityCauseError):
