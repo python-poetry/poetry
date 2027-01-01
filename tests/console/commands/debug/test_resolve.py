@@ -67,6 +67,24 @@ cachy 0.2.0
     assert tester.io.fetch_output() == expected
 
 
+@pytest.mark.parametrize("install", [False, True])
+def test_debug_resolve_tree_filters_dependencies_for_install(
+    tester: CommandTester, repo: DummyRepository, install: bool
+) -> None:
+    package = get_package("example", "1.0")
+    package.add_dependency(Factory.create_dependency("cleo", "*"))
+    package.add_dependency(
+        Factory.create_dependency("pendulum", {"version": "*", "platform": "other"})
+    )
+    repo.add_package(package)
+
+    tester.execute("example --tree" + (" --install" if install else ""))
+
+    output = tester.io.fetch_output()
+    assert "cleo" in output
+    assert ("pendulum" in output) is not install
+
+
 def test_debug_resolve_shows_marker_when_present(
     tester: CommandTester, repo: DummyRepository
 ) -> None:
