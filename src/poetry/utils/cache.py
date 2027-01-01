@@ -177,7 +177,7 @@ class FileCache(Generic[T]):
         return Path(self.path, *parts, h)
 
     def _serialize(self, payload: CacheItem[T]) -> bytes:
-        expires = payload.expires or MAX_DATE
+        expires = payload.expires if payload.expires is not None else MAX_DATE
         data = json.dumps(payload.data)
         return encode(f"{expires:010d}{data}")
 
