@@ -300,9 +300,16 @@ lists all packages available."""
         locked_packages = locked_repository.packages
         required_locked_packages = self._required_locked_packages(root, locked_packages)
 
+        if self.option("top-level"):
+            requires = root.all_requires
+            locked_packages = [
+                locked
+                for locked in locked_packages
+                if any(locked.satisfies(r) for r in requires)
+            ]
+
         show_latest = self.option("latest")
         show_all = self.option("all")
-        show_top_level = self.option("top-level")
         show_why = self.option("why")
         width = (
             sys.maxsize
@@ -313,7 +320,6 @@ lists all packages available."""
         latest_packages = {}
         latest_statuses = {}
         installed_repo = InstalledRepository.load(self.env)
-        requires = root.all_requires
 
         # Computing widths
         for locked in locked_packages:
@@ -395,9 +401,6 @@ lists all packages available."""
                 ):
                     continue
 
-                if show_top_level and not any(locked.satisfies(r) for r in requires):
-                    continue
-
                 package: dict[str, str | list[str]] = {}
                 package["name"] = locked.pretty_name
                 package["installed_status"] = self.get_installed_status(
@@ -439,9 +442,6 @@ lists all packages available."""
             color = "cyan"
             name = locked.pretty_name
             install_marker = ""
-
-            if show_top_level and not any(locked.satisfies(r) for r in requires):
-                continue
 
             if locked not in required_locked_packages:
                 if not show_all:
