@@ -5058,6 +5058,32 @@ def test_solver_cannot_choose_another_version_for_url_dependencies(
         solver.solve()
 
 
+def test_solver_can_still_use_the_index_after_excluding_a_git_release(
+    solver: Solver, repo: Repository, package: ProjectPackage, mocker: MockerFixture
+) -> None:
+    set_package_python_versions(solver.provider, ">=3.10,<3.13")
+    package.add_dependency(get_dependency("f"))
+    package.add_dependency(get_dependency("e"))
+    f = get_package("f", "3")
+    f.add_dependency(get_dependency("b"))
+    e = get_package("e", "2")
+    url = "https://example.org/b.git"
+    e.add_dependency(
+        get_dependency("b", {"git": url, "branch": "main", "python": ">=3.11"})
+    )
+    git = Package("b", "4", source_type="git", source_url=url, source_reference="main")
+    git.python_versions = ">=3.11"
+    mocker.patch.object(solver.provider, "_search_for_vcs", return_value=git)
+    index = get_package("b", "3")
+    for candidate in (f, e, index):
+        repo.add_package(candidate)
+
+    solved = solver.solve().get_solved_packages()
+
+    assert solved[index].markers[MAIN_GROUP] == parse_marker("python_version == '3.10'")
+    assert solved[git].markers[MAIN_GROUP] == parse_marker("python_version >= '3.11'")
+
+
 def test_solver_uses_repository_where_url_dependency_does_not_support_python(
     solver: Solver,
     repo: Repository,
