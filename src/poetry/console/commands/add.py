@@ -157,6 +157,10 @@ The add command adds required packages to your <comment>pyproject.toml</> and in
 
         use_project_section = False
         use_groups_section = False
+        dynamic_dependencies = (
+            "dependencies" in project_content.get("dynamic", [])
+            and "dependencies" not in project_content
+        )
         project_dependency_names: list[NormalizedName | Literal["<include-group>"]] = []
 
         # Run-Time Deps incl. extras
@@ -312,9 +316,15 @@ The add command adds required packages to your <comment>pyproject.toml</> and in
             )
             self.poetry.package.add_dependency(dependency)
 
-            if use_project_section or use_groups_section:
+            # When [project] dependencies are dynamic, non-optional main dependencies
+            # must stay in [tool.poetry.dependencies] even if optional-dependencies
+            # are declared statically.
+            add_to_pep_section = use_project_section and not (
+                dynamic_dependencies and not optional
+            )
+            if add_to_pep_section or use_groups_section:
                 pep_section = (
-                    project_section if use_project_section else groups_content[group]
+                    project_section if add_to_pep_section else groups_content[group]
                 )
                 try:
                     index = project_dependency_names.index(canonical_constraint_name)
@@ -359,7 +369,7 @@ The add command adds required packages to your <comment>pyproject.toml</> and in
             if optional:
                 opt_deps_table = project_content.ensure_table("optional-dependencies")
                 opt_deps_table.setdefault(optional, project_section)
-            elif "dependencies" not in project_content:
+            elif "dependencies" not in project_content and not dynamic_dependencies:
                 project_content["dependencies"] = project_section
 
         if poetry_section:

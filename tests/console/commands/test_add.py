@@ -1883,6 +1883,53 @@ def test_add_creates_dependencies_array_if_necessary(
     assert updated_pyproject["project"]["dependencies"] == ["bar (>=1.0)"]
 
 
+def test_add_keeps_dynamic_dependencies_in_poetry_section_with_extras(
+    project_factory: ProjectFactory,
+    repo: DummyRepository,
+    command_tester_factory: CommandTesterFactory,
+) -> None:
+    pyproject_content = """\
+    [project]
+    name = "simple-project"
+    version = "1.2.3"
+    requires-python = ">=3.12"
+    dynamic = ["dependencies"]
+
+    [project.optional-dependencies]
+    fast = ["idna"]
+
+    [tool.poetry.dependencies]
+    attrs = "^23"
+    """
+
+    poetry = project_factory(name="simple-project", pyproject_content=pyproject_content)
+
+    repo.add_package(get_package("attrs", "23.2.0"))
+    repo.add_package(get_package("idna", "3.22"))
+    repo.add_package(get_package("certifi", "2026.11.20"))
+    repo.add_package(get_package("iniconfig", "2.3.1"))
+
+    tester = command_tester_factory("add", poetry=poetry)
+    tester.execute("iniconfig --lock")
+
+    updated_pyproject = poetry.file.read()
+    assert "dependencies" not in updated_pyproject["project"]
+    assert updated_pyproject["project"]["dynamic"] == ["dependencies"]
+    assert updated_pyproject["project"]["optional-dependencies"] == {"fast": ["idna"]}
+    assert updated_pyproject["tool"]["poetry"]["dependencies"]["attrs"] == "^23"
+    assert "iniconfig" in updated_pyproject["tool"]["poetry"]["dependencies"]
+
+    tester.execute("certifi --optional fast --lock")
+
+    updated_pyproject = poetry.file.read()
+    assert "dependencies" not in updated_pyproject["project"]
+    assert updated_pyproject["tool"]["poetry"]["dependencies"]["attrs"] == "^23"
+    assert any(
+        dep.startswith("certifi")
+        for dep in updated_pyproject["project"]["optional-dependencies"]["fast"]
+    )
+
+
 @pytest.mark.parametrize("has_poetry_section", [True, False])
 def test_add_does_not_add_poetry_dependencies_if_not_necessary(
     project_factory: ProjectFactory,
