@@ -6,18 +6,26 @@ from poetry.core.packages.dependency import Dependency
 
 from poetry.mixology.assignment import Assignment
 from poetry.mixology.set_relation import SetRelation
-from poetry.mixology.term import LabeledTerm
 
 
 if TYPE_CHECKING:
     from poetry.core.packages.package import Package
 
+    from poetry.mixology.assignment import Candidate
     from poetry.mixology.incompatibility import Incompatibility
+    from poetry.mixology.term import LabeledTerm
     from poetry.mixology.term import Term
 
 
 class DerivedFact(Dependency):
-    """A derived fact, not a package that needs a version decision."""
+    """A condition the solver can track without looking up a package."""
+
+    def __init__(self, name: str, constraint: str, description: str) -> None:
+        super().__init__(name, constraint)
+        self._description = description
+
+    def __str__(self) -> str:
+        return self._description
 
 
 class PartialSolution:
@@ -35,8 +43,7 @@ class PartialSolution:
         # assigned.
         self._assignments: list[Assignment] = []
 
-        # The decisions made for each package.
-        self._decisions: dict[str, Package] = {}
+        self._decisions: dict[str, Candidate] = {}
 
         # The intersection of all assignments for each package.
         self._terms: dict[str, Term] = {}
@@ -52,8 +59,12 @@ class PartialSolution:
         self._backtracking = False
 
     @property
-    def decisions(self) -> list[Package]:
-        return list(self._decisions.values())
+    def packages(self) -> dict[str, Package]:
+        return {
+            name: d.package
+            for name, d in self._decisions.items()
+            if d.package is not None
+        }
 
     @property
     def decision_level(self) -> int:
@@ -67,11 +78,7 @@ class PartialSolution:
     def unsatisfied(self) -> list[Dependency]:
         return list(self._unsatisfied.values())
 
-    def decide(self, package: Package) -> None:
-        """
-        Adds an assignment of package as a decision
-        and increments the decision level.
-        """
+    def decide(self, candidate: Candidate) -> None:
         # When we make a new decision after backtracking, count an additional
         # attempted solution. If we backtrack multiple times in a row, though, we
         # only want to count one, since we haven't actually started attempting a
@@ -80,9 +87,8 @@ class PartialSolution:
             self._attempted_solutions += 1
 
         self._backtracking = False
-        self._decisions[package.complete_name] = package
-
-        self._assign(LabeledTerm.from_dependency(package.to_dependency(), True), None)
+        self._decisions[candidate.labeled_term.term.variable] = candidate
+        self._assign(candidate.labeled_term, None)
 
     def derive(self, labeled_term: LabeledTerm, cause: Incompatibility) -> None:
         self._assign(labeled_term, cause)
@@ -175,10 +181,11 @@ class PartialSolution:
         return self.relation(labeled_term.term) == SetRelation.SUBSET
 
     def relation(self, term: Term) -> str:
-        if package := self._decisions.get(term.variable):
+        decision = self._decisions.get(term.variable)
+        if decision is not None and decision.package is not None:
             # A requirement for 1 accepts 1+cpu, but choosing 1 does not
             # mean we can satisfy a later requirement for 1+cpu.
-            if term.constraint.allows(package.version) == term.positive:
+            if term.constraint.allows(decision.package.version) == term.positive:
                 return SetRelation.SUBSET
             return SetRelation.DISJOINT
         current = self._terms.get(term.variable)

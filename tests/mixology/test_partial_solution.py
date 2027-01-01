@@ -7,11 +7,12 @@ from poetry.core.packages.vcs_dependency import VCSDependency
 from poetry.core.version.markers import AnyMarker
 from poetry.core.version.markers import parse_marker
 
+from poetry.mixology.assignment import Candidate
 from poetry.mixology.incompatibility import Incompatibility
 from poetry.mixology.incompatibility_cause import DependencyCauseError
+from poetry.mixology.partial_solution import DerivedFact
 from poetry.mixology.partial_solution import PartialSolution
 from poetry.mixology.term import LabeledTerm
-from poetry.puzzle.resolution_model import Reachability
 
 
 def test_unsatisfied_order_after_backtracking() -> None:
@@ -23,8 +24,13 @@ def test_unsatisfied_order_after_backtracking() -> None:
         solution.derive(LabeledTerm.from_dependency(Dependency(name, "*"), True), cause)
     assert [dep.name for dep in solution.unsatisfied] == ["b", "c", "d"]
 
-    solution.decide(Package("b", "1"))
-    reached = LabeledTerm.from_dependency(Reachability("a", AnyMarker(), 0), True)
+    package = Package("b", "1")
+    solution.decide(
+        Candidate(LabeledTerm.from_dependency(package.to_dependency(), True), package)
+    )
+    reached = LabeledTerm.from_dependency(
+        DerivedFact("|a|0", "*", "a is required"), True
+    )
     solution.derive(reached, cause)
     assert solution.satisfies(reached)
     solution.derive(LabeledTerm.from_dependency(Dependency("a", "*"), True), cause)

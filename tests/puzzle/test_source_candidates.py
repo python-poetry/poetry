@@ -112,6 +112,63 @@ def test_reject_git_but_not_the_same_index_version(
     assert solver.solve().get_solved_packages().keys() == {older, index}
 
 
+def test_learned_requirement_does_not_restore_a_rejected_git_source(
+    package: ProjectPackage, repo: Repository, solver: Solver, mocker: MockerFixture
+) -> None:
+    package.python_versions = ">=3.10,<3.13"
+    package.add_dependency(get_dependency("d", {"python": ">=3.12"}))
+    package.add_dependency(get_dependency("a"))
+    url = "https://example.org/e.git"
+    git = Package(
+        "e",
+        "1",
+        source_type="git",
+        source_url=url,
+        source_reference="main",
+        source_resolved_reference="abc",
+    )
+    git.python_versions = "<3.12"
+    mocker.patch.object(
+        solver.provider, "_search_for_vcs", side_effect=lambda _: git.clone()
+    )
+    # Both versions of d imply e[x] 1, but only the path through
+    # f 2 requires Git. The learned version constraint must not imply Git.
+    for name, version, dependencies in (
+        ("a", "1", [get_dependency("c", ">=2")]),
+        (
+            "a",
+            "4",
+            [
+                get_dependency(
+                    "e", {"version": ">=2", "markers": "python_version < '3.12'"}
+                )
+            ],
+        ),
+        ("c", "1", [get_dependency("f", ">=2")]),
+        ("d", "1", [get_dependency("f", ">=2")]),
+        (
+            "d",
+            "3",
+            [
+                get_dependency("f"),
+                get_dependency("e", {"version": "1", "extras": ["x"]}),
+            ],
+        ),
+        ("e", "1", []),
+        ("e", "2", [get_dependency("f")]),
+        ("f", "1", []),
+        ("f", "2", [VCSDependency("e", "git", url, branch="main", extras=["x"])]),
+    ):
+        candidate = get_package(name, version)
+        for dependency in dependencies:
+            candidate.add_dependency(dependency)
+        repo.add_package(candidate)
+
+    solved = solver.solve().get_solved_packages()
+    assert git not in solved
+    assert get_package("e", "1") in solved
+
+
 @pytest.mark.parametrize("missing", [None, "index-child", "git-child"])
 def test_same_version_extra_uses_the_selected_source(
     package: ProjectPackage,
@@ -189,19 +246,39 @@ def test_locked_origin_without_a_requester_is_not_an_index_candidate(
     assert solver.solve().get_solved_packages().keys() == {index}
 
 
+@pytest.mark.parametrize("missing_from", ["parent", "git"])
 def test_rejected_parent_does_not_authorize_git(
-    package: ProjectPackage, repo: Repository, solver: Solver, git: Package
+    package: ProjectPackage,
+    repo: Repository,
+    solver: Solver,
+    git: Package,
+    mocker: MockerFixture,
+    missing_from: str,
 ) -> None:
     package.add_dependency(get_dependency("parent"))
-    package.add_dependency(get_dependency("lib"))
     newer = get_package("parent", "2.0")
     newer.add_dependency(git_requirement())
-    newer.add_dependency(get_dependency("missing"))
+    (newer if missing_from == "parent" else git).add_dependency(
+        get_dependency("missing")
+    )
     older = get_package("parent", "1.0")
+    older.add_dependency(get_dependency("lib"))
     for candidate in (newer, older):
         repo.add_package(candidate)
+    for name in ("x", "y", "z"):
+        package.add_dependency(get_dependency(name))
+        for version in ("1", "2", "3"):
+            repo.add_package(get_package(name, version))
+
+    complete = mocker.spy(solver.provider, "complete_package")
     with pytest.raises(SolverProblemError):
         solver.solve()
+    assert any(call.args[0].package == newer for call in complete.call_args_list)
+    assert not any(
+        call.args[0].package.name in {"x", "y", "z"}
+        and call.args[0].package.version.text != "3"
+        for call in complete.call_args_list
+    )
 
 
 def test_missing_package_does_not_wait_for_unrelated_choices(

@@ -18,9 +18,9 @@ from poetry.mixology.term import LabeledTerm
 
 
 if TYPE_CHECKING:
-    from poetry.core.packages.package import Package
     from poetry.core.packages.project_package import ProjectPackage
 
+    from poetry.mixology.assignment import Candidate
     from poetry.puzzle.resolution_model import ResolutionModel
 
 
@@ -70,19 +70,14 @@ class VersionSolver:
             next: str = self._root.name
             while True:
                 self._propagate(next)
-                unsatisfied = self._solution.unsatisfied
-                if unsatisfied and (request := self._model.choose_next(unsatisfied)):
-                    next = self._choose_package_version(request)
-                    continue
-
-                # A later path may activate requirements skipped on the first
-                # path. Propagate them without discarding learned facts.
-                selected = self._model.selected()
-                missed = self._model.check_selection(selected, unsatisfied)
-                if missed is None:
-                    return self._result(selected)
-                self._add_incompatibility(missed)
-                next = missed.terms[0].term.variable
+                step = self._model.next_step()
+                if step is None:
+                    return self._result()
+                if isinstance(step, Incompatibility):
+                    self._add_incompatibility(step)
+                    next = step.terms[0].term.variable
+                else:
+                    next = self._try_candidate(step)
         finally:
             self._log(
                 f"Version solving took {time.time() - start:.3f} seconds.\n"
@@ -336,37 +331,27 @@ class VersionSolver:
 
         raise SolveFailureError(incompatibility)
 
-    def _choose_package_version(self, dependency: Dependency) -> str:
-        package, facts = self._model.candidate(dependency)
-
-        conflict = package is None
-        for incompatibility in facts:
+    def _try_candidate(self, candidate: Candidate) -> str:
+        name = candidate.labeled_term.term.variable
+        conflict = False
+        for incompatibility in candidate.incompatibilities:
             self._add_incompatibility(incompatibility)
-
-            # If an incompatibility is already satisfied, then selecting version
-            # would cause a conflict.
-            #
-            # We'll continue adding its dependencies, then go back to
-            # unit propagation which will guide us to choose a better version.
             conflict = conflict or all(
-                labeled_term.term.variable == dependency.complete_name
+                labeled_term.term.variable == name
                 or self._solution.satisfies(labeled_term)
                 for labeled_term in incompatibility.terms
             )
 
-        if conflict or package is None:
-            return dependency.complete_name
-        self._solution.decide(package)
-        self._log(f"selecting {package.complete_name} ({package.full_pretty_version})")
-        return package.complete_name
+        if not conflict:
+            self._solution.decide(candidate)
+            if package := candidate.package:
+                self._log(f"selecting {name} ({package.full_pretty_version})")
+        return name
 
-    def _result(self, selected: dict[str, Package]) -> SolverResult:
-        """
-        Creates a #SolverResult from the decisions in _solution
-        """
+    def _result(self) -> SolverResult:
         return SolverResult(
             self._root,
-            [p for p in selected.values() if not p.is_root()],
+            [p for p in self._solution.packages.values() if not p.is_root()],
             self._solution.attempted_solutions,
         )
 

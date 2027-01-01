@@ -5,8 +5,9 @@ import itertools
 
 from typing import TYPE_CHECKING
 
-from poetry.core.packages.package import Package
+from poetry.core.packages.dependency import Dependency
 
+from poetry.mixology.assignment import Candidate
 from poetry.mixology.failure import SolveFailureError
 from poetry.mixology.incompatibility import Incompatibility
 from poetry.mixology.incompatibility_cause import ConflictCauseError
@@ -26,99 +27,71 @@ from poetry.puzzle.exceptions import OverrideNeededError
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
-    from poetry.core.packages.dependency import Dependency
+    from poetry.core.packages.package import Package
     from poetry.core.packages.project_package import ProjectPackage
     from poetry.core.version.markers import BaseMarker
 
     from poetry.mixology.result import SolverResult
+    from poetry.mixology.term import Term
     from poetry.packages import DependencyPackage
     from poetry.puzzle.provider import Provider
 
 
-class Reachability(DerivedFact):
-    def __init__(self, name: str, marker: BaseMarker, index: int) -> None:
-        super().__init__(f"|{name}|{index}", "*")
-        self._description = f"{name} under {marker}" if not marker.is_any() else name
-
-    def __str__(self) -> str:
-        return self._description
-
-
 class SourceChangedError(Exception):
-    """A new requester invalidates a previous assumption about available sources."""
+    """A dependency names a source we didn't know about when ruling out versions."""
 
 
-class SourceChoice(DerivedFact):
-    def __init__(self, name: str, index: int, description: str) -> None:
-        super().__init__(f"|source|{name}", str(index))
-        self._description = description
-
-    def __str__(self) -> str:
-        return self._description
-
-
-class Index(Package):
-    """The default source decision, never part of the lock."""
+class PackageSources:
+    """The index is the default. Only a requirement can select another source."""
 
     def __init__(self, name: str) -> None:
-        self.choice = SourceChoice(name, 0, f"{name} from the index")
-        super().__init__(self.choice.name, "0")
-
-    def to_dependency(self) -> Dependency:
-        return self.choice
-
-
-class Sources:
-    """One choice for all extras. Only the index may be chosen by default.
-
-    A direct origin needs an implication from a requesting package. Its
-    ordinal is local to this solve, not part of the package version.
-    """
-
-    def __init__(self, name: str) -> None:
-        self.index = Index(name)
-        self.default = LabeledTerm.from_dependency(self.index.to_dependency(), True)
+        self.variable = f"|source|{name}"
+        self.index = self._choice(0, f"{name} from the index")
         self.origins: dict[LabeledTerm, Dependency] = {}
-        self.requesters: set[Dependency] = set()
+        self.exclusions: dict[Term, LabeledTerm] = {}
+
+    def _choice(self, index: int, description: str) -> LabeledTerm:
+        return LabeledTerm.from_dependency(
+            DerivedFact(self.variable, str(index), description), True
+        )
 
     def require(self, dep: Dependency) -> LabeledTerm:
-        for pin, origin in self.origins.items():
+        for choice, origin in self.origins.items():
             if (
                 origin.is_same_source_as(dep)
                 and (origin.source_name or "").casefold()
                 == (dep.source_name or "").casefold()
             ):
-                return pin
+                return choice
         description = (
             f"{dep.name} from {dep.source_name}"
             if dep.source_name
             else str(dep.without_features())
         )
-        pin = LabeledTerm.from_dependency(
-            SourceChoice(dep.name, len(self.origins) + 1, description),
-            True,
-        )
-        self.origins[pin] = dep
-        return pin
+        choice = self._choice(len(self.origins) + 1, description)
+        self.origins[choice] = dep
+        return choice
 
-    def active(self, solution: PartialSolution) -> LabeledTerm | None:
-        return next((pin for pin in self.origins if solution.satisfies(pin)), None)
-
-    def blocked(self, solution: PartialSolution) -> bool:
-        return solution.satisfies(self.default.inverse) and not self.active(solution)
-
-    def guard(self, solution: PartialSolution) -> LabeledTerm:
-        return self.active(solution) or self.default
+    def request(self, source: LabeledTerm, dep: Dependency) -> Dependency:
+        # After backtracking, dep may still name a Git repository even
+        # though the package that required it is no longer selected.
+        if source is self.index:
+            if not dep.is_direct_origin() and not dep.source_name:
+                return dep
+            request = Dependency(dep.pretty_name, dep.constraint, extras=dep.features)
+        else:
+            origin = self.origins[source]
+            request = origin.with_features(dep.features).with_constraint(dep.constraint)
+        request.transitive_marker = dep.transitive_marker
+        return request
 
 
 class ResolutionModel:
-    """Translate Poetry requests and available candidates into solver facts."""
+    """Propose a package or explain what rules it out."""
 
     def __init__(self, provider: Provider) -> None:
         self._provider = provider
-        # Remember which releases can request a source across marker splits.
-        # Only a fact on the current trail can activate it.
-        self._sources = {name: Sources(name) for name in provider.origin_requesters}
+        self._sources: dict[str, PackageSources] = {}
 
     def solve(self, root: ProjectPackage) -> SolverResult:
         while True:
@@ -146,7 +119,9 @@ class ResolutionModel:
             lambda dep: self._dependency_cache.priority(dep, solution.decision_level)
         )
         self._reachability: dict[str, dict[BaseMarker, LabeledTerm]] = {}
-        self._closed_sources: set[str] = set()
+        # For these packages we've ruled out versions assuming we knew
+        # every way to get them. A new source can change that conclusion.
+        self._assumed_complete: set[str] = set()
 
     def backtrack(self, level: int) -> None:
         self._dependency_cache.clear_level(level)
@@ -154,119 +129,42 @@ class ResolutionModel:
     def debug(self, text: str) -> None:
         self._provider.debug(text, self._solution.attempted_solutions)
 
-    def selected(self) -> dict[str, Package]:
-        return {
-            p.complete_name: p
-            for p in self._solution.decisions
-            if not isinstance(p, Index)
-        }
+    def next_step(self) -> Candidate | Incompatibility | None:
+        """Return None only when every reachable requirement is satisfied."""
+        pending = self._solution.unsatisfied
+        if pending:
+            return self._candidate(self.choose_next(pending))
+        return self._check_selection()
 
-    def check_selection(
-        self, selected: dict[str, Package], unsatisfied: list[Dependency]
-    ) -> Incompatibility | None:
-        missed = self._check_selection(selected)
-        if unsatisfied and (
-            missed is None
-            or any(self._solution.satisfies(t.inverse) for t in missed.terms)
-        ):
-            missed = self._no_available_source(unsatisfied)
-        return missed
-
-    def choose_next(self, unsatisfied: list[Dependency]) -> Dependency | None:
-        """
-        Chooses the next package to resolve.
-        """
-        # Let other decisions introduce a direct requirement before
-        # concluding that a package with no index candidates is missing.
-        if self._sources:
-            unsatisfied = [
-                dep
-                for dep in unsatisfied
-                if dep.name not in self._sources
-                or not self._sources[dep.name].blocked(self._solution)
-            ]
-            if not unsatisfied:
-                return None
-
-        # After backtracking, give the paths that constrained a package a
-        # chance to be selected before trying another release of that package.
-        if self._reachability or self._sources:
-            other = [
-                d
-                for d in unsatisfied
-                if d.is_direct_origin()
-                or d.source_name
-                or (
-                    d.complete_name not in self._reachability
-                    and d.name not in self._sources
-                )
-            ]
-            if other:
-                unsatisfied = other
-        return min(unsatisfied, key=self._priority)
-
-    def _source_for(self, dep: Dependency, parent: LabeledTerm) -> LabeledTerm:
-        if dep.name not in self._sources:
-            self._sources[dep.name] = Sources(dep.name)
-        sources = self._sources[dep.name]
-        if parent.dependency not in sources.requesters:
-            sources.requesters.add(parent.dependency)
-            if dep.name in self._closed_sources:
-                raise SourceChangedError
-        return sources.require(dep)
-
-    def _no_available_source(self, blocked: list[Dependency]) -> Incompatibility:
-        self._closed_sources.update(d.name for d in blocked)
-        for dep in blocked:
-            sources = self._sources[dep.name]
-            absent = [LabeledTerm.from_dependency(d, False) for d in sources.requesters]
-            if not absent:
-                absent = self._other_parent_versions(dep)
-            if absent and all(self._solution.satisfies(t) for t in absent):
-                return Incompatibility(
-                    [
-                        LabeledTerm.from_dependency(dep, True),
-                        sources.default.inverse,
-                        *absent,
-                    ],
-                    IncompatibilityCauseError(),
-                )
-
-        # An unselected parent is not necessarily excluded. Only reject this
-        # dead end: at least one remaining package needs an index candidate
-        # before it can request any other source.
-        terms = [
-            LabeledTerm.from_dependency(p.to_dependency(), True)
-            for p in self._solution.decisions
-        ]
-        for dep in blocked:
-            terms.extend(
-                [
-                    LabeledTerm.from_dependency(dep, True),
-                    self._sources[dep.name].default.inverse,
-                ]
+    def choose_next(self, unsatisfied: list[Dependency]) -> Dependency:
+        # Try the parent before its dependencies if it might change where
+        # we get them or which environments need them.
+        preferred = [
+            dep
+            for dep in unsatisfied
+            if dep.is_direct_origin()
+            or dep.source_name
+            or (
+                dep.complete_name not in self._reachability
+                and dep.name not in self._sources
             )
-        return Incompatibility(terms, IncompatibilityCauseError())
+        ]
+        return min(preferred or unsatisfied, key=self._priority)
 
-    def _other_parent_versions(self, dep: Dependency) -> list[LabeledTerm]:
-        """Account for sources seen only in sibling branches without
-        enumerating every version of unrelated packages.
-        """
-        selected = self.selected()
-        parents = {}
-        for requester in self._provider.origin_requesters[dep.name]:
-            name = requester.complete_name
-            parent = selected.get(name)
-            if parent is None or requester.version.allows(parent.version):
-                return []
-            parents[name] = LabeledTerm.from_dependency(parent.to_dependency(), True)
-        return list(parents.values())
+    def _source(self, name: str) -> LabeledTerm | None:
+        sources = self._sources.get(name)
+        if not sources or not sources.origins:
+            self._assumed_complete.add(name)
+            return None
+        return next(filter(self._solution.satisfies, sources.origins), sources.index)
 
     def _facts(
-        self, candidate: DependencyPackage, guards: list[LabeledTerm]
+        self,
+        parent: LabeledTerm,
+        candidate: DependencyPackage,
+        guards: list[LabeledTerm],
     ) -> list[Incompatibility]:
         package = candidate.package
-        parent = LabeledTerm.from_dependency(package.to_dependency(), True)
         if not package.is_root() and not self._provider.supports_python(
             package, candidate.dependency.transitive_marker
         ):
@@ -274,15 +172,21 @@ class ResolutionModel:
         facts: list[Incompatibility] = []
         for dep in package.all_requires if package.is_root() else package.requires:
             marker = dep.transitive_marker
+            if (
+                dep.is_direct_origin() or dep.source_name
+            ) and dep.name not in self._sources:
+                # Remember to check other paths, but only an active requirement
+                # can select the source.
+                self._sources[dep.name] = PackageSources(dep.name)
             if marker.is_empty():
-                # A conditional path can disappear on backtracking. Only an
-                # unconditional edge follows from the parent version alone.
+                # A different parent might still need this package, but
+                # not in the environments where this dependency applies.
                 if not dep.marker.is_any():
                     continue
                 marker = dep.marker
             if self._provider.unavailable_origin(dep):
-                # The origin itself cannot satisfy the request. Reject the
-                # parent without introducing a source choice for this edge.
+                # This release asks for a version its source can't provide.
+                # Another release may ask for the same version elsewhere.
                 target = LabeledTerm.from_dependency(dep, True)
                 cause = ConflictCauseError(
                     Incompatibility(
@@ -317,27 +221,34 @@ class ResolutionModel:
         if (
             dep.is_direct_origin() or dep.source_name
         ) and dep.name != parent.dependency.name:
-            pin = self._source_for(dep, parent)
+            sources = self._sources[dep.name]
+            pin = sources.require(dep)
+            if parent.term not in sources.exclusions:
+                sources.exclusions[parent.term] = parent.inverse
+                if dep.name in self._assumed_complete:
+                    raise SourceChangedError
             yield Incompatibility([parent, *guards, pin.inverse], cause)
         yield Incompatibility(
             [parent, LabeledTerm.from_dependency(dep, False), *guards], cause
         )
 
-    def _check_selection(self, selected: dict[str, Package]) -> Incompatibility | None:
-        missed = self._provider.check_selection(selected)
+    def _check_selection(self) -> Incompatibility | None:
+        missed = self._provider.check_selection(self._solution.packages)
         if missed is None:
             return None
         path, package, dep, needed = missed
-        # Factor a path into implications. For b -> c -> a, all versions
-        # of b that reach c under the same marker share the fact "c is
-        # needed here". Backtracking retracts that fact like any other term.
+        # If several versions of b need c on Windows, they can share the
+        # same condition: "c is needed on Windows". If we switch to a version
+        # of b that doesn't need c, PubGrub can undo that condition.
         guards: list[LabeledTerm] = []
         for (parent, _), (child, marker) in itertools.pairwise(path):
-            if sources := self._sources.get(parent.name):
-                guards.append(sources.guard(self._solution))
+            if source := self._source(parent.name):
+                guards.append(source)
             regions = self._reachability.setdefault(child.complete_name, {})
             if marker not in regions:
-                fact = Reachability(child.complete_name, marker, len(regions))
+                name = child.complete_name
+                description = name if marker.is_any() else f"{name} under {marker}"
+                fact = DerivedFact(f"|{name}|{len(regions)}", "*", description)
                 regions[marker] = LabeledTerm.from_dependency(fact, True)
             reached = regions[marker]
             if not self._solution.satisfies(reached):
@@ -351,8 +262,8 @@ class ResolutionModel:
                 )
             guards = [reached]
         parent_term = LabeledTerm.from_dependency(package.to_dependency(), True)
-        if sources := self._sources.get(package.name):
-            guards.append(sources.guard(self._solution))
+        if source := self._source(package.name):
+            guards.append(source)
         if dep is None:
             return self._unsupported_python(package, parent_term, guards)
         for requirement in self._requirements(parent_term, dep, needed, guards):
@@ -360,32 +271,35 @@ class ResolutionModel:
                 return requirement
         return None
 
-    def candidate(
-        self, dependency: Dependency
-    ) -> tuple[Package | None, list[Incompatibility]]:
+    def _candidate(self, dependency: Dependency) -> Candidate | Incompatibility:
         guards = []
-        if sources := self._sources.get(dependency.name):
-            pin = sources.guard(self._solution)
-            if not self._solution.satisfies(pin):
-                return sources.index, []
-            guards.append(pin)
-            if pin is not sources.default and not dependency.source_name:
-                origin = sources.origins[pin]
-                request = origin.with_features(dependency.features).with_constraint(
-                    dependency.constraint
+        if source := self._source(dependency.name):
+            sources = self._sources[dependency.name]
+            if self._solution.satisfies(source.inverse):
+                # Only mention parent releases we've already ruled out.
+                # Otherwise PubGrub could install a parent nobody asked
+                # for just to make its Git dependency available.
+                self._assumed_complete.add(dependency.name)
+                excluded = filter(self._solution.satisfies, sources.exclusions.values())
+                return Incompatibility(
+                    [
+                        LabeledTerm.from_dependency(dependency, True),
+                        source.inverse,
+                        *excluded,
+                    ],
+                    IncompatibilityCauseError(),
                 )
-                request.transitive_marker = dependency.transitive_marker
-                dependency = request
-        else:
-            self._closed_sources.add(dependency.name)
+            if not self._solution.satisfies(source):
+                # Try the index, but let PubGrub backtrack on that choice.
+                return Candidate(source)
+            guards.append(source)
+            dependency = sources.request(source, dependency)
         package = self._dependency_cache.best(dependency, self._solution.decision_level)
         if package is None:
-            return None, [
-                Incompatibility(
-                    [LabeledTerm.from_dependency(dependency, True), *guards],
-                    NoVersionsCauseError(),
-                )
-            ]
+            return Incompatibility(
+                [LabeledTerm.from_dependency(dependency, True), *guards],
+                NoVersionsCauseError(),
+            )
 
         try:
             package = self._provider.complete_package(package)
@@ -393,13 +307,9 @@ class ResolutionModel:
             if package.package.is_root():
                 raise
             candidate = package.package.with_features(dependency.features)
-            return None, [
-                Incompatibility(
-                    [
-                        LabeledTerm.from_dependency(candidate.to_dependency(), True),
-                        *guards,
-                    ],
-                    error,
-                )
-            ]
-        return package.package, self._facts(package, guards)
+            return Incompatibility(
+                [LabeledTerm.from_dependency(candidate.to_dependency(), True), *guards],
+                error,
+            )
+        parent = LabeledTerm.from_dependency(package.package.to_dependency(), True)
+        return Candidate(parent, package.package, self._facts(parent, package, guards))
