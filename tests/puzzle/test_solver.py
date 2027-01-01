@@ -1464,6 +1464,38 @@ def test_solver_merge_extras_into_base_package_multiple_repos_fixes_5727(
     assert len(ops[0].package.requires) == 0, "a should not require itself"
 
 
+@pytest.mark.parametrize("extras_first", [True, False])
+@pytest.mark.parametrize("other_extras", [[], ["bar"]])
+def test_solver_does_not_restrict_base_package_of_package_with_extras(
+    solver: Solver,
+    repo: Repository,
+    package: ProjectPackage,
+    extras_first: bool,
+    other_extras: list[str],
+) -> None:
+    """A[foo] always requires A, even if another requirement of A has a marker."""
+    package_a = get_package("A", "1.0")
+    package_a.extras = {canonicalize_name("foo"): [], canonicalize_name("bar"): []}
+    repo.add_package(package_a)
+    dependencies = [
+        get_dependency("A", {"version": "*", "extras": ["foo"]}),
+        get_dependency(
+            "A",
+            {
+                "version": "*",
+                "extras": other_extras,
+                "markers": "sys_platform == 'win32'",
+            },
+        ),
+    ]
+    for dep in dependencies if extras_first else reversed(dependencies):
+        package.add_dependency(dep)
+
+    solved = solver.solve().get_solved_packages()
+
+    assert solved[package_a].markers[MAIN_GROUP].is_any()
+
+
 def test_solver_returns_extras_if_excluded_by_markers_without_extras(
     solver: Solver, repo: Repository, package: ProjectPackage
 ) -> None:
@@ -2940,6 +2972,115 @@ def test_solver_conditional_transitive_conflict_overlapping_markers_still_fails(
         solver.solve()
 
 
+@pytest.fixture
+def conflicting_dependency_extras(
+    package: ProjectPackage, repo: Repository
+) -> tuple[Package, Package]:
+    shared = get_package("shared", "1.0")
+    repo.add_package(shared)
+    target1 = get_package("target", "1.0")
+    target2 = get_package("target", "2.0")
+    local_requirements = {}
+    root_requirements = {}
+    # Reuse extra names to check that disabling y at the root doesn't disable shared[y].
+    for root_extra, local_extra, candidate in (
+        ("x", "y", target1),
+        ("y", "x", target2),
+    ):
+        repo.add_package(candidate)
+        requirement = get_dependency(
+            "target",
+            {"version": str(candidate.version), "markers": f"extra == '{local_extra}'"},
+            optional=True,
+        )
+        shared.add_dependency(requirement)
+        local_requirements[canonicalize_name(local_extra)] = [requirement]
+
+        parent = get_package(f"parent-{root_extra}", "1.0")
+        parent.add_dependency(get_dependency("shared", {"extras": [local_extra]}))
+        repo.add_package(parent)
+
+        root_requirement = get_dependency(parent.name, "*", optional=True)
+        extra = canonicalize_name(root_extra)
+        root_requirement._in_extras = [extra]
+        root_requirements[extra] = [root_requirement]
+        package.add_dependency(root_requirement)
+    shared.extras = local_requirements
+    package.extras = root_requirements
+    return target1, target2
+
+
+def test_solver_splits_conflict_under_exclusive_root_extras(
+    solver: Solver,
+    package: ProjectPackage,
+    pool: RepositoryPool,
+    io: NullIO,
+    conflicting_dependency_extras: tuple[Package, Package],
+) -> None:
+    package.extras[canonicalize_name("x")][0].marker = parse_marker("extra != 'y'")
+    package.extras[canonicalize_name("y")][0].marker = parse_marker("extra != 'x'")
+    package.add_dependency(get_dependency("target", "*"))
+
+    target1, target2 = conflicting_dependency_extras
+    solved = solver.solve().get_solved_packages()
+    markers = {
+        target: solved[target].markers[MAIN_GROUP] for target in (target1, target2)
+    }
+    for extras, expected in (({"x"}, target1), ({"y"}, target2)):
+        assert [
+            target
+            for target, marker in markers.items()
+            if marker.validate({"extra": extras})
+        ] == [expected]
+    for extras in (set(), {"x", "y"}):
+        assert (
+            sum(marker.validate({"extra": extras}) for marker in markers.values()) == 1
+        )
+
+    solver = Solver(
+        package, pool, [], [], io, active_root_extras=[canonicalize_name("x")]
+    )
+    with solver.use_environment(MockEnv()):
+        selected = solver.solve().get_solved_packages()
+    assert target1 in selected
+    assert target2 not in selected
+
+
+@pytest.mark.usefixtures("conflicting_dependency_extras")
+def test_solver_rejects_conflict_under_overlapping_root_extras(solver: Solver) -> None:
+    with pytest.raises(SolverProblemError) as error:
+        solver.solve()
+    message = str(error.value)
+    assert "shared[y] (1.0) depends on target (1.0)" in message
+    assert "shared[x] (1.0) depends on target (2.0)" in message
+
+
+def test_solver_ignores_featured_package_duplicate_outside_parent_marker(
+    solver: Solver, repo: Repository, package: ProjectPackage
+) -> None:
+    package.add_dependency(
+        get_dependency(
+            "shared",
+            {"version": "1.0", "extras": ["feature"], "platform": "linux"},
+        )
+    )
+    shared = get_package("shared", "1.0")
+    feature = get_dependency("leaf", {"markers": "extra == 'feature'"}, optional=True)
+    shared.extras = {canonicalize_name("feature"): [feature]}
+    shared.add_dependency(feature)
+    shared.add_dependency(
+        get_dependency("shared", {"version": "2.0", "platform": "win32"})
+    )
+    leaf = get_package("leaf", "1.0")
+    repo.add_package(shared)
+    repo.add_package(leaf)
+
+    solved = solver.solve().get_solved_packages()
+    assert solved.keys() == {shared, leaf}
+    for info in solved.values():
+        assert info.markers[MAIN_GROUP] == parse_marker("sys_platform == 'linux'")
+
+
 def test_solver_ignores_duplicate_overlap_outside_parent_marker(
     solver: Solver, repo: Repository, package: ProjectPackage
 ) -> None:
@@ -3205,6 +3346,31 @@ def test_solver_omits_a_package_reached_only_with_an_empty_marker(
     solved = solver.solve().get_solved_packages()
     assert solved[d1].markers[MAIN_GROUP] == parse_marker("sys_platform != 'linux'")
     assert f2 not in solved
+
+
+def test_solver_does_not_retry_for_an_unselected_package_extra(
+    solver: Solver, repo: Repository, package: ProjectPackage
+) -> None:
+    package.add_dependency(get_dependency("parent", {"extras": ["foo"]}))
+    parent = get_package("parent", "1.0")
+    child = get_dependency(
+        "child",
+        {
+            "markers": "(extra == 'foo' and sys_platform == 'linux')"
+            " or (extra == 'bar' and sys_platform == 'win32')",
+        },
+        optional=True,
+    )
+    parent.add_dependency(child)
+    parent.extras = {canonicalize_name(extra): [child] for extra in ("foo", "bar")}
+    child_package = get_package("child", "1.0")
+    child_package.add_dependency(get_dependency("leaf", {"platform": "win32"}))
+    repo.add_package(parent)
+    repo.add_package(child_package)
+
+    solved = solver.solve().get_solved_packages()
+    assert _platforms(solved[child_package].markers[MAIN_GROUP]) == {"linux"}
+    assert not solver._overrides
 
 
 def test_solver_keeps_duplicate_variant_required_by_another_parent(
@@ -3712,6 +3878,51 @@ def test_solver_unreachable_dependency_does_not_cause_multiple_versions(
 
     assert solved.keys() == {a, leaf1}
     assert solved[leaf1].markers[MAIN_GROUP].is_any()
+
+
+@pytest.mark.parametrize("extras", [[], ["foo"]])
+def test_solver_keeps_base_package_of_package_with_extras_on_prerelease_python(
+    solver: Solver, repo: Repository, package: ProjectPackage, extras: list[str]
+) -> None:
+    package.python_versions = ">=3.14"
+    package.add_dependency(get_dependency("a", {"version": "*", "extras": extras}))
+    a = get_package("a", "1.0")
+    a.python_versions = ">=3.14.0"
+    a.extras = {canonicalize_name("foo"): []}
+    repo.add_package(a)
+
+    env = MockEnv(
+        (3, 14, 0, "candidate", 2), marker_env={"python_full_version": "3.14.0rc2"}
+    )
+    with solver.use_environment(env):
+        solved = solver.solve().get_solved_packages()
+
+    assert solved.keys() == {a}
+
+
+def test_solver_does_not_split_for_python_constraint_of_package_with_extras(
+    solver: Solver, repo: Repository, package: ProjectPackage
+) -> None:
+    """a 2.0 has to be rejected because of its Python constraint without a split."""
+    set_package_python_versions(solver.provider, ">=3.9")
+    package.add_dependency(
+        get_dependency(
+            "a",
+            {"version": "*", "extras": ["foo"], "markers": "python_version < '3.12'"},
+        )
+    )
+    a1 = get_package("a", "1.0")
+    a2 = get_package("a", "2.0")
+    a2.python_versions = ">=3.12"
+    for candidate in (a1, a2):
+        candidate.extras = {canonicalize_name("foo"): []}
+        repo.add_package(candidate)
+
+    solved = solver.solve().get_solved_packages()
+
+    assert solved.keys() == {a1}
+    assert solved[a1].markers[MAIN_GROUP] == parse_marker("python_version < '3.12'")
+    assert solver._overrides == []
 
 
 def test_solver_duplicate_dependencies_with_overlapping_markers_simple(
