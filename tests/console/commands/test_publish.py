@@ -308,3 +308,38 @@ def test_publish_aborts_when_build_fails(
 
     assert exit_code == 1
     publisher_publish.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("answer", "confirmed"), [("yes", True), ("no", False), ("", False)]
+)
+def test_publish_build_asks_for_confirmation_if_files_exist(
+    app_tester: ApplicationTester, mocker: MockerFixture, answer: str, confirmed: bool
+) -> None:
+    command_call = mocker.patch(
+        "poetry.console.commands.publish.PublishCommand.call", return_value=0
+    )
+    publisher_publish = mocker.patch("poetry.publishing.Publisher.publish")
+
+    exit_code = app_tester.execute("publish --build", inputs=f"{answer}\n")
+
+    assert exit_code == (0 if confirmed else 1)
+
+    error = app_tester.io.fetch_error()
+    assert "There are 2 files ready for publishing in dist. Build anyway?" in error
+    assert ("Aborted!" in error) is not confirmed
+
+    assert command_call.called is confirmed
+    assert publisher_publish.called is confirmed
+
+
+def test_publish_returns_non_zero_code_if_there_are_no_files(
+    app_tester: ApplicationTester, mocker: MockerFixture
+) -> None:
+    publisher_publish = mocker.patch("poetry.publishing.Publisher.publish")
+
+    exit_code = app_tester.execute("publish --dist-dir missing")
+
+    assert exit_code == 1
+    assert "No files to publish." in app_tester.io.fetch_error()
+    publisher_publish.assert_not_called()
