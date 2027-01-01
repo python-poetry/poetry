@@ -178,10 +178,7 @@ class PartialSolution:
             if assignment.dependency.complete_name != term.dependency.complete_name:
                 continue
 
-            if (
-                not assignment.dependency.is_root
-                and not assignment.dependency.is_same_package_as(term.dependency)
-            ):
+            if not assignment.is_compatible_with(term.dependency):
                 if not assignment.is_positive():
                     continue
 

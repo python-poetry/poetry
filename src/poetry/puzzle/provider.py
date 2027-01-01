@@ -27,7 +27,9 @@ from poetry.core.version.markers import parse_marker
 from poetry.core.version.markers import union as marker_union
 
 from poetry.mixology.incompatibility import Incompatibility
+from poetry.mixology.incompatibility_cause import ConflictCauseError
 from poetry.mixology.incompatibility_cause import DependencyCauseError
+from poetry.mixology.incompatibility_cause import NoVersionsCauseError
 from poetry.mixology.incompatibility_cause import PythonCauseError
 from poetry.mixology.term import Term
 from poetry.packages import DependencyPackage
@@ -324,9 +326,9 @@ class Provider:
     def search_for_direct_origin_dependency(self, dependency: Dependency) -> Package:
         package = self._deferred_cache.get(dependency)
         if package is not None:
-            pass
+            return package
 
-        elif dependency.is_vcs():
+        if dependency.is_vcs():
             dependency = cast("VCSDependency", dependency)
             package = self._search_for_vcs(dependency)
 
@@ -347,16 +349,7 @@ class Provider:
                 f"{dependency}: unknown direct dependency type {dependency.source_type}"
             )
 
-        if dependency.is_vcs():
-            dependency._source_reference = package.source_reference
-            dependency._source_resolved_reference = package.source_resolved_reference
-            dependency._source_subdirectory = package.source_subdirectory
-
-        dependency._constraint = package.version
-        dependency._pretty_constraint = package.version.text
-
         self._deferred_cache[dependency] = package
-
         return package
 
     def get_reusable_direct_origin(self, dependency: Dependency) -> Package | None:
@@ -364,6 +357,15 @@ class Provider:
         if package is None or dependency.is_root or dependency.is_direct_origin():
             return None
         return package if self._can_use(package, dependency) else None
+
+    @staticmethod
+    def _resolved_dependency(dependency: Dependency, package: Package) -> Dependency:
+        resolved = dependency.with_constraint(package.version)
+        if dependency.is_vcs():
+            resolved._source_reference = package.source_reference
+            resolved._source_resolved_reference = package.source_resolved_reference
+            resolved._source_subdirectory = package.source_subdirectory
+        return resolved
 
     def search_for(self, dependency: Dependency) -> list[DependencyPackage]:
         """
@@ -377,8 +379,11 @@ class Provider:
 
         if dependency.is_direct_origin():
             package = self.search_for_direct_origin_dependency(dependency)
+            if not dependency.constraint.allows(package.version):
+                return []
             self._direct_origin_packages[dependency.name] = package
-            return PackageCollection(dependency, [package])
+            resolved = self._resolved_dependency(dependency, package)
+            return PackageCollection(resolved, [package])
 
         if direct_origin := self.get_reusable_direct_origin(dependency):
             return PackageCollection(dependency, [direct_origin])
@@ -528,13 +533,36 @@ class Provider:
                         )
                     ]
 
-        return [
-            Incompatibility(
-                [Term(package.to_dependency(), True), Term(dep, False)],
-                DependencyCauseError(),
+        parent = Term(package.to_dependency(), True)
+        incompatibilities = []
+        for dep in self._get_dependencies_with_overrides(dependencies, package):
+            requirement = Incompatibility(
+                [parent, Term(dep, False)], DependencyCauseError()
             )
-            for dep in self._get_dependencies_with_overrides(dependencies, package)
-        ]
+            if self._is_unavailable_direct_origin(dep):
+                # Rule out only this parent version. Another version may
+                # require the same range from the index instead.
+                unavailable = Incompatibility([Term(dep, True)], NoVersionsCauseError())
+                return [
+                    Incompatibility(
+                        [parent], ConflictCauseError(requirement, unavailable)
+                    )
+                ]
+            incompatibilities.append(requirement)
+        return incompatibilities
+
+    def _is_unavailable_direct_origin(self, dep: Dependency) -> bool:
+        if not self._load_deferred or not dep.is_direct_origin():
+            return False
+
+        # complete_package may have fetched this origin for a different
+        # constraint, even though the lock satisfies this one.
+        origin = self._deferred_cache.get(dep)
+        return (
+            origin is not None
+            and not dep.constraint.allows(origin.version)
+            and self.get_locked(dep) is None
+        )
 
     def check_python_support(
         self, package: Package, markers: Collection[BaseMarker]
@@ -707,9 +735,12 @@ class Provider:
 
         if self._load_deferred:
             # Retrieving constraints for deferred dependencies
-            for dep in _dependencies:
+            for index, dep in enumerate(_dependencies):
                 if dep.is_direct_origin() and self.get_locked(dep) is None:
-                    self.search_for_direct_origin_dependency(dep)
+                    origin = self.search_for_direct_origin_dependency(dep)
+                    # Otherwise, keep the request so that the solver reports it.
+                    if dep.constraint.allows(origin.version):
+                        _dependencies[index] = self._resolved_dependency(dep, origin)
 
         dependencies = self._get_dependencies_with_overrides(_dependencies, package)
 

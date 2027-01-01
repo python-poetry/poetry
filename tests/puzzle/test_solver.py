@@ -3049,6 +3049,27 @@ def test_solver_can_resolve_git_dependencies(
     assert op.package.source_resolved_reference.startswith("9cf87a2")
 
 
+@pytest.mark.parametrize("transitive", [False, True])
+def test_solver_rejects_direct_origin_with_unsatisfied_constraint(
+    solver: Solver, repo: Repository, package: ProjectPackage, transitive: bool
+) -> None:
+    # The version of the package in the git repository is 0.1.2.
+    demo = Factory.create_dependency(
+        "demo", {"git": "https://github.com/demo/demo.git"}
+    ).with_constraint(">=2")
+    repo.add_package(get_package("pendulum", "2.0.3"))
+    if transitive:
+        parent = get_package("parent", "1.0")
+        parent.add_dependency(demo)
+        repo.add_package(parent)
+        package.add_dependency(get_dependency("parent"))
+    else:
+        package.add_dependency(demo)
+
+    with pytest.raises(SolverProblemError, match=r"demo \(>=2\) @ git"):
+        solver.solve()
+
+
 def test_solver_can_resolve_git_dependencies_with_extras(
     solver: Solver, repo: Repository, package: ProjectPackage
 ) -> None:
@@ -5610,6 +5631,65 @@ def test_solver_does_not_fetch_locked_vcs_package_with_ref(
     spy.assert_not_called()
 
 
+@pytest.mark.parametrize("required_version", ["0.1.2", "0.1.3"])
+def test_solver_updates_locked_vcs_package_if_locked_version_is_not_sufficient(
+    package: ProjectPackage,
+    repo: Repository,
+    pool: RepositoryPool,
+    io: NullIO,
+    required_version: str,
+) -> None:
+    """
+    The locked version of a direct origin dependency must not be enforced
+    if another package requires the version that is available in the meantime.
+    """
+    demo_locked = Package(
+        "demo",
+        "0.1.1",
+        source_type="git",
+        source_url="https://github.com/demo/demo.git",
+        source_reference=DEFAULT_SOURCE_REF,
+        source_resolved_reference="123456",
+    )
+    demo_latest = Package(
+        "demo",
+        "0.1.2",
+        source_type="git",
+        source_url="https://github.com/demo/demo.git",
+        source_reference=DEFAULT_SOURCE_REF,
+        source_resolved_reference=MOCK_DEFAULT_GIT_REVISION,
+    )
+
+    package.add_dependency(
+        Factory.create_dependency("demo", {"git": "https://github.com/demo/demo.git"})
+    )
+    package.add_dependency(Factory.create_dependency("other", "*"))
+
+    other = get_package("other", "1.0")
+    other.add_dependency(Factory.create_dependency("demo", f">={required_version}"))
+    pendulum = get_package("pendulum", "2.0.3")  # required by demo
+    repo.add_package(other)
+    repo.add_package(pendulum)
+
+    solver = Solver(package, pool, [], [demo_locked], io)
+    if required_version == "0.1.3":
+        with pytest.raises(SolverProblemError, match=r"demo \(>=0\.1\.3\)"):
+            solver.solve()
+        return
+
+    transaction = solver.solve()
+
+    ops = check_solver_result(
+        transaction,
+        [
+            {"job": "install", "package": pendulum},
+            {"job": "install", "package": demo_latest},
+            {"job": "install", "package": other},
+        ],
+    )
+    assert ops[1].package.source_resolved_reference == MOCK_DEFAULT_GIT_REVISION
+
+
 @pytest.mark.parametrize("extras_required_by_root", [False, True])
 def test_solver_locked_vcs_package_required_with_and_without_extras(
     package: ProjectPackage,
@@ -5732,6 +5812,110 @@ def test_solver_adds_requirements_of_new_extra_of_locked_vcs_package(
     locked = locker.locked_repository().packages
     solved = Solver(old_package, pool, [], locked, io).solve().get_solved_packages()
     assert {p.name for p in solved} == {"demo", "shared"}
+
+
+@pytest.mark.parametrize(
+    "references",
+    [
+        {"branch": "main", "tag": "v0.1.2"},
+        {"branch": "main", "rev": "9cf87a2"},
+        {"tag": "v0.1.2", "rev": "9cf87a2"},
+    ],
+    ids=lambda references: "-".join(references),
+)
+def test_solver_does_not_drop_vcs_dependency_with_multiple_references(
+    solver: Solver,
+    repo: Repository,
+    package: ProjectPackage,
+    pool: RepositoryPool,
+    io: NullIO,
+    references: dict[str, str],
+) -> None:
+    package.add_dependency(
+        Factory.create_dependency(
+            "demo", {"git": "https://github.com/demo/demo.git", **references}
+        )
+    )
+    repo.add_package(get_package("pendulum", "2.0.3"))  # required by demo
+
+    ops = solver.solve().calculate_operations()
+
+    assert [op.package.name for op in ops] == ["pendulum", "demo"]
+    assert ops[1].package.source_reference == (
+        references.get("rev") or references["tag"]
+    )
+    assert ops[1].package.source_resolved_reference == MOCK_DEFAULT_GIT_REVISION
+
+    # The locked package must also be found when installing from the lock file.
+    locked = [op.package for op in ops]
+    installer = Solver(package, pool, [], locked, io)
+    installer.provider.load_deferred(False)
+    with installer.use_environment(MockEnv()):
+        assert set(installer.solve().get_solved_packages()) == set(locked)
+
+
+@pytest.mark.parametrize("root_requires_demo", [False, True])
+def test_solver_falls_back_to_index_if_version_of_direct_origin_does_not_match(
+    solver: Solver, repo: Repository, package: ProjectPackage, root_requires_demo: bool
+) -> None:
+    """
+    If a direct origin does not provide a matching version,
+    this must not rule out matching versions from the index.
+    """
+    # The version of the package in the git repository is 0.1.2.
+    other_git = get_package("other", "2.0")
+    other_git.add_dependency(
+        Factory.create_dependency(
+            "demo", {"git": "https://github.com/demo/demo.git"}
+        ).with_constraint(">=3")
+    )
+    other_index = get_package("other", "1.0")
+    other_index.add_dependency(get_dependency("demo", ">=3"))
+    demo = get_package("demo", "3.0")
+    repo.add_package(other_git)
+    repo.add_package(other_index)
+    repo.add_package(demo)
+    repo.add_package(get_package("pendulum", "2.0.3"))  # required by demo from git
+
+    package.add_dependency(get_dependency("other"))
+    if root_requires_demo:
+        # An already selected index package must not satisfy the git requirement.
+        package.add_dependency(get_dependency("demo", ">=3"))
+
+    transaction = solver.solve()
+
+    check_solver_result(
+        transaction,
+        [
+            {"job": "install", "package": demo},
+            {"job": "install", "package": other_index},
+        ],
+    )
+
+
+def test_solver_uses_locked_revision_after_rejecting_branch_tip(
+    package: ProjectPackage, repo: Repository, pool: RepositoryPool, io: NullIO
+) -> None:
+    url = "https://github.com/demo/demo.git"
+    locked = Package(
+        "demo",
+        "3.0",
+        source_type="git",
+        source_url=url,
+        source_reference=DEFAULT_SOURCE_REF,
+        source_resolved_reference="1" * 40,
+    )
+    # Trying other 2.0 fetches the branch tip (0.1.2). Neither it nor the
+    # locked revision satisfies >=4, but the lock still works for other 1.0.
+    demo = Factory.create_dependency("demo", {"git": url})
+    for version, constraint in [("2.0", ">=4"), ("1.0", ">=3")]:
+        other = get_package("other", version)
+        other.add_dependency(demo.with_constraint(constraint))
+        repo.add_package(other)
+    package.add_dependency(get_dependency("other"))
+
+    solved = Solver(package, pool, [], [locked], io).solve().get_solved_packages()
+    assert {p.name: p.version.text for p in solved} == {"other": "1.0", "demo": "3.0"}
 
 
 def test_solver_direct_origin_dependency_with_extras_requested_by_other_package(
