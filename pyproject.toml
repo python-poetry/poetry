@@ -24,7 +24,8 @@ dependencies = [
     "tomlrt (>=2.2.1,<3)",
     # trove-classifiers uses calver, so version is unclamped
     "trove-classifiers (>=2022.5.19)",
-    "virtualenv (>=20.26.6)",
+    # virtualenv >=21.16 cannot create Python 3.9 environments
+    "virtualenv (>=20.26.6,<21.16)",
     "xattr (>=1.0.0,<2.0.0) ; sys_platform == 'darwin'",
     # pbs-installer uses calver, so version is unclamped
     "pbs-installer[download,install] (>=2025.6.10)",

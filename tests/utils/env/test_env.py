@@ -601,3 +601,9 @@ def test_marker_env_is_equal_for_all_envs(tmp_path: Path, manager: EnvManager) -
 
     assert venv_marker_env == generic_marker_env
     assert venv_marker_env == system_marker_env
+
+
+def test_pip_embedded_available_for_python39() -> None:
+    # virtualenv >=21.16 dropped Python 3.9 support, so Poetry caps
+    # virtualenv below 21.16 to keep creating Python 3.9 environments.
+    assert MockEnv(version_info=(3, 9, 20)).pip_embedded.name == "pip"
