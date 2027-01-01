@@ -10,6 +10,7 @@ import time
 
 from collections import defaultdict
 from pathlib import Path
+from pathlib import PureWindowsPath
 from typing import TYPE_CHECKING
 from typing import Any
 from typing import Generic
@@ -260,7 +261,13 @@ class ArtifactCache:
         )
         if cached_archive is None and strict and download_func is not None:
             # TODO: remove check as soon as this is handled in poetry-core
-            if "/" in link.filename or "\\" in link.filename:
+            if (
+                not link.filename
+                or link.filename in {".", ".."}
+                or "/" in link.filename
+                or "\\" in link.filename
+                or PureWindowsPath(link.filename).drive
+            ):
                 raise ValueError(f"Invalid filename: '{link.filename}'")
             cached_archive = cache_dir / link.filename
             with self._archive_locks[cached_archive]:

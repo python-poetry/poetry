@@ -362,6 +362,34 @@ def test_get_cached_archive_for_link_no_race_condition(
         download_mock.assert_called_once()
 
 
+@pytest.mark.parametrize(
+    "filename",
+    [
+        "",
+        ".",
+        "..",
+        "a/b.whl",
+        "a\\b.whl",
+        "D:payload.whl",
+    ],
+)
+def test_get_cached_archive_for_link_invalid_filename(
+    tmp_path: Path, mocker: MockerFixture, filename: str
+) -> None:
+    cache = ArtifactCache(cache_dir=tmp_path)
+    link = mocker.Mock(filename=filename, url="https://example.com/demo.whl")
+    mocker.patch.object(cache, "get_cache_directory_for_link", return_value=tmp_path)
+    mocker.patch.object(cache, "_get_cached_archive", return_value=None)
+    download_mock = mocker.Mock()
+
+    with pytest.raises(ValueError, match="Invalid filename"):
+        cache.get_cached_archive_for_link(
+            link, strict=True, download_func=download_mock
+        )
+
+    download_mock.assert_not_called()
+
+
 def test_get_cached_archive_for_git() -> None:
     """Smoke test that checks that no assertion is raised."""
     cache = ArtifactCache(cache_dir=Path())
