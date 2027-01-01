@@ -2725,6 +2725,36 @@ def test_solver_conditional_transitive_conflict_nested_independent_splits(
     )
 
 
+def test_solver_splits_when_versions_fail_for_different_reasons(
+    solver: Solver, repo: Repository, package: ProjectPackage
+) -> None:
+    """Every pair of requirements overlaps, but no environment needs all three."""
+    package.add_dependency(get_dependency("a"))
+    a1, a2, a3 = (get_package("a", version) for version in ("1.0", "2.0", "3.0"))
+    a1.add_dependency(
+        get_dependency("missing1", {"markers": "sys_platform != 'linux'"})
+    )
+    a2.add_dependency(
+        get_dependency("missing2", {"markers": "sys_platform != 'win32'"})
+    )
+    a3.add_dependency(
+        get_dependency(
+            "missing3",
+            {"markers": "sys_platform == 'linux' or sys_platform == 'win32'"},
+        )
+    )
+    for candidate in (a1, a2, a3):
+        repo.add_package(candidate)
+
+    solved = solver.solve().get_solved_packages()
+
+    assert solved[a1].markers[MAIN_GROUP] == parse_marker("sys_platform == 'linux'")
+    assert solved[a2].markers[MAIN_GROUP] == parse_marker("sys_platform == 'win32'")
+    assert solved[a3].markers[MAIN_GROUP] == parse_marker(
+        "sys_platform != 'linux' and sys_platform != 'win32'"
+    )
+
+
 def test_solver_conditional_transitive_conflict_overlapping_markers_still_fails(
     solver: Solver, repo: Repository, package: ProjectPackage
 ) -> None:
