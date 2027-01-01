@@ -20,6 +20,7 @@ from poetry.puzzle.exceptions import OverrideNeededError
 from poetry.puzzle.exceptions import SolverProblemError
 from poetry.puzzle.provider import Indicator
 from poetry.puzzle.provider import Provider
+from poetry.puzzle.provider import expand_package_extras
 from poetry.puzzle.provider import get_override_marker
 
 
@@ -308,6 +309,7 @@ def dfs_visit(
         return
     visited.add(node.id)
 
+    extras = expand_package_extras(node.package, node.package.features).keys()
     for out_neighbor in node.reachable():
         back_edges[out_neighbor.id].append(node)
         groups = out_neighbor.groups
@@ -315,7 +317,7 @@ def dfs_visit(
         new_marker = (
             out_neighbor.marker
             if node.package.is_root()
-            else out_neighbor.marker.without_extras()
+            else out_neighbor.marker.apply({"extra": extras})
         )
         markers[out_neighbor.package][node.package][groups] = prev_marker.union(
             new_marker
