@@ -30,6 +30,7 @@ from poetry.core.version.markers import union as marker_union
 from poetry.mixology.incompatibility import Incompatibility
 from poetry.mixology.incompatibility_cause import ConflictCauseError
 from poetry.mixology.incompatibility_cause import DependencyCauseError
+from poetry.mixology.incompatibility_cause import InvalidCandidateError
 from poetry.mixology.incompatibility_cause import NoVersionsCauseError
 from poetry.mixology.incompatibility_cause import PythonCauseError
 from poetry.mixology.term import Term
@@ -175,7 +176,7 @@ class ResolutionBranch:
         return result
 
 
-class IncompatibleConstraintsError(Exception):
+class IncompatibleConstraintsError(InvalidCandidateError):
     """
     Exception when there are duplicate dependencies with incompatible constraints.
     """

@@ -2165,6 +2165,25 @@ B (>=2.0,<3.0)"""
     assert str(e.value) == expected
 
 
+def test_solver_backtracks_from_inconsistent_extra_requirements(
+    solver: Solver, repo: Repository, package: ProjectPackage
+) -> None:
+    package.add_dependency(get_dependency("a", {"extras": ["foo"]}))
+    newer = get_package("a", "2.0")
+    newer.add_dependency(get_dependency("b", ">=2"))
+    extra = get_dependency("b", "<2", optional=True)
+    extra.marker = parse_marker('extra == "foo"')
+    newer.add_dependency(extra)
+    newer.extras = {canonicalize_name("foo"): [extra]}
+    older = get_package("a", "1.0")
+    older.extras = {canonicalize_name("foo"): []}
+    repo.add_package(newer)
+    repo.add_package(older)
+    repo.add_package(get_package("b", "2.0"))
+
+    assert solver.solve().get_solved_packages().keys() == {older}
+
+
 def test_solver_duplicate_dependencies_different_constraints_merge_by_marker(
     solver: Solver, repo: Repository, package: ProjectPackage
 ) -> None:

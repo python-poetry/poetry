@@ -24,6 +24,10 @@ class NoVersionsCauseError(IncompatibilityCauseError):
     pass
 
 
+class InvalidCandidateError(IncompatibilityCauseError):
+    """The candidate's own requirements are inconsistent."""
+
+
 class DependencyCauseError(IncompatibilityCauseError):
     def __init__(self, marker: BaseMarker) -> None:
         self.marker = marker

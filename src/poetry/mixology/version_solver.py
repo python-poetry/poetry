@@ -15,6 +15,7 @@ from poetry.mixology.failure import SolveFailureError
 from poetry.mixology.incompatibility import Incompatibility
 from poetry.mixology.incompatibility_cause import ConflictCauseError
 from poetry.mixology.incompatibility_cause import DependencyCauseError
+from poetry.mixology.incompatibility_cause import InvalidCandidateError
 from poetry.mixology.incompatibility_cause import NoVersionsCauseError
 from poetry.mixology.incompatibility_cause import PythonCauseError
 from poetry.mixology.incompatibility_cause import RootCauseError
@@ -487,6 +488,10 @@ class VersionSolver:
 
             raise OverrideNeededError(*overrides)
 
+        # Preserve the original diagnostic if no alternative worked.
+        for fact in incompatibility.external_incompatibilities:
+            if isinstance(fact.cause, InvalidCandidateError):
+                raise fact.cause
         raise SolveFailureError(incompatibility)
 
     def _recover_from_marker_conflict(
@@ -709,7 +714,16 @@ class VersionSolver:
         else:
             package = locked
 
-        package = self._provider.complete_package(package)
+        try:
+            package = self._provider.complete_package(package)
+        except InvalidCandidateError as error:
+            if package.package.is_root():
+                raise
+            candidate = package.package.with_features(dependency.features)
+            self._add_incompatibility(
+                Incompatibility([Term(candidate.to_dependency(), True)], error)
+            )
+            return dependency.complete_name
 
         conflict = False
         for incompatibility in self._provider.incompatibilities_for(package):
