@@ -1121,6 +1121,29 @@ def test_add_constraint_with_optional(
         assert added_package.get("markers") == 'extra == "my-extra"'
 
 
+def test_add_constraint_with_optional_normalized_extra_name(
+    app: PoetryTestApplication,
+    tester: CommandTester,
+) -> None:
+    pyproject = app.poetry.file.read()
+    pyproject["project"]["dependencies"] = ["tomlkit (<1)"]
+    pyproject["project"]["optional-dependencies"] = {"my_extra": ["pendulum (<2)"]}
+    app.poetry.file.write(pyproject)
+    app.reset_poetry()
+
+    tester.execute("cachy=0.2.0 --optional my-extra")
+
+    assert tester.io.fetch_output().endswith("Writing lock file\n")
+    pyproject2 = app.poetry.file.read()
+    assert pyproject2["project"]["optional-dependencies"] == {
+        "my_extra": ["pendulum (<2)", "cachy (==0.2.0)"]
+    }
+    assert app.poetry.locker.lock_data["extras"] == {"my-extra": ["cachy", "pendulum"]}
+
+    tester.execute("pendulum --optional my-extra")
+    assert "Nothing to add." in tester.io.fetch_output()
+
+
 def test_add_constraint_with_optional_not_main_group(
     app: PoetryTestApplication, tester: CommandTester
 ) -> None:
