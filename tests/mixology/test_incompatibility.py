@@ -6,8 +6,24 @@ from poetry.core.packages.dependency import Dependency
 from poetry.core.packages.url_dependency import URLDependency
 
 from poetry.mixology.incompatibility import Incompatibility
+from poetry.mixology.incompatibility_cause import ConflictCauseError
 from poetry.mixology.incompatibility_cause import DependencyCauseError
+from poetry.mixology.incompatibility_cause import NoVersionsCauseError
 from poetry.mixology.term import LabeledTerm
+
+
+def test_deep_failure_visits_shared_causes_once() -> None:
+    first, second = (
+        Incompatibility(
+            [LabeledTerm.from_dependency(Dependency(name, "*"), True)],
+            NoVersionsCauseError(),
+        )
+        for name in ("a", "b")
+    )
+    failure = first
+    for _ in range(1500):
+        failure = Incompatibility([], ConflictCauseError(failure, second))
+    assert list(failure.external_incompatibilities) == [first, second]
 
 
 def get_url_dependency(name: str, url: str, version: str) -> URLDependency:

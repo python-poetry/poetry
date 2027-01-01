@@ -108,9 +108,6 @@ class ResolutionModel:
                 )
                 if overrides is not None:
                     raise OverrideNeededError(*overrides) from error
-                for fact in error.incompatibility.external_incompatibilities:
-                    if isinstance(fact.cause, InvalidCandidateError):
-                        raise fact.cause from error
                 raise
 
     def start(self, solution: PartialSolution) -> None:

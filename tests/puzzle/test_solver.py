@@ -2154,15 +2154,45 @@ def test_solver_duplicate_dependencies_different_constraints_same_requirements(
     repo.add_package(package_b10)
     repo.add_package(package_b20)
 
-    with pytest.raises(IncompatibleConstraintsError) as e:
+    with pytest.raises(SolverProblemError) as e:
         solver.solve()
 
     expected = """\
-Incompatible constraints in requirements of a (1.0):
-B (>=1.0,<2.0)
-B (>=2.0,<3.0)"""
+Version solving failed:
+  - root requires A.
+  - Incompatible constraints in requirements of a (1.0):
+    B (>=1.0,<2.0)
+    B (>=2.0,<3.0).
+  - No other versions of A are available."""
 
     assert str(e.value) == expected
+
+
+@pytest.mark.parametrize("invalid_version, other_version", [("2", "1"), ("1", "2")])
+def test_solver_explains_why_neither_release_works(
+    solver: Solver,
+    repo: Repository,
+    package: ProjectPackage,
+    invalid_version: str,
+    other_version: str,
+) -> None:
+    package.add_dependency(get_dependency("a"))
+    package.add_dependency(get_dependency("b", "1"))
+    invalid = get_package("a", invalid_version)
+    invalid.add_dependency(get_dependency("x", "1"))
+    invalid.add_dependency(get_dependency("x", "2"))
+    other = get_package("a", other_version)
+    other.add_dependency(get_dependency("b", "2"))
+    for candidate in (invalid, other, get_package("b", "1")):
+        repo.add_package(candidate)
+
+    with pytest.raises(SolverProblemError) as exc:
+        solver.solve()
+    message = str(exc.value)
+    assert f"a ({invalid_version})" in message
+    assert "x (==1)" in message and "x (==2)" in message
+    assert f"a ({other_version}) requires b (2)" in message
+    assert "root requires b (1)" in message
 
 
 def test_solver_backtracks_from_inconsistent_extra_requirements(
@@ -3073,8 +3103,8 @@ def test_solver_rejects_conflict_under_overlapping_root_extras(solver: Solver) -
     with pytest.raises(SolverProblemError) as error:
         solver.solve()
     message = str(error.value)
-    assert "shared[y] (1.0) depends on target (1.0)" in message
-    assert "shared[x] (1.0) depends on target (2.0)" in message
+    assert 'shared[y] (1.0) requires target (1.0) when extra == "x"' in message
+    assert 'shared[x] (1.0) requires target (2.0) when extra == "y"' in message
 
 
 def test_solver_ignores_featured_package_duplicate_outside_parent_marker(
@@ -3474,21 +3504,17 @@ def test_solver_reports_duplicate_overlap_brought_into_scope_later(
     for candidate in (z, m, a, get_package("t", "1.0"), get_package("t", "2.0")):
         repo.add_package(candidate)
 
-    with pytest.raises(IncompatibleConstraintsError):
+    with pytest.raises(SolverProblemError, match="Incompatible constraints"):
         solver.solve()
 
 
-@pytest.mark.parametrize(
-    ("first_platform", "error"),
-    [("win32", IncompatibleConstraintsError), ("linux", SolverProblemError)],
-)
+@pytest.mark.parametrize("first_platform", ["win32", "linux"])
 def test_solver_reports_direct_origin_overlap_brought_into_scope_later(
     solver: Solver,
     repo: Repository,
     package: ProjectPackage,
     mocker: MockerFixture,
     first_platform: str,
-    error: type[Exception],
 ) -> None:
     """
     On win32, a requires t 1.0 (via URL) and t >=2.0, which is not solvable.
@@ -3515,7 +3541,7 @@ def test_solver_reports_direct_origin_overlap_brought_into_scope_later(
     )
 
     # When the URL is fetched late, candidate selection detects the conflict.
-    with pytest.raises(error, match=r"t \(>=2\.0\)"):
+    with pytest.raises(SolverProblemError, match=r"t \(>=2\.0\)"):
         solver.solve()
 
 

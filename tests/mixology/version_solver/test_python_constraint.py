@@ -23,12 +23,10 @@ def test_dependency_does_not_match_root_python_constraint(
     add_to_repo(repo, "foo", "1.0.0", python="<3.5")
 
     error = """\
-Some packages do not support the project's full Python range (>=3.6,<4.0):
-  - foo requires Python <3.5, so it will not be installable for Python >=3.6,<4.0
-
-Because no versions of foo match !=1.0.0
- and foo (1.0.0) requires Python <3.5, foo is forbidden.
-So, because myapp depends on foo (*), version solving failed.
+Version solving failed:
+  - myapp requires foo.
+  - foo (1.0.0) requires Python <3.5, but the project also supports Python >=3.6,<4.0.
+  - No other versions of foo are available.
 
   <fg=blue;options=bold>* </><fg=default;options=bold>Check your dependencies' Python requirements</>: The Python requirement can be specified via the `<fg=default;options=bold>python</>` or `<fg=default;options=bold>markers</>` properties
 

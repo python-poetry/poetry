@@ -78,12 +78,6 @@ class LabeledTerm:
     def with_term(self, term: Term) -> LabeledTerm:
         return LabeledTerm(term, self.dependency.with_constraint(term.constraint))
 
-    def satisfies(self, other: LabeledTerm) -> bool:
-        return (
-            self.term.variable == other.term.variable
-            and self.term.relation(other.term) == SetRelation.SUBSET
-        )
-
     def __str__(self) -> str:
         prefix = "" if self.term.positive else "not "
         return f"{prefix}{self.dependency}"

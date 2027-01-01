@@ -30,8 +30,9 @@ def test_no_version_matching_constraint(
         root,
         provider,
         error=(
-            "Because myapp depends on foo (^1.0) "
-            "which doesn't match any versions, version solving failed."
+            "Version solving failed:\n"
+            "  - myapp requires foo (^1.0).\n"
+            "  - No version of foo matches ^1.0."
         ),
     )
 
@@ -48,12 +49,12 @@ def test_no_version_that_matches_combined_constraints(
     add_to_repo(repo, "shared", "3.5.0")
 
     error = """\
-Because foo (1.0.0) depends on shared (>=2.0.0 <3.0.0)
- and no versions of shared match >=2.9.0,<3.0.0,\
- foo (1.0.0) requires shared (>=2.0.0,<2.9.0).
-And because bar (1.0.0) depends on shared (>=2.9.0 <4.0.0),\
- bar (1.0.0) is incompatible with foo (1.0.0).
-So, because myapp depends on both foo (1.0.0) and bar (1.0.0), version solving failed.\
+Version solving failed:
+  - myapp requires foo (1.0.0).
+  - myapp requires bar (1.0.0).
+  - foo (1.0.0) requires shared (>=2.0.0 <3.0.0).
+  - bar (1.0.0) requires shared (>=2.9.0 <4.0.0).
+  - No version of shared matches >=2.9.0,<3.0.0.\
 """
 
     check_solver_result(root, provider, error=error)
@@ -71,14 +72,36 @@ def test_disjoint_constraints(
     add_to_repo(repo, "shared", "4.0.0")
 
     error = """\
-Because foo (1.0.0) depends on shared (<=2.0.0)
- and bar (1.0.0) depends on shared (>3.0.0),\
- foo (1.0.0) is incompatible with bar (1.0.0).
-So, because myapp depends on both foo (1.0.0) and bar (1.0.0), version solving failed.\
+Version solving failed:
+  - myapp requires foo (1.0.0).
+  - myapp requires bar (1.0.0).
+  - foo (1.0.0) requires shared (<=2.0.0).
+  - bar (1.0.0) requires shared (>3.0.0).\
 """
 
     check_solver_result(root, provider, error=error)
     check_solver_result(root, provider, error=error)
+
+
+def test_same_conflict_across_many_releases(
+    root: ProjectPackage, provider: Provider, repo: Repository
+) -> None:
+    root.add_dependency(Factory.create_dependency("foo", "*"))
+    root.add_dependency(Factory.create_dependency("bar", "1"))
+    add_to_repo(repo, "bar", "1")
+    for version in range(1, 21):
+        add_to_repo(repo, "foo", str(version), deps={"bar": ">=2"})
+
+    check_solver_result(
+        root,
+        provider,
+        error="""\
+Version solving failed:
+  - myapp requires foo.
+  - myapp requires bar (1).
+  - 20 versions of foo (from 1 to 20) require bar (>=2).
+  - No other versions of foo are available.""",
+    )
 
 
 def test_disjoint_root_constraints(
@@ -138,12 +161,13 @@ def test_no_valid_solution(
     add_to_repo(repo, "b", "2.0.0", deps={"a": "1.0.0"})
 
     error = """\
-Because no versions of b match !=1.0.0,!=2.0.0
- and b (1.0.0) depends on a (2.0.0), b (!=2.0.0) requires a (2.0.0).
-And because a (2.0.0) depends on b (2.0.0), b is forbidden.
-Because b (2.0.0) depends on a (1.0.0) which depends on b (1.0.0), b is forbidden.
-Thus, b is forbidden.
-So, because myapp depends on b (*), version solving failed."""
+Version solving failed:
+  - myapp requires b.
+  - b (1.0.0) requires a (2.0.0).
+  - b (2.0.0) requires a (1.0.0).
+  - a (2.0.0) requires b (2.0.0).
+  - a (1.0.0) requires b (1.0.0).
+  - No other versions of b are available."""
 
     check_solver_result(root, provider, error=error, tries=2)
 

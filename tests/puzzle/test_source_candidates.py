@@ -110,7 +110,7 @@ def test_named_repository_failure_explains_the_source(
     with pytest.raises(SolverProblemError) as exc:
         solver.solve()
     assert str(exc.value) == (
-        "Version solving failed because these requirements conflict:\n"
+        "Version solving failed:\n"
         "  - root requires lib (2) from repo.\n"
         "  - No version of lib in repo matches 2."
     )

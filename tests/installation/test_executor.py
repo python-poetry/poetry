@@ -1807,8 +1807,9 @@ Package operations: 1 install, 0 updates, 0 removals
 
   SolveFailureError
 
-  Because -root- depends on poetry-core (0.999) which doesn't match any versions,\
- version solving failed.
+  Version solving failed:
+    - The build environment requires poetry-core (0.999).
+    - No version of poetry-core matches 0.999.
 """
     expected_end = "Cannot resolve build-system.requires for simple-project."
 
