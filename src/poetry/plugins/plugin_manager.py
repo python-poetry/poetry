@@ -47,8 +47,8 @@ class PluginManager:
 
     @staticmethod
     def add_project_plugin_path(directory: Path) -> None:
-        from poetry.factory import Factory
-        from poetry.utils.env import EnvManager
+        # locate() is poetry-core's. poetry.factory would import the env stack.
+        from poetry.core.factory import Factory
 
         try:
             pyproject_toml = Factory.locate(directory)
@@ -58,6 +58,8 @@ class PluginManager:
 
         plugin_path = pyproject_toml.parent / ProjectPluginCache.PATH
         if plugin_path.exists():
+            from poetry.utils.env import EnvManager
+
             # insert at the beginning to allow overriding dependencies
             EnvManager.get_system_env(naive=True).sys_path.insert(0, str(plugin_path))
             # process .pth files (among other things)
