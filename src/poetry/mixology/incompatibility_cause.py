@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING
 
 
 if TYPE_CHECKING:
+    from poetry.core.constraints.version import VersionConstraint
     from poetry.core.version.markers import BaseMarker
 
     from poetry.mixology.incompatibility import Incompatibility
@@ -51,15 +52,17 @@ class ConflictCauseError(IncompatibilityCauseError):
 
 
 class PythonCauseError(IncompatibilityCauseError):
-    """
-    The incompatibility represents a package's python constraint
-    (Python versions) being incompatible
-    with the current python version.
-    """
+    """A package does not support all the Python versions for which it is required."""
 
-    def __init__(self, python_version: str, root_python_version: str) -> None:
+    def __init__(
+        self,
+        python_version: str,
+        root_python_version: str,
+        supported: VersionConstraint,
+    ) -> None:
         self._python_version = python_version
         self._root_python_version = root_python_version
+        self.supported = supported
 
     @property
     def python_version(self) -> str:
