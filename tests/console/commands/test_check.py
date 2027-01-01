@@ -375,6 +375,25 @@ def test_check_readme_file_exists(
         )
 
 
+def test_check_readme_is_directory(
+    mocker: MockerFixture,
+    tester: CommandTester,
+    fixture_dir: FixtureDirGetter,
+    tmp_path: Path,
+    pyproject_with_readme_file: Path,
+) -> None:
+    (tmp_path / "README.md").mkdir()
+    mocker.patch(
+        "poetry.poetry.Poetry.file",
+        return_value=TOMLFile(pyproject_with_readme_file),
+        new_callable=mocker.PropertyMock,
+    )
+    result = tester.execute()
+
+    assert result == 1
+    assert "Declared README file is not a file: README.md" in tester.io.fetch_error()
+
+
 @pytest.fixture(params=["project_str", "project_dict", "poetry_str", "poetry_array"])
 def pyproject_with_empty_readme_file(
     tmp_path: Path, request: pytest.FixtureRequest

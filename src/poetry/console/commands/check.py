@@ -92,10 +92,13 @@ class CheckCommand(Command):
 
         errors = []
         for name in readmes:
+            readme_path = poetry_file.parent / name
             if not name:
                 errors.append("Declared README file is an empty string.")
-            elif not (poetry_file.parent / name).exists():
+            elif not readme_path.exists():
                 errors.append(f"Declared README file does not exist: {name}")
+            elif not readme_path.is_file():
+                errors.append(f"Declared README file is not a file: {name}")
         return errors
 
     def _validate_dependencies_source(self, config: dict[str, Any]) -> list[str]:
