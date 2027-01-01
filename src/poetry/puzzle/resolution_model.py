@@ -3,7 +3,6 @@ from __future__ import annotations
 import functools
 import itertools
 
-from enum import IntEnum
 from typing import TYPE_CHECKING
 
 from poetry.core.packages.package import Package
@@ -20,7 +19,6 @@ from poetry.mixology.partial_solution import DerivedFact
 from poetry.mixology.partial_solution import PartialSolution
 from poetry.mixology.term import LabeledTerm
 from poetry.mixology.version_solver import VersionSolver
-from poetry.packages import DependencyPackage
 from poetry.puzzle.dependency_cache import DependencyCache
 from poetry.puzzle.exceptions import OverrideNeededError
 
@@ -33,6 +31,7 @@ if TYPE_CHECKING:
     from poetry.core.version.markers import BaseMarker
 
     from poetry.mixology.result import SolverResult
+    from poetry.packages import DependencyPackage
     from poetry.puzzle.provider import Provider
 
 
@@ -112,23 +111,6 @@ class Sources:
         return self.active(solution) or self.default
 
 
-class Preference(IntEnum):
-    """
-    Preference is one of the criteria for choosing which dependency to solve
-    first. A higher value means that there are "more options" to satisfy
-    a dependency. A lower value takes precedence.
-    """
-
-    DIRECT_ORIGIN = 0
-    NO_CHOICE = 1
-    USE_LATEST = 2
-    LOCKED = 3
-    DEFAULT = 4
-
-
-CompKey = tuple[Preference, int, bool, int]
-
-
 class ResolutionModel:
     """Translate Poetry requests and available candidates into solver facts."""
 
@@ -160,7 +142,9 @@ class ResolutionModel:
     def start(self, solution: PartialSolution) -> None:
         self._solution = solution
         self._dependency_cache = DependencyCache(self._provider)
-        self._get_comp_key_cached = functools.cache(self._get_comp_key)
+        self._priority = functools.cache(
+            lambda dep: self._dependency_cache.priority(dep, solution.decision_level)
+        )
         self._reachability: dict[str, dict[BaseMarker, LabeledTerm]] = {}
         self._closed_sources: set[str] = set()
 
@@ -187,113 +171,6 @@ class ResolutionModel:
         ):
             missed = self._no_available_source(unsatisfied)
         return missed
-
-    def _get_comp_key(self, dependency: Dependency) -> CompKey:
-        """
-        Returns a tuple of
-        - preference
-        - num_deps_upper_bound
-        - has_deps
-        - num_packages
-        that serves as priority for choosing the next package to resolve.
-        (A lower value takes precedence.)
-
-        In order to provide results that are as deterministic as possible
-        and consistent between `poetry lock` and `poetry update`, the return value
-        of two different dependencies should not be equal if possible.
-
-        ## preference
-
-        See Preference class.
-
-        ## num_deps_upper_bound
-
-        A dependency with an upper bound is more likely to cause conflicts. Therefore,
-        a package with more dependencies with upper bounds should be chosen first.
-
-        ## has_deps
-
-        A package with dependencies should be chosen first
-        because a package without dependencies is less likely to cause conflicts.
-
-        ## num_packages
-
-        The original algorithm proposes to prefer packages with as few remaining
-        versions as possible, so that if a conflict is necessary it's forced quickly.
-        https://github.com/dart-lang/pub/blob/master/doc/solver.md#decision-making
-        However, this leads to the famous boto3 vs. urllib3 issue, so we prefer
-        packages with more remaining versions (see
-        https://github.com/python-poetry/poetry/pull/8255#issuecomment-1657198242
-        for more details).
-        """
-        preference = Preference.DEFAULT
-
-        # Direct origin dependencies must be handled first: we don't want to resolve
-        # a regular dependency for some package only to find later that we had a
-        # direct-origin dependency.
-        if dependency.is_direct_origin():
-            preference = Preference.DIRECT_ORIGIN
-
-        packages: list[DependencyPackage] = []
-        use_latest = dependency.name in self._provider.use_latest
-        if not use_latest:
-            locked = self._provider.get_locked(dependency)
-            if locked:
-                if preference == Preference.DEFAULT:
-                    preference = Preference.LOCKED
-                packages = [locked]
-
-        if not packages:
-            packages = self._dependency_cache.search_for(
-                dependency, self._solution.decision_level
-            )
-        num_packages = len(packages)
-        if packages:
-            package = packages[0].package
-            if package.is_root():
-                relevant_dependencies = package.all_requires
-            else:
-                if preference != Preference.LOCKED and not package.is_direct_origin():
-                    # We have to get the package from the pool,
-                    # otherwise `requires` will be empty.
-                    #
-                    # We might need `package.source_reference` as fallback
-                    # for transitive dependencies without a source
-                    # if there is a top-level dependency
-                    # for the same package with an explicit source.
-                    for repo in (dependency.source_name, package.source_reference):
-                        try:
-                            package = self._provider.get_package_from_pool(
-                                package.pretty_name,
-                                package.version,
-                                repository_name=repo,
-                            )
-                        except Exception:  # noqa: BLE001, S110
-                            pass
-                        else:
-                            break
-
-                relevant_dependencies = [
-                    r
-                    for r in package.requires
-                    if not r.in_extras
-                    or any(extra in dependency.extras for extra in r.in_extras)
-                ]
-            has_deps = bool(relevant_dependencies)
-            num_deps_upper_bound = sum(
-                1 for d in relevant_dependencies if d.constraint.has_upper_bound()
-            )
-        else:
-            has_deps = False
-            num_deps_upper_bound = 0
-
-        if preference == Preference.DEFAULT:
-            # An empty index does not exclude a direct origin found later.
-            if num_packages == 1 or (not num_packages and dependency.source_name):
-                preference = Preference.NO_CHOICE
-            elif use_latest:
-                preference = Preference.USE_LATEST
-        return preference, -num_deps_upper_bound, not has_deps, -num_packages
 
     def choose_next(self, unsatisfied: list[Dependency]) -> Dependency | None:
         """
@@ -326,7 +203,7 @@ class ResolutionModel:
             ]
             if other:
                 unsatisfied = other
-        return min(unsatisfied, key=self._get_comp_key_cached)
+        return min(unsatisfied, key=self._priority)
 
     def _source_for(self, dep: Dependency, parent: LabeledTerm) -> LabeledTerm:
         if dep.name not in self._sources:
@@ -501,27 +378,14 @@ class ResolutionModel:
                 dependency = request
         else:
             self._closed_sources.add(dependency.name)
-        locked = self._provider.get_locked(dependency)
-        if locked is None:
-            packages = self._dependency_cache.search_for(
-                dependency, self._solution.decision_level
-            )
-            package = next(iter(packages), None)
-
-            if package is None:
-                return None, [
-                    Incompatibility(
-                        [LabeledTerm.from_dependency(dependency, True), *guards],
-                        NoVersionsCauseError(),
-                    )
-                ]
-
-            # The cached dependency may also be used by an incompatibility.
-            candidate_dependency = package.dependency.clone()
-            candidate_dependency.transitive_marker = dependency.transitive_marker
-            package = DependencyPackage(candidate_dependency, package.package)
-        else:
-            package = locked
+        package = self._dependency_cache.best(dependency, self._solution.decision_level)
+        if package is None:
+            return None, [
+                Incompatibility(
+                    [LabeledTerm.from_dependency(dependency, True), *guards],
+                    NoVersionsCauseError(),
+                )
+            ]
 
         try:
             package = self._provider.complete_package(package)

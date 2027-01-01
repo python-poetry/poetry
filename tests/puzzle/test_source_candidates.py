@@ -204,6 +204,34 @@ def test_rejected_parent_does_not_authorize_git(
         solver.solve()
 
 
+def test_missing_package_does_not_wait_for_unrelated_choices(
+    package: ProjectPackage, repo: Repository, solver: Solver, mocker: MockerFixture
+) -> None:
+    package.add_dependency(get_dependency("parent"))
+    package.add_dependency(get_dependency("unrelated"))
+    newer = get_package("parent", "2")
+    newer.add_dependency(get_dependency("missing", "<2"))
+    older = get_package("parent", "1")
+    for candidate in (
+        newer,
+        older,
+        get_package("unrelated", "1"),
+        get_package("unrelated", "2"),
+    ):
+        repo.add_package(candidate)
+
+    complete = mocker.spy(solver.provider, "complete_package")
+    solved = solver.solve().get_solved_packages()
+
+    assert older in solved
+    assert (
+        sum(
+            call.args[0].package.name == "unrelated" for call in complete.call_args_list
+        )
+        == 1
+    )
+
+
 def test_source_from_another_branch_does_not_exhaust_unrelated_versions(
     package: ProjectPackage,
     repo: Repository,

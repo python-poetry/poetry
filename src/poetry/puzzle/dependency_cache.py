@@ -3,6 +3,7 @@ from __future__ import annotations
 import collections
 import functools
 
+from enum import IntEnum
 from typing import TYPE_CHECKING
 
 from poetry.packages import DependencyPackage
@@ -12,6 +13,7 @@ from poetry.packages import PackageCollection
 if TYPE_CHECKING:
     from poetry.core.constraints.version import VersionConstraint
     from poetry.core.packages.dependency import Dependency
+    from poetry.core.packages.package import Package
 
     from poetry.puzzle.provider import Provider
 
@@ -21,27 +23,25 @@ DependencyCacheKey = tuple[
 ]
 
 
-class DependencyCache:
-    """
-    A cache of the valid dependencies.
+class Preference(IntEnum):
+    DIRECT_ORIGIN = 0
+    NO_CHOICE = 1
+    USE_LATEST = 2
+    LOCKED = 3
+    DEFAULT = 4
 
-    The key observation here is that during the search - except at backtracking
-    - once we have decided that a dependency is invalid, we never need check it
-    again.
-    """
+
+PriorityKey = tuple[Preference, int, bool, int]
+
+
+class DependencyCache:
+    """Find and rank candidates, reusing earlier searches until we backtrack."""
 
     def __init__(self, provider: Provider) -> None:
         self._provider = provider
 
-        # self._cache maps a package name to a stack of cached package lists,
-        # ordered by the decision level which added them to the cache. This is
-        # done so that when backtracking we can maintain cache entries from
-        # previous decision levels, while clearing cache entries from only the
-        # rolled back levels.
-        #
-        # In order to maintain the integrity of the cache, `clear_level()`
-        # needs to be called in descending order as decision levels are
-        # backtracked so that the correct items can be popped from the stack.
+        # Each new constraint narrows the previous list. Undo those changes
+        # in reverse order when the solver goes back to an earlier decision.
         self._cache: dict[DependencyCacheKey, list[list[DependencyPackage]]] = (
             collections.defaultdict(list)
         )
@@ -50,6 +50,71 @@ class DependencyCache:
         )
 
         self._search_for_cached = functools.lru_cache(maxsize=128)(self._search_for)
+
+    def candidates(
+        self, dependency: Dependency, level: int
+    ) -> tuple[list[DependencyPackage], bool]:
+        locked = self._provider.get_locked(dependency)
+        if locked is not None:
+            return [locked], True
+        return self.search_for(dependency, level), False
+
+    def best(self, dependency: Dependency, level: int) -> DependencyPackage | None:
+        candidates, locked = self.candidates(dependency, level)
+        if not candidates:
+            return None
+        best = candidates[0]
+        if locked:
+            return best
+        # The same search may have been made for a different set of environments.
+        request = best.dependency.clone()
+        request.transitive_marker = dependency.transitive_marker
+        return DependencyPackage(request, best.package)
+
+    def priority(self, dependency: Dependency, level: int) -> PriorityKey:
+        """Prefer packages whose dependencies are likely to cause conflicts."""
+        candidates, locked = self.candidates(dependency, level)
+        count = len(candidates)
+        if dependency.is_direct_origin():
+            preference = Preference.DIRECT_ORIGIN
+        elif locked:
+            preference = Preference.LOCKED
+        elif count < 2:
+            preference = Preference.NO_CHOICE
+        elif dependency.name in self._provider.use_latest:
+            preference = Preference.USE_LATEST
+        else:
+            preference = Preference.DEFAULT
+
+        requirements = []
+        if candidates:
+            package = candidates[0].package
+            if package.is_root():
+                requirements = package.all_requires
+            else:
+                if not locked and not package.is_direct_origin():
+                    package = self._metadata(dependency, package)
+                requirements = [
+                    dep
+                    for dep in package.requires
+                    if not dep.in_extras
+                    or not dependency.extras.isdisjoint(dep.in_extras)
+                ]
+        bounded = sum(d.constraint.has_upper_bound() for d in requirements)
+        # Break ties in favour of more versions, not fewer (boto3 vs urllib3, #8255).
+        return preference, -bounded, not requirements, -count
+
+    def _metadata(self, dependency: Dependency, package: Package) -> Package:
+        # Search results may omit dependencies. A transitive request can
+        # inherit the root's repository even when it doesn't name one.
+        for repo in (dependency.source_name, package.source_reference):
+            try:
+                return self._provider.get_package_from_pool(
+                    package.pretty_name, package.version, repository_name=repo
+                )
+            except Exception:  # noqa: BLE001, S110
+                pass
+        return package
 
     def _search_for(
         self,
