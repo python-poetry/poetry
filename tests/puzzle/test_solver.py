@@ -2847,7 +2847,7 @@ def test_solver_keeps_same_requirement_under_different_markers_when_split(
 ) -> None:
     """
     The requirements of the root package on "gate" split the solve by platform,
-    so that each run only sees one of the requirements of "a" on "t".
+    but "a" must still require "t" on both platforms.
     """
     for version, platform in (("1.0", "linux"), ("2.0", "win32")):
         package.add_dependency(
@@ -2868,8 +2868,7 @@ def test_solver_keeps_same_requirement_under_different_markers_when_split(
 
     locked_a = next(p for p in locked if p.name == "a")
     assert {dep.to_pep_508() for dep in locked_a.requires} == {
-        't (==1.0) ; sys_platform == "linux"',
-        't (==1.0) ; sys_platform == "win32"',
+        't (==1.0) ; sys_platform == "linux" or sys_platform == "win32"',
     }
     # The dependency must be found on both platforms
     # when installing with re-resolving from the lock.
@@ -3425,6 +3424,35 @@ def test_solver_does_not_retry_for_an_unselected_package_extra(
     assert not solver._branches
 
 
+@pytest.mark.parametrize("minimum", ["1", "2"])
+def test_later_path_narrows_a_previously_split_requirement(
+    solver: Solver, repo: Repository, package: ProjectPackage, minimum: str
+) -> None:
+    package.add_dependency(get_dependency("a", {"markers": "sys_platform != 'win32'"}))
+    package.add_dependency(get_dependency("z"))
+    a = get_package("a", "1")
+    a.add_dependency(get_dependency("t", f">={minimum}"))
+    a.add_dependency(get_dependency("t", {"version": "2", "platform": "darwin"}))
+    a.add_dependency(get_dependency("t", {"version": "1", "platform": "win32"}))
+    z = get_package("z", "1")
+    z.add_dependency(get_dependency("a", {"platform": "win32"}))
+    repo.add_package(a)
+    repo.add_package(z)
+    for version in ("1", "2", "3"):
+        repo.add_package(get_package("t", version))
+
+    if minimum == "2":
+        with pytest.raises(SolverProblemError):
+            solver.solve()
+    else:
+        solved = solver.solve().get_solved_packages()
+        assert {
+            str(p.version): _platforms(info.markers[MAIN_GROUP])
+            for p, info in solved.items()
+            if p.name == "t"
+        } == {"1": {"win32"}, "2": {"darwin"}, "3": {"linux"}}
+
+
 def test_solver_keeps_duplicate_variant_required_by_another_parent(
     solver: Solver, repo: Repository, package: ProjectPackage
 ) -> None:
@@ -3722,8 +3750,24 @@ def test_solver_does_not_inherit_a_disjoint_explicit_source_pin(
     assert _platforms(solved[public].markers[MAIN_GROUP]) == {"win32"}
 
 
+@pytest.mark.parametrize(
+    ("active", "inactive"),
+    [
+        ([], [("1", "", [])]),
+        ([], [("1", "", []), ("2", "", [])]),
+        ([], [("1", "Linux", []), ("2", "Darwin", [])]),
+        ([], [("1", "Linux", ["foo"]), ("2", "Darwin", ["bar"])]),
+        (["1"], [("2", "", [])]),
+        (["1"], [("2", "", ["bar"])]),
+        (["1", "<2"], [("2", "", [])]),
+    ],
+)
 def test_solver_split_count_is_not_exponential_for_unreachable_dependencies(
-    solver: Solver, repo: Repository, package: ProjectPackage
+    solver: Solver,
+    repo: Repository,
+    package: ProjectPackage,
+    active: list[str],
+    inactive: list[tuple[str, str, list[str]]],
 ) -> None:
     """Each parent has a dependency that does not apply where the parent does."""
     axes = [
@@ -3737,16 +3781,50 @@ def test_solver_split_count_is_not_exponential_for_unreachable_dependencies(
     for i, (marker, inverse_marker) in enumerate(axes):
         package.add_dependency(get_dependency(f"p{i}", {"markers": marker}))
         parent = get_package(f"p{i}", "1.0")
-        parent.add_dependency(get_dependency(f"q{i}", {"markers": inverse_marker}))
+        for version in active:
+            parent.add_dependency(
+                get_dependency(f"q{i}", {"version": version, "markers": marker})
+            )
+        for version, system, extras in inactive:
+            condition = inverse_marker
+            if system:
+                condition += f" and platform_system == '{system}'"
+            parent.add_dependency(
+                get_dependency(
+                    f"q{i}",
+                    {"version": version, "markers": condition, "extras": extras},
+                )
+            )
         repo.add_package(parent)
         repo.add_package(get_package(f"q{i}", "1.0"))
         parents[parent] = parse_marker(marker)
+        if active:
+            parents[get_package(f"q{i}", "1.0")] = parse_marker(marker)
 
     solved = solver.solve().get_solved_packages()
 
     assert {p: info.markers[MAIN_GROUP] for p, info in solved.items()} == parents
-    # Allow one split into two runs per parent, but not one run per combination.
-    assert len(solver._branches) <= 2 * len(axes)
+    assert not solver._branches
+
+
+@pytest.mark.parametrize("older", ["a", "z"])
+def test_solver_can_avoid_a_duplicate_conflict_reached_by_a_later_path(
+    solver: Solver, repo: Repository, package: ProjectPackage, older: str
+) -> None:
+    package.add_dependency(get_dependency("a", {"platform": "linux", "version": "<3"}))
+    package.add_dependency(get_dependency("z"))
+    a = get_package("a", "2")
+    z = get_package("z", "2")
+    z.add_dependency(get_dependency("a", {"platform": "win32"}))
+    for version in ("1", "2"):
+        a.add_dependency(get_dependency("t", {"version": version, "platform": "win32"}))
+        repo.add_package(get_package("t", version))
+    alternative = get_package(older, "1")
+    for candidate in (a, z, alternative):
+        repo.add_package(candidate)
+
+    solved = solver.solve().get_solved_packages()
+    assert solved.keys() == {alternative, z if older == "a" else a}
 
 
 @pytest.mark.parametrize("conflict", [False, True])

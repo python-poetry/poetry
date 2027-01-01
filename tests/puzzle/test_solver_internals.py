@@ -563,7 +563,7 @@ def test_merge_override_packages_root_extras(package: ProjectPackage) -> None:
     packages = merge_override_packages(
         [
             (
-                ResolutionBranch().with_override(
+                ResolutionBranch().for_dependency(
                     package, dep("a", 'python_version < "3.9" and extra == "foo"')
                 ),
                 {
@@ -575,7 +575,7 @@ def test_merge_override_packages_root_extras(package: ProjectPackage) -> None:
                 },
             ),
             (
-                ResolutionBranch().with_override(
+                ResolutionBranch().for_dependency(
                     package, dep("a", 'python_version >= "3.9" and extra == "foo"')
                 ),
                 {
@@ -614,7 +614,7 @@ def test_merge_override_packages_dependency_extras() -> None:
     packages = merge_override_packages(
         [
             (
-                ResolutionBranch().with_override(
+                ResolutionBranch().for_dependency(
                     parent, dep("a", 'python_version < "3.9" and extra == "foo"')
                 ),
                 {
@@ -626,7 +626,7 @@ def test_merge_override_packages_dependency_extras() -> None:
                 },
             ),
             (
-                ResolutionBranch().with_override(
+                ResolutionBranch().for_dependency(
                     parent, dep("a", 'python_version >= "3.9" and extra == "foo"')
                 ),
                 {
@@ -691,9 +691,9 @@ def test_merge_override_packages_multiple_deps(package: ProjectPackage) -> None:
         [
             (
                 ResolutionBranch()
-                .with_override(package, dep("a", 'python_version < "3.9"'))
-                .with_override(package, dep("c", 'sys_platform == "linux"'))
-                .with_override(a, dep("e", 'python_version >= "3.8"')),
+                .for_dependency(package, dep("a", 'python_version < "3.9"'))
+                .for_dependency(package, dep("c", 'sys_platform == "linux"'))
+                .for_dependency(a, dep("e", 'python_version >= "3.8"')),
                 {a: TransitivePackageInfo(0, {MAIN_GROUP}, {MAIN_GROUP: AnyMarker()})},
             ),
         ],

@@ -99,6 +99,22 @@ def test_many_mutually_exclusive_markers(
     assert [dep.to_pep_508() for dep in resolved] == expected
 
 
+def test_irrelevant_extras_do_not_require_checking_every_combination(
+    root: ProjectPackage, pool: RepositoryPool, mocker: MockerFixture
+) -> None:
+    root.python_versions = ">=3.11"
+    provider = Provider(root, pool, NullIO())
+    dependencies = [
+        Dependency.create_from_pep_508(
+            f'foo=={i}; extra == "opt{i}" and python_version < "3.10"'
+        )
+        for i in range(12)
+    ]
+    checks = mocker.spy(provider, "_is_relevant_marker")
+    assert provider._resolve_overlapping_markers(root, dependencies, None) == []
+    assert checks.call_count <= 2 * len(dependencies) + 1
+
+
 @pytest.fixture
 def release_info() -> PackageInfo:
     return PackageInfo(
