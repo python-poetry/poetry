@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import contextlib
+import os
+import platform
+import stat
 import sys
 import tarfile
 
@@ -19,6 +22,7 @@ from poetry.utils.helpers import extractall
 from poetry.utils.helpers import get_file_hash
 from poetry.utils.helpers import get_highest_priority_hash_type
 from poetry.utils.helpers import merge_dicts
+from poetry.utils.helpers import remove_directory
 
 
 if TYPE_CHECKING:
@@ -448,6 +452,78 @@ def test_deprecated_helpers_download_reexports(name: str, expected: object) -> N
 
     with pytest.warns(DeprecationWarning, match=r"poetry\.utils\.download"):
         assert getattr(helpers, name) is expected
+
+
+IS_ROOT = hasattr(os, "geteuid") and os.geteuid() == 0
+
+
+@pytest.mark.skipif(
+    WINDOWS or platform.system() == "FreeBSD" or IS_ROOT,
+    reason="chmod does not prevent deletion on Windows, FreeBSD, and for root",
+)
+def test_remove_directory_force_removes_read_only_directories(
+    tmp_path: Path,
+) -> None:
+    directory_path = tmp_path / "readonly"
+    nested = directory_path / "nested"
+    nested.mkdir(parents=True)
+    (nested / "file.txt").write_text("data", encoding="utf-8")
+    (directory_path / "file.txt").write_text("data", encoding="utf-8")
+
+    nested.chmod(0o555)
+    directory_path.chmod(0o555)
+    try:
+        remove_directory(directory_path, force=True)
+    finally:
+        if directory_path.exists():
+            directory_path.chmod(0o755)
+            nested.chmod(0o755)
+
+    assert not directory_path.exists()
+
+
+def test_remove_directory_force_removes_read_only_file(tmp_path: Path) -> None:
+    if WINDOWS:
+        pytest.skip("chmod does not prevent deletion on Windows")
+    if IS_ROOT:
+        pytest.skip("root ignores read-only permissions")
+
+    directory_path = tmp_path / "readonly"
+    directory_path.mkdir()
+    read_only_file = directory_path / "file.txt"
+    read_only_file.write_text("data", encoding="utf-8")
+    read_only_file.chmod(0o444)
+    # Without write access on the parent, unlinking the file must go through the
+    # force handler.
+    directory_path.chmod(0o555)
+    try:
+        remove_directory(directory_path, force=True)
+    finally:
+        if directory_path.exists():
+            directory_path.chmod(0o755)
+
+    assert not directory_path.exists()
+
+
+@pytest.mark.skipif(
+    WINDOWS or platform.system() == "FreeBSD" or IS_ROOT,
+    reason="chmod does not prevent deletion on Windows, FreeBSD, and for root",
+)
+def test_remove_directory_force_restores_surviving_parent_permissions(
+    tmp_path: Path,
+) -> None:
+    outer = tmp_path / "outer"
+    victim = outer / "victim"
+    victim.mkdir(parents=True)
+    (victim / "file.txt").write_text("data", encoding="utf-8")
+    victim.chmod(0o555)
+    outer.chmod(0o555)
+    try:
+        remove_directory(victim, force=True)
+        assert not victim.exists()
+        assert stat.S_IMODE(outer.stat().st_mode) == 0o555
+    finally:
+        outer.chmod(0o755)
 
 
 def test_unknown_helpers_attribute_still_raises_attribute_error() -> None:
