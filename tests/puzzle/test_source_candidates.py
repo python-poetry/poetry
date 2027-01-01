@@ -1,0 +1,157 @@
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+import pytest
+
+from packaging.utils import canonicalize_name
+from poetry.core.packages.package import Package
+from poetry.core.packages.vcs_dependency import VCSDependency
+
+from poetry.puzzle import Solver
+from poetry.puzzle.exceptions import SolverProblemError
+from tests.helpers import get_dependency
+from tests.helpers import get_package
+
+
+if TYPE_CHECKING:
+    from cleo.io.null_io import NullIO
+    from poetry.core.packages.project_package import ProjectPackage
+    from pytest_mock import MockerFixture
+
+    from poetry.repositories import Repository
+    from poetry.repositories import RepositoryPool
+
+
+@pytest.fixture
+def git(solver: Solver, mocker: MockerFixture) -> Package:
+    origin = Package(
+        "lib",
+        "2.0",
+        source_type="git",
+        source_url="https://example.org/lib.git",
+        source_reference="main",
+        source_resolved_reference="abc123",
+    )
+    mocker.patch.object(
+        solver.provider, "_search_for_vcs", side_effect=lambda _: origin.clone()
+    )
+    return origin
+
+
+def git_requirement() -> VCSDependency:
+    return VCSDependency("lib", "git", "https://example.org/lib.git", branch="main")
+
+
+def add_extra(package: Package, name: str) -> None:
+    dep = get_dependency(name, {"markers": "extra == 'x'"}, optional=True)
+    package.add_dependency(dep)
+    package.extras = {canonicalize_name("x"): [dep]}
+
+
+def test_reject_git_but_not_the_same_index_version(
+    package: ProjectPackage, repo: Repository, solver: Solver, git: Package
+) -> None:
+    package.add_dependency(get_dependency("parent"))
+    newer = get_package("parent", "2.0")
+    older = get_package("parent", "1.0")
+    newer.add_dependency(git_requirement())
+    older.add_dependency(get_dependency("lib"))
+    git.add_dependency(get_dependency("missing"))
+    index = get_package("lib", "2.0")
+    for candidate in (newer, older, index):
+        repo.add_package(candidate)
+
+    assert solver.solve().get_solved_packages().keys() == {older, index}
+
+
+@pytest.mark.parametrize("missing", [None, "index-child", "git-child"])
+def test_same_version_extra_uses_the_selected_source(
+    package: ProjectPackage,
+    repo: Repository,
+    solver: Solver,
+    git: Package,
+    missing: str | None,
+) -> None:
+    package.add_dependency(get_dependency("parent"))
+    package.add_dependency(get_dependency("lib", {"extras": ["x"]}))
+    parent = get_package("parent", "1.0")
+    parent.add_dependency(git_requirement())
+    index = get_package("lib", "2.0")
+    add_extra(index, "index-child")
+    add_extra(git, "git-child")
+    child = get_package("git-child", "1.0")
+    for candidate in (parent, index, get_package("index-child", "1.0"), child):
+        if candidate.name != missing:
+            repo.add_package(candidate)
+
+    if missing == "git-child":
+        with pytest.raises(SolverProblemError):
+            solver.solve()
+        return
+    solved = solver.solve().get_solved_packages()
+    assert solved.keys() == {parent, git, child}
+    assert [d.name for d in next(p for p in solved if p == git).requires] == [
+        "git-child"
+    ]
+
+
+def test_discarding_a_parent_removes_its_source_and_extra_dependencies(
+    package: ProjectPackage, repo: Repository, solver: Solver, git: Package
+) -> None:
+    package.add_dependency(get_dependency("parent"))
+    package.add_dependency(get_dependency("lib", {"extras": ["x"]}))
+    older = get_package("parent", "1.0")
+    newer = get_package("parent", "2.0")
+    newer.add_dependency(git_requirement())
+    index = get_package("lib", "2.0")
+    add_extra(index, "index-child")
+    add_extra(git, "missing")
+    child = get_package("index-child", "1.0")
+    for candidate in (newer, older, index, child):
+        repo.add_package(candidate)
+
+    assert solver.solve().get_solved_packages().keys() == {older, index, child}
+
+
+def test_no_index_candidates_does_not_rule_out_git(
+    package: ProjectPackage, repo: Repository, solver: Solver, git: Package
+) -> None:
+    package.add_dependency(get_dependency("parent"))
+    newer = get_package("parent", "2.0")
+    older = get_package("parent", "1.0")
+    newer.add_dependency(get_dependency("lib"))
+    older.add_dependency(git_requirement())
+    repo.add_package(newer)
+    repo.add_package(older)
+
+    assert solver.solve().get_solved_packages().keys() == {older, git}
+
+
+def test_locked_origin_without_a_requester_is_not_an_index_candidate(
+    package: ProjectPackage,
+    repo: Repository,
+    pool: RepositoryPool,
+    io: NullIO,
+    git: Package,
+) -> None:
+    package.add_dependency(get_dependency("lib"))
+    index = get_package("lib", "2.0")
+    repo.add_package(index)
+    solver = Solver(package, pool, [], [git], io)
+    assert solver.solve().get_solved_packages().keys() == {index}
+
+
+def test_rejected_parent_does_not_authorize_git(
+    package: ProjectPackage, repo: Repository, solver: Solver, git: Package
+) -> None:
+    package.add_dependency(get_dependency("parent"))
+    package.add_dependency(get_dependency("lib"))
+    newer = get_package("parent", "2.0")
+    newer.add_dependency(git_requirement())
+    newer.add_dependency(get_dependency("missing"))
+    older = get_package("parent", "1.0")
+    for candidate in (newer, older):
+        repo.add_package(candidate)
+    with pytest.raises(SolverProblemError):
+        solver.solve()

@@ -8,7 +8,7 @@ from poetry.mixology.incompatibility_cause import NoVersionsCauseError
 from poetry.mixology.incompatibility_cause import PlatformCauseError
 from poetry.mixology.incompatibility_cause import PythonCauseError
 from poetry.mixology.incompatibility_cause import RootCauseError
-from poetry.mixology.partial_solution import Reachability
+from poetry.mixology.partial_solution import DerivedFact
 
 
 if TYPE_CHECKING:
@@ -140,13 +140,15 @@ class Incompatibility:
 
             return text
         elif isinstance(self._cause, NoVersionsCauseError):
-            assert len(self._terms) == 1
             assert self._terms[0].is_positive()
 
-            return (
+            text = (
                 f"no versions of {self._terms[0].dependency.name} match"
                 f" {self._terms[0].constraint}"
             )
+            if len(self._terms) > 1:
+                return f"if {self._terms[1]} then {text}"
+            return text
         elif isinstance(self._cause, RootCauseError):
             assert len(self._terms) == 1
             assert not self._terms[0].is_positive()
@@ -425,7 +427,7 @@ class Incompatibility:
         return "".join(buffer)
 
     def _terse(self, term: Term, allow_every: bool = False) -> str:
-        if isinstance(term.dependency, Reachability):
+        if isinstance(term.dependency, DerivedFact):
             return str(term.dependency)
         if allow_every and term.constraint.is_any():
             return f"every version of {term.dependency.complete_name}"

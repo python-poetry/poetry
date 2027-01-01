@@ -240,6 +240,7 @@ def test_search_for(
 )
 def test_search_for_direct_origin_and_extras(
     provider: Provider,
+    root: ProjectPackage,
     repository: Repository,
     mocker: MockerFixture,
     dependency: Dependency,
@@ -247,6 +248,7 @@ def test_search_for_direct_origin_and_extras(
     expected_before: list[Package],
     expected_after: list[Package],
 ) -> None:
+    root.add_dependency(direct_origin_dependency)
     foo2a_direct_origin = Package("foo", "2a", source_type="url", source_url=SOME_URL)
     mocker.patch(
         "poetry.puzzle.provider.Provider.search_for_direct_origin_dependency",

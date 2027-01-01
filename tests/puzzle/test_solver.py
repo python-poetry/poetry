@@ -8021,7 +8021,9 @@ def test_solver_resolves_duplicate_extra_dependencies_missing_from_requires(
     earlier resolution (regression test for #10314).
     """
     package.add_dependency(
-        Factory.create_dependency("A", {"version": "*", "extras": ["foo"]})
+        Factory.create_dependency(
+            "A", {"url": "https://example.org", "extras": ["foo"]}
+        )
     )
 
     package_a = Package("A", "1.0", source_type="url", source_url="https://example.org")

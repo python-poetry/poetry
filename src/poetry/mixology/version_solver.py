@@ -9,16 +9,19 @@ from enum import IntEnum
 from typing import TYPE_CHECKING
 
 from poetry.core.packages.dependency import Dependency
+from poetry.core.packages.package import Package
 from poetry.core.packages.utils.utils import get_python_constraint_from_marker
 
 from poetry.mixology.failure import SolveFailureError
 from poetry.mixology.incompatibility import Incompatibility
 from poetry.mixology.incompatibility_cause import ConflictCauseError
 from poetry.mixology.incompatibility_cause import DependencyCauseError
+from poetry.mixology.incompatibility_cause import IncompatibilityCauseError
 from poetry.mixology.incompatibility_cause import InvalidCandidateError
 from poetry.mixology.incompatibility_cause import NoVersionsCauseError
 from poetry.mixology.incompatibility_cause import PythonCauseError
 from poetry.mixology.incompatibility_cause import RootCauseError
+from poetry.mixology.partial_solution import DerivedFact
 from poetry.mixology.partial_solution import PartialSolution
 from poetry.mixology.partial_solution import Reachability
 from poetry.mixology.result import SolverResult
@@ -29,8 +32,9 @@ from poetry.packages import PackageCollection
 
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from poetry.core.constraints.version import VersionConstraint
-    from poetry.core.packages.package import Package
     from poetry.core.packages.project_package import ProjectPackage
     from poetry.core.version.markers import BaseMarker
 
@@ -39,6 +43,73 @@ if TYPE_CHECKING:
 
 
 _conflict = object()
+
+
+class SourceChangedError(Exception):
+    """A new requester invalidates a previous assumption about available sources."""
+
+
+class SourceChoice(DerivedFact):
+    def __init__(self, name: str, index: int, description: str) -> None:
+        super().__init__(f"|source|{name}", str(index))
+        self._description = description
+
+    def __str__(self) -> str:
+        return self._description
+
+
+class Index(Package):
+    """The default source decision, never part of the lock."""
+
+    def __init__(self, name: str) -> None:
+        self.choice = SourceChoice(name, 0, f"{name} from the index")
+        super().__init__(self.choice.name, "0")
+
+    def to_dependency(self) -> Dependency:
+        return self.choice
+
+
+class Sources:
+    """One choice for all extras. Only the index may be chosen by default.
+
+    A direct origin needs an implication from a requesting package. Its
+    ordinal is local to this solve, not part of the package version.
+    """
+
+    def __init__(self, name: str) -> None:
+        self.index = Index(name)
+        self.default = Term(self.index.to_dependency(), True)
+        self.origins: dict[Term, Dependency] = {}
+        self.requesters: set[Dependency] = set()
+
+    def require(self, dep: Dependency) -> Term:
+        for pin, origin in self.origins.items():
+            if (
+                origin.is_same_source_as(dep)
+                and (origin.source_name or "").casefold()
+                == (dep.source_name or "").casefold()
+            ):
+                return pin
+        description = (
+            f"{dep.name} from {dep.source_name}"
+            if dep.source_name
+            else str(dep.without_features())
+        )
+        pin = Term(
+            SourceChoice(dep.name, len(self.origins) + 1, description),
+            True,
+        )
+        self.origins[pin] = dep
+        return pin
+
+    def active(self, solution: PartialSolution) -> Term | None:
+        return next((pin for pin in self.origins if solution.satisfies(pin)), None)
+
+    def blocked(self, solution: PartialSolution) -> bool:
+        return solution.satisfies(self.default.inverse) and not self.active(solution)
+
+    def guard(self, solution: PartialSolution) -> Term:
+        return self.active(solution) or self.default
 
 
 class Preference(IntEnum):
@@ -181,7 +252,13 @@ class VersionSolver:
     def __init__(self, root: ProjectPackage, provider: Provider) -> None:
         self._root = root
         self._provider = provider
-        self._dependency_cache = DependencyCache(provider)
+        # A sibling branch may already have found another source. It can
+        # change the search order, but it cannot authorize that source here.
+        self._sources = {name: Sources(name) for name in provider.direct_origin_names}
+        self._reset()
+
+    def _reset(self) -> None:
+        self._dependency_cache = DependencyCache(self._provider)
         self._incompatibilities: dict[str, list[Incompatibility]] = {}
         self._contradicted_incompatibilities: set[Incompatibility] = set()
         self._contradicted_incompatibilities_by_level: dict[
@@ -189,15 +266,21 @@ class VersionSolver:
         ] = collections.defaultdict(set)
         self._solution = PartialSolution()
         self._get_comp_key_cached = functools.cache(self._get_comp_key)
-        self._reachability: dict[
-            str, dict[tuple[BaseMarker, Package | None], Term]
-        ] = {}
+        self._reachability: dict[str, dict[BaseMarker, Term]] = {}
+        self._closed_sources: set[str] = set()
 
     @property
     def solution(self) -> PartialSolution:
         return self._solution
 
     def solve(self) -> SolverResult:
+        while True:
+            try:
+                return self._solve()
+            except SourceChangedError:
+                self._reset()
+
+    def _solve(self) -> SolverResult:
         """
         Finds a set of dependencies that match the root package's constraints,
         or raises an error if no such set is available.
@@ -215,14 +298,33 @@ class VersionSolver:
             while True:
                 self._propagate(next)
                 unsatisfied = self._solution.unsatisfied
-                if unsatisfied:
-                    next = self._choose_package_version(self._choose_next(unsatisfied))
+                # Let other decisions introduce a direct requirement before
+                # concluding that a package with no index candidates is missing.
+                ready = unsatisfied
+                if self._sources:
+                    ready = [
+                        dep
+                        for dep in unsatisfied
+                        if dep.name not in self._sources
+                        or not self._sources[dep.name].blocked(self._solution)
+                    ]
+                if ready:
+                    next = self._choose_package_version(self._choose_next(ready))
                     continue
 
                 # A later path may activate requirements skipped on the first
                 # path. Propagate them without discarding learned facts.
-                selected = {p.complete_name: p for p in self._solution.decisions}
+                selected = {
+                    p.complete_name: p
+                    for p in self._solution.decisions
+                    if not isinstance(p, Index)
+                }
                 missed = self._check_selection(selected)
+                if unsatisfied and (
+                    missed is None
+                    or any(self._solution.satisfies(t.inverse) for t in missed.terms)
+                ):
+                    missed = self._no_available_source(unsatisfied)
                 if missed is None:
                     return self._result(selected)
                 self._add_incompatibility(missed)
@@ -637,7 +739,8 @@ class VersionSolver:
             num_deps_upper_bound = 0
 
         if preference == Preference.DEFAULT:
-            if num_packages < 2:
+            # An empty index does not exclude a direct origin found later.
+            if num_packages == 1 or (not num_packages and dependency.source_name):
                 preference = Preference.NO_CHOICE
             elif use_latest:
                 preference = Preference.USE_LATEST
@@ -649,15 +752,64 @@ class VersionSolver:
         """
         # After backtracking, give the paths that constrained a package a
         # chance to be selected before trying another release of that package.
-        if self._reachability:
+        if self._reachability or self._sources:
             other = [
                 d
                 for d in unsatisfied
-                if d.is_direct_origin() or d.complete_name not in self._reachability
+                if d.is_direct_origin()
+                or (
+                    d.complete_name not in self._reachability
+                    and d.name not in self._sources
+                )
             ]
             if other:
                 unsatisfied = other
         return min(unsatisfied, key=self._get_comp_key_cached)
+
+    def _source_for(self, dep: Dependency, parent: Term) -> Term:
+        if dep.name not in self._sources:
+            self._sources[dep.name] = Sources(dep.name)
+        sources = self._sources[dep.name]
+        if parent.dependency not in sources.requesters:
+            sources.requesters.add(parent.dependency)
+            if dep.name in self._closed_sources:
+                raise SourceChangedError
+        return sources.require(dep)
+
+    def _no_available_source(self, blocked: list[Dependency]) -> Incompatibility:
+        self._closed_sources.update(d.name for d in blocked)
+        for dep in blocked:
+            sources = self._sources[dep.name]
+            absent = [Term(d, False) for d in sources.requesters]
+            if absent and all(self._solution.satisfies(t) for t in absent):
+                return Incompatibility(
+                    [Term(dep, True), sources.default.inverse, *absent],
+                    IncompatibilityCauseError(),
+                )
+
+        # An unselected parent is not necessarily excluded. Only reject this
+        # dead end: at least one remaining package needs an index candidate
+        # before it can request any other source.
+        terms = [Term(p.to_dependency(), True) for p in self._solution.decisions]
+        for dep in blocked:
+            terms.extend([Term(dep, True), self._sources[dep.name].default.inverse])
+        return Incompatibility(terms, IncompatibilityCauseError())
+
+    def _facts(
+        self, package: DependencyPackage, guards: list[Term]
+    ) -> Iterator[Incompatibility]:
+        for fact in self._provider.incompatibilities_for(package):
+            if isinstance(fact.cause, DependencyCauseError):
+                parent, requirement = fact.terms
+                dep = requirement.dependency
+                if (
+                    dep.is_direct_origin() or dep.source_name
+                ) and dep.name != package.package.name:
+                    pin = self._source_for(dep, parent)
+                    yield Incompatibility([parent, *guards, pin.inverse], fact.cause)
+            yield (
+                Incompatibility([*fact.terms, *guards], fact.cause) if guards else fact
+            )
 
     def _check_selection(self, selected: dict[str, Package]) -> Incompatibility | None:
         missed = self._provider.check_selection(selected)
@@ -669,19 +821,29 @@ class VersionSolver:
         # needed here". Backtracking retracts that fact like any other term.
         guards: list[Term] = []
         for (parent, _), (child, marker) in itertools.pairwise(path):
+            if sources := self._sources.get(parent.name):
+                guards.append(sources.guard(self._solution))
             regions = self._reachability.setdefault(child.complete_name, {})
-            key = marker, child if child.is_direct_origin() else None
-            if key not in regions:
+            if marker not in regions:
                 fact = Reachability(child.complete_name, marker, len(regions))
-                regions[key] = Term(fact, True)
-            reached = regions[key]
+                regions[marker] = Term(fact, True)
+            reached = regions[marker]
             if not self._solution.satisfies(reached):
                 return Incompatibility(
                     [Term(parent.to_dependency(), True), *guards, reached.inverse],
                     DependencyCauseError(marker),
                 )
             guards = [reached]
-        return Incompatibility([*incompatibility.terms, *guards], incompatibility.cause)
+        terms = list(incompatibility.terms)
+        if sources := self._sources.get(terms[0].dependency.name):
+            guards.append(sources.guard(self._solution))
+        if len(terms) == 2 and (
+            terms[1].dependency.is_direct_origin() or terms[1].dependency.source_name
+        ):
+            pin = self._source_for(terms[1].dependency, terms[0])
+            if not self._solution.satisfies(pin):
+                terms[1] = pin.inverse
+        return Incompatibility([*terms, *guards], incompatibility.cause)
 
     def _choose_package_version(self, dependency: Dependency) -> str:
         """
@@ -690,6 +852,23 @@ class VersionSolver:
         Returns the name of the package whose incompatibilities should be
         propagated by _propagate().
         """
+        guards = []
+        if sources := self._sources.get(dependency.name):
+            pin = sources.guard(self._solution)
+            if not self._solution.satisfies(pin):
+                self._solution.decide(sources.index)
+                self._incompatibilities.setdefault(sources.index.name, [])
+                return sources.index.name
+            guards.append(pin)
+            if pin is not sources.default and not dependency.source_name:
+                origin = sources.origins[pin]
+                request = origin.with_features(dependency.features).with_constraint(
+                    dependency.constraint
+                )
+                request.transitive_marker = dependency.transitive_marker
+                dependency = request
+        else:
+            self._closed_sources.add(dependency.name)
         locked = self._provider.get_locked(dependency)
         if locked is None:
             packages = self._dependency_cache.search_for(
@@ -701,7 +880,9 @@ class VersionSolver:
                 # If there are no versions that satisfy the constraint,
                 # add an incompatibility that indicates that.
                 self._add_incompatibility(
-                    Incompatibility([Term(dependency, True)], NoVersionsCauseError())
+                    Incompatibility(
+                        [Term(dependency, True), *guards], NoVersionsCauseError()
+                    )
                 )
 
                 complete_name = dependency.complete_name
@@ -721,12 +902,12 @@ class VersionSolver:
                 raise
             candidate = package.package.with_features(dependency.features)
             self._add_incompatibility(
-                Incompatibility([Term(candidate.to_dependency(), True)], error)
+                Incompatibility([Term(candidate.to_dependency(), True), *guards], error)
             )
             return dependency.complete_name
 
         conflict = False
-        for incompatibility in self._provider.incompatibilities_for(package):
+        for incompatibility in self._facts(package, guards):
             self._add_incompatibility(incompatibility)
 
             # If an incompatibility is already satisfied, then selecting version

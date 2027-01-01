@@ -16,9 +16,11 @@ if TYPE_CHECKING:
     from poetry.mixology.term import Term
 
 
-class Reachability(Dependency):
+class DerivedFact(Dependency):
     """A derived fact, not a package that needs a version decision."""
 
+
+class Reachability(DerivedFact):
     def __init__(self, name: str, marker: BaseMarker, index: int) -> None:
         super().__init__(f"|{name}|{index}", "*")
         self._description = f"{name} under {marker}" if not marker.is_any() else name
@@ -154,7 +156,7 @@ class PartialSolution:
         if (
             term.is_positive()
             and name not in self._decisions
-            and not isinstance(term.dependency, Reachability)
+            and not isinstance(term.dependency, DerivedFact)
         ):
             self._unsatisfied[name] = term.dependency
         else:

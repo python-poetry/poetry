@@ -276,6 +276,10 @@ class Provider:
         return self._pool
 
     @property
+    def direct_origin_names(self) -> set[str]:
+        return {dep.name for dep in self._deferred_cache}
+
+    @property
     def use_latest(self) -> Collection[NormalizedName]:
         return self._use_latest
 
@@ -405,7 +409,8 @@ class Provider:
             package = self.search_for_direct_origin_dependency(dependency)
             if not dependency.constraint.allows(package.version):
                 return []
-            self._direct_origin_packages[dependency.name] = package
+            if self._root_requests(package):
+                self._direct_origin_packages[dependency.name] = package
             resolved = self._resolved_dependency(dependency, package)
             return PackageCollection(resolved, [package])
 
@@ -611,8 +616,7 @@ class Provider:
     ) -> tuple[PackagePath, Incompatibility] | None:
         """Find a requirement missed because a package was selected on another path.
 
-        Return the path needed to justify the requirement. Source changes
-        apply only to this tentative selection, not to PubGrub's decisions.
+        Return the path needed to justify the requirement.
         """
         if not any(
             not p.python_constraint.allows_all(self._python_constraint)
@@ -659,15 +663,19 @@ class Provider:
                     continue
                 child = selected.get(dep.complete_name)
                 if child is not None and dep.constraint.allows(child.version):
-                    if not child.source_satisfies(dep):
-                        child = self._resolve_source_conflict(
-                            package, dep, child, needed
+                    if child.source_satisfies(dep):
+                        if all(p != child for p, _ in path):
+                            pending.append((child, needed, path))
+                        continue
+                    if self._is_relevant_marker(
+                        self.branch.marker.intersect(needed.invert())
+                    ):
+                        raise OverrideNeededError(*self.branch.split(needed))
+                    if not dep.is_direct_origin():
+                        raise IncompatibleConstraintsError(
+                            package, dep, child.to_dependency(), with_sources=True
                         )
-                        selected[dep.complete_name] = child
-                    if all(p != child for p, _ in path):
-                        pending.append((child, needed, path))
-                    continue
-                if not dep.transitive_marker.is_empty():
+                elif not dep.transitive_marker.is_empty():
                     continue
                 # Keep the edge inactive outside this path. Any conditional
                 # requirements of its child need their own reachability guards.
@@ -676,29 +684,6 @@ class Provider:
                     DependencyCauseError(needed),
                 )
         return None
-
-    def _resolve_source_conflict(
-        self, package: Package, dep: Dependency, child: Package, needed: BaseMarker
-    ) -> Package:
-        # A version incompatibility cannot distinguish the same release from
-        # two sources. Bind the source only in this tentative selection, so
-        # backtracking past the requesting package also removes its origin.
-        if self._is_relevant_marker(self.branch.marker.intersect(needed.invert())):
-            raise OverrideNeededError(*self.branch.split(needed))
-        if dep.is_direct_origin() and not child.is_direct_origin():
-            locked = self.get_locked(dep)
-            origin = (
-                locked.package
-                if locked
-                else self.search_for_direct_origin_dependency(dep)
-            )
-            if origin.version == child.version:
-                request = dep.clone()
-                request.transitive_marker = EmptyMarker()
-                return self.complete_package(DependencyPackage(request, origin)).package
-        raise IncompatibleConstraintsError(
-            package, dep, child.to_dependency(), with_sources=True
-        )
 
     @staticmethod
     def _files_list_for_cmp(files: Sequence[PackageFile]) -> list[str]:
@@ -999,6 +984,14 @@ class Provider:
             *(self.branch.with_override(package, dep) for dep in relevant)
         )
 
+    def _root_requests(self, package: Package) -> bool:
+        return any(
+            d.name == package.name
+            and d.is_direct_origin()
+            and package.source_satisfies(d)
+            for d in self._package.all_requires
+        )
+
     def _can_use(self, package: Package, dependency: Dependency) -> bool:
         """Check whether a known package can be used without looking for others."""
         if not package.satisfies(dependency):
@@ -1022,6 +1015,12 @@ class Provider:
         locked = self._locked.get(dependency.name, [])
         for dependency_package in locked:
             package = dependency_package.package
+            if (
+                package.is_direct_origin()
+                and not dependency.is_direct_origin()
+                and not self._root_requests(package)
+            ):
+                continue
             if self._can_use(package, dependency):
                 if (
                     not dependency.source_name
