@@ -654,6 +654,53 @@ def test_solver_respects_root_package_python_versions(
     )
 
 
+@pytest.mark.parametrize(
+    ("supported", "first_marker", "later_marker"),
+    [
+        ("<3.12", 'python_version < "3.12"', 'python_version >= "3.12"'),
+        (
+            "<3.12",
+            'python_version < "3.12"',
+            'python_version >= "3.12" and sys_platform == "win32"',
+        ),
+        (
+            "==3.10",
+            'python_full_version == "3.10.0"',
+            'python_full_version >= "3.10.1"',
+        ),
+    ],
+)
+def test_solver_rechecks_python_support_when_another_path_requires_a_package(
+    solver: Solver,
+    repo: Repository,
+    package: ProjectPackage,
+    supported: str,
+    first_marker: str,
+    later_marker: str,
+) -> None:
+    set_package_python_versions(solver.provider, ">=3.9")
+    package.add_dependency(
+        get_dependency("a", {"version": "2.0", "markers": first_marker})
+    )
+    package.add_dependency(get_dependency("b"))
+
+    a1 = get_package("a", "1.0")
+    a2 = get_package("a", "2.0")
+    a2.python_versions = supported
+    repo.add_package(a1)
+    repo.add_package(a2)
+
+    # With two candidates for b, the solver selects the pinned a before b.
+    for version in ("1.0", "2.0"):
+        b = get_package("b", version)
+        b.add_dependency(get_dependency("a", {"markers": later_marker}))
+        repo.add_package(b)
+
+    solved = solver.solve().get_solved_packages()
+    assert solved[a1].markers[MAIN_GROUP] == parse_marker(later_marker)
+    assert solved[a2].markers[MAIN_GROUP] == parse_marker(first_marker)
+
+
 def test_solver_fails_if_mismatch_root_python_versions(
     solver: Solver, repo: Repository, package: ProjectPackage
 ) -> None:
