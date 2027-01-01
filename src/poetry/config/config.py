@@ -137,7 +137,7 @@ class PackageFilterPolicy:
         if boolean_validator(policy):
             return True
 
-        names = policy.strip().split(",")
+        names = [name.strip() for name in policy.split(",")]
 
         for name in names:
             if (
