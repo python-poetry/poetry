@@ -133,14 +133,22 @@ class BuildHandler:
             )
             return 1
 
+        project_dir = self.poetry.pyproject_path.parent
         dist_dir = Path(options.output)
+        if not dist_dir.is_absolute():
+            dist_dir = project_dir / dist_dir
+
+        if options.clean and project_dir.resolve().is_relative_to(dist_dir.resolve()):
+            self.io.write_error_line(
+                f"<error>The output directory {dist_dir.resolve()} cannot be cleaned"
+                " because it contains the project.</error>"
+            )
+            return 1
+
         package = self.poetry.package
         self.io.write_line(
             f"Building <c1>{package.pretty_name}</c1> (<c2>{package.version}</c2>)"
         )
-
-        if not dist_dir.is_absolute():
-            dist_dir = self.poetry.pyproject_path.parent / dist_dir
 
         if options.clean:
             remove_directory(path=dist_dir, force=True)

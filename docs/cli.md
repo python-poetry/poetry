@@ -220,7 +220,7 @@ If necessary the build process happens in an isolated environment.
 #### Options
 
 * `--format (-f)`: Limit the format to either `wheel` or `sdist`.
-* `--clean`: Clean output directory before building.
+* `--clean`: Clean output directory before building. This is refused if the output directory contains the project itself.
 * `--local-version (-l)`: Add or replace a local version label to the build (deprecated).
 * `--output (-o)`: Set output directory for build artifacts. Default is `dist`.
 * `--config-settings=<key>=<value> (-c)`: Config settings to be passed to the build back-end. (multiple allowed)
