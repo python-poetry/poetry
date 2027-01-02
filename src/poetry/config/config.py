@@ -90,12 +90,16 @@ def build_config_setting_normalizer(val: str) -> Mapping[str, str | Sequence[str
 
 @dataclasses.dataclass
 class PackageFilterPolicy:
-    policy: dataclasses.InitVar[str | list[str] | None]
+    policy: dataclasses.InitVar[str | list[str] | bool | None]
     packages: frozenset[str] = dataclasses.field(init=False)
 
-    def __post_init__(self, policy: str | list[str] | None) -> None:
+    def __post_init__(self, policy: str | list[str] | bool | None) -> None:
         if not policy:
             policy = []
+        elif isinstance(policy, bool):
+            # `installer.no-binary = true` is a documented value, and from `poetry.toml`
+            # it arrives as a bool, past the string validators and normalizers.
+            policy = self.normalize("true")
         elif isinstance(policy, str):
             policy = self.normalize(policy)
         self.packages = frozenset(policy)
