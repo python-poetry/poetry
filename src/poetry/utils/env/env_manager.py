@@ -129,12 +129,16 @@ class EnvManager:
             create = False
             venv = self.in_project_venv
             if venv.is_dir():
-                # We need to check if the patch version is correct
                 _venv = VirtualEnv(venv)
-                current_patch = ".".join(str(v) for v in _venv.version_info[:3])
-
-                if python_instance.patch_version.to_string() != current_patch:
+                if not _venv.is_sane():
+                    # We cannot (and do not need to) determine the Python version.
                     create = True
+                else:
+                    # We need to check if the patch version is correct
+                    current_patch = ".".join(str(v) for v in _venv.version_info[:3])
+
+                    if python_instance.patch_version.to_string() != current_patch:
+                        create = True
 
             self.create_venv(python=python_instance, force=create)
 
@@ -167,12 +171,16 @@ class EnvManager:
                 create = True
 
             if venv.exists():
-                # We need to check if the patch version is correct
                 _venv = VirtualEnv(venv)
-                current_patch = ".".join(str(v) for v in _venv.version_info[:3])
-
-                if python_instance.patch_version.to_string() != current_patch:
+                if not _venv.is_sane():
+                    # We cannot (and do not need to) determine the Python version.
                     create = True
+                else:
+                    # We need to check if the patch version is correct
+                    current_patch = ".".join(str(v) for v in _venv.version_info[:3])
+
+                    if python_instance.patch_version.to_string() != current_patch:
+                        create = True
 
             self.create_venv(python=python_instance, force=create)
 
@@ -387,11 +395,18 @@ class EnvManager:
         if not create_venv and env.is_venv() and not env.is_sane():
             # Without its own Python, commands would silently use
             # another Python from PATH.
+            if env.path == self.in_project_venv:
+                # Deactivating is not sufficient because Poetry uses
+                # an in-project environment even if it is not activated.
+                solution = (
+                    "Remove the environment (and deactivate it if it is activated)"
+                )
+            else:
+                solution = "Deactivate the environment"
             raise PoetryConsoleError(
                 f"The virtual environment found in {env.path} seems to be broken.\n"
                 "Poetry cannot recreate it because virtualenv creation is disabled.\n"
-                "Remove the environment (or deactivate it if it is activated)"
-                " or set virtualenvs.create to true."
+                f"{solution} or set virtualenvs.create to true."
             )
 
         if (env.is_venv() and not force) or not create_venv:
