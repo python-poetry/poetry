@@ -5893,6 +5893,35 @@ def test_solver_falls_back_to_index_if_version_of_direct_origin_does_not_match(
     )
 
 
+def test_solver_does_not_replace_locked_transitive_vcs_package_with_index_version(
+    package: ProjectPackage, repo: Repository, pool: RepositoryPool, io: NullIO
+) -> None:
+    """
+    A locked direct-origin requirement of a transitive dependency must still
+    be enforced when the root requires the same package from the index.
+    """
+    url = "https://github.com/demo/demo.git"
+    locked_demo = Package(
+        "demo",
+        "0.1.2",
+        source_type="git",
+        source_url=url,
+        source_reference=DEFAULT_SOURCE_REF,
+        source_resolved_reference="123456",
+    )
+    other = get_package("other", "2.0")
+    other.add_dependency(Factory.create_dependency("demo", {"git": url}))
+    repo.add_package(other)
+    repo.add_package(get_package("demo", "3.0"))
+
+    package.add_dependency(get_dependency("other", "*"))
+    package.add_dependency(get_dependency("demo", ">=3"))
+
+    solver = Solver(package, pool, [], [locked_demo], io)
+    with pytest.raises(SolverProblemError, match=r"demo \(>=3\)"):
+        solver.solve()
+
+
 def test_solver_uses_locked_revision_after_rejecting_branch_tip(
     package: ProjectPackage, repo: Repository, pool: RepositoryPool, io: NullIO
 ) -> None:
