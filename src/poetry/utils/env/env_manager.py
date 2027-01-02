@@ -8,6 +8,7 @@ import re
 import subprocess
 import sys
 
+from enum import Enum
 from functools import cached_property
 from pathlib import Path
 from subprocess import CalledProcessError
@@ -29,6 +30,8 @@ from poetry.utils.env.python import Python
 from poetry.utils.env.python.exceptions import InvalidCurrentPythonVersionError
 from poetry.utils.env.python.exceptions import NoCompatiblePythonVersionFoundError
 from poetry.utils.env.python.exceptions import PythonVersionNotFoundError
+from poetry.utils.env.redirect_file import InvalidRedirectFileError
+from poetry.utils.env.redirect_file import RedirectFile
 from poetry.utils.env.script_strings import GET_ENV_PATH_ONELINER
 from poetry.utils.env.script_strings import GET_PYTHON_VERSION_ONELINER
 from poetry.utils.env.system_env import SystemEnv
@@ -86,6 +89,23 @@ class EnvsFile(TOMLFile):
         return None
 
 
+class RedirectKind(Enum):
+    """
+    Classification of a .venv redirect file from Poetry's point of view
+    """
+
+    # Points to one of Poetry's venvs for this project. Such a file is only
+    # information for other tools. Poetry itself does not use it to select a venv.
+    OWN = "own"
+    # Points to one of Poetry's venvs for another project,
+    # typically because the project has been copied or moved.
+    STALE = "stale"
+    # Points to a venv that is not managed by Poetry.
+    FOREIGN = "foreign"
+    # Malformed or does not point to a venv.
+    INVALID = "invalid"
+
+
 class EnvManager:
     """
     Environments manager
@@ -98,11 +118,16 @@ class EnvManager:
     def __init__(self, poetry: Poetry, io: IO | None = None) -> None:
         self._poetry = poetry
         self._io = io or NullIO()
+        self._redirect_warning_shown = False
 
     @property
     def in_project_venv(self) -> Path:
         venv: Path = self._poetry.file.path.parent / ".venv"
         return venv
+
+    @property
+    def redirect_file(self) -> RedirectFile:
+        return RedirectFile(self.in_project_venv)
 
     @cached_property
     def envs_file(self) -> EnvsFile:
@@ -126,8 +151,9 @@ class EnvManager:
         # If we are required to create the virtual environment in the project directory,
         # create or recreate it if needed
         if self.use_in_project_venv():
-            create = False
             venv = self.in_project_venv
+            # A (redirect) file has to be replaced with a virtual environment.
+            create = venv.is_file()
             if venv.is_dir():
                 # We need to check if the patch version is correct
                 _venv = VirtualEnv(venv)
@@ -182,11 +208,13 @@ class EnvManager:
             "patch": python_instance.patch_version.to_string(),
         }
         self.envs_file.write(envs)
+        self._write_redirect_file(venv, explicit=True)
 
         return self.get(reload=True)
 
     def deactivate(self) -> None:
         venv_path = self._poetry.config.virtualenvs_path
+        self.remove_own_redirect_file()
 
         if self.envs_file.exists() and (
             minor := self.envs_file.remove_section(self.base_env_name)
@@ -210,23 +238,21 @@ class EnvManager:
             if env:
                 python_minor = env["minor"]
 
-        # Check if we are inside a virtualenv or not
-        # Conda sets CONDA_PREFIX in its envs, see
-        # https://github.com/conda/conda/issues/2764
-        env_prefix = os.environ.get("VIRTUAL_ENV", os.environ.get("CONDA_PREFIX"))
-        conda_env_name = os.environ.get("CONDA_DEFAULT_ENV")
-        # It's probably not a good idea to pollute Conda's global "base" env, since
-        # most users have it activated all the time.
-        # Treat an empty env_prefix as if no virtualenv is active, since conda
-        # can leave CONDA_PREFIX set to an empty string after deactivation.
-        in_venv = bool(env_prefix) and conda_env_name != "base"
+        active_venv = self._get_active_venv()
 
-        if not in_venv or env is not None:
+        if active_venv is None or env is not None:
             # Checking if a local virtualenv exists
             if self.in_project_venv_exists():
                 venv = self.in_project_venv
 
                 return VirtualEnv(venv)
+
+            # If Poetry must not update the redirect file, "env use" would not have
+            # any effect unless the explicitly activated venv takes precedence.
+            if (env is None or self._may_write_redirect_file()) and (
+                foreign_venv := self.get_foreign_venv()
+            ):
+                return foreign_venv
 
             create_venv = self._poetry.config.get("virtualenvs.create", True)
 
@@ -254,8 +280,167 @@ class EnvManager:
 
             return VirtualEnv(venv)
 
-        assert env_prefix
-        return VirtualEnv(Path(env_prefix))
+        return VirtualEnv(active_venv)
+
+    @staticmethod
+    def _get_active_venv() -> Path | None:
+        """
+        Return the path of the virtualenv we are inside of, if any.
+        """
+        # Conda sets CONDA_PREFIX in its envs, see
+        # https://github.com/conda/conda/issues/2764
+        env_prefix = os.environ.get("VIRTUAL_ENV", os.environ.get("CONDA_PREFIX"))
+        conda_env_name = os.environ.get("CONDA_DEFAULT_ENV")
+        # It's probably not a good idea to pollute Conda's global "base" env, since
+        # most users have it activated all the time.
+        # Treat an empty env_prefix as if no virtualenv is active, since conda
+        # can leave CONDA_PREFIX set to an empty string after deactivation.
+        if env_prefix and conda_env_name != "base":
+            return Path(env_prefix)
+        return None
+
+    def _classify_redirect_file(self) -> tuple[RedirectKind, Path | None, str]:
+        """
+        Return the kind of the (existing) redirect file, its target and,
+        if Poetry does not use the file as intended, the reason.
+        """
+        try:
+            target = self.redirect_file.read()
+        except InvalidRedirectFileError as e:
+            return RedirectKind.INVALID, None, str(e)
+
+        if self._is_own_venv(target):
+            return RedirectKind.OWN, target, ""
+
+        file = self.redirect_file.path
+        if re.fullmatch(
+            r".+-[\w-]{8}-py\d+\.\d+", target.name, re.ASCII
+        ) and os.path.realpath(target.parent) == os.path.realpath(
+            self._poetry.config.virtualenvs_path
+        ):
+            return (
+                RedirectKind.STALE,
+                target,
+                (
+                    f"{file} points to the virtual environment of another project"
+                    f" ({target})"
+                ),
+            )
+
+        # Without a pyvenv.cfg, the target may be a system environment.
+        if not (target / "pyvenv.cfg").is_file() or not VirtualEnv(target).is_sane():
+            return (
+                RedirectKind.INVALID,
+                target,
+                f"{file} does not point to a valid virtual environment ({target})",
+            )
+
+        return RedirectKind.FOREIGN, target, ""
+
+    def _is_own_venv(self, path: Path) -> bool:
+        return self.check_env_is_for_current_project(
+            path.name, f"{self.base_env_name}-py"
+        )
+
+    def get_foreign_venv(self) -> VirtualEnv | None:
+        """
+        Return the virtualenv a .venv redirect file points to
+        if the virtualenv is not managed by Poetry.
+
+        Such a virtualenv can be used but must not be recreated or removed.
+        """
+        if (
+            self._poetry.config.get("virtualenvs.in-project") is False
+            or not self.redirect_file.exists()
+        ):
+            return None
+
+        kind, target, reason = self._classify_redirect_file()
+        if kind is RedirectKind.FOREIGN:
+            assert target is not None
+            return VirtualEnv(target)
+
+        if reason and not self._redirect_warning_shown:
+            self._redirect_warning_shown = True
+            self._io.write_error_line(f"<warning>{reason}. Ignoring it.</warning>")
+
+        return None
+
+    def _may_write_redirect_file(self) -> bool:
+        config = self._poetry.config
+        return bool(
+            config.get("virtualenvs.write-redirect-file", True)
+            # The user wants to have a directory.
+            and not config.get("virtualenvs.in-project")
+        )
+
+    def _write_redirect_file(self, venv: Path, explicit: bool = False) -> None:
+        """
+        Let .venv point to one of Poetry's virtualenvs so that other tools can find it.
+
+        :param explicit: Whether the user explicitly asked for this virtualenv.
+            If not, files that have not been created by Poetry are not overwritten.
+        """
+        if not self._may_write_redirect_file() or self.in_project_venv.is_dir():
+            return
+
+        if (
+            not explicit
+            and self.redirect_file.exists()
+            and self._classify_redirect_file()[0]
+            not in {RedirectKind.OWN, RedirectKind.STALE}
+        ):
+            return
+
+        try:
+            self.redirect_file.write(get_real_windows_path(venv) if WINDOWS else venv)
+        except (OSError, ValueError) as e:
+            # The file is only a convenience for other tools, e.g. it cannot be written
+            # if the project directory is read-only.
+            if explicit or self._io.is_very_verbose():
+                self._io.write_error_line(
+                    f"<warning>Could not write {self.redirect_file.path}: {e}</warning>"
+                )
+
+    def _write_redirect_file_for_default_venv(self, venv: Path) -> None:
+        """
+        Write the redirect file if the given virtualenv is the one that Poetry uses
+        by default, i.e. not just because it is currently activated.
+        """
+        if (
+            not self._is_own_venv(venv)
+            or venv.parent != self._poetry.config.virtualenvs_path
+        ):
+            return
+
+        if self._get_active_venv() is not None and not (
+            self.envs_file.exists() and self.base_env_name in self.envs_file.read()
+        ):
+            return
+
+        self._write_redirect_file(venv)
+
+    def remove_own_redirect_file(self, venv: Path | None = None) -> None:
+        """
+        Remove the redirect file if it points to one of Poetry's virtualenvs
+        for this project (or to the given one).
+        """
+        path = self.redirect_file.path
+        if not self.redirect_file.exists() or path.is_symlink():
+            return
+
+        kind, target, _ = self._classify_redirect_file()
+        if kind is not RedirectKind.OWN:
+            return
+
+        assert target is not None
+        if venv is None or target.name == venv.name:
+            try:
+                path.unlink()
+            except OSError as e:
+                self._io.write_error_line(
+                    f"<warning>Could not remove {path}: {e}</warning>"
+                )
 
     def list(self, name: str | None = None) -> builtins.list[VirtualEnv]:
         if name is None:
@@ -305,6 +490,7 @@ class EnvManager:
                         self.envs_file.remove_section(self.base_env_name, venv_minor)
 
                     self.remove_venv(venv.path)
+                    self.remove_own_redirect_file(venv.path)
 
                     return venv
 
@@ -349,6 +535,7 @@ class EnvManager:
             self.envs_file.remove_section(self.base_env_name, minor)
 
         self.remove_venv(venv_path)
+        self.remove_own_redirect_file(venv_path)
 
         return VirtualEnv(venv_path, venv_path)
 
@@ -400,6 +587,8 @@ class EnvManager:
                         " virtualenv creation is disabled."
                     ),
                 )
+            if create_venv:
+                self._write_redirect_file_for_default_venv(env.path)
             return env
 
         in_project_venv = self.use_in_project_venv()
@@ -507,6 +696,9 @@ class EnvManager:
                 flags=self._poetry.config.get("virtualenvs.options"),
                 prompt=venv_prompt,
             )
+
+        if not in_project_venv:
+            self._write_redirect_file_for_default_venv(venv)
 
         # venv detection:
         # stdlib venv may symlink sys.executable, so we can't use realpath.

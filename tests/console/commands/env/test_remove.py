@@ -6,7 +6,9 @@ import pytest
 
 from poetry.core.constraints.version import Version
 
+from poetry.utils.env import EnvManager
 from tests.console.commands.env.helpers import check_output_wrapper
+from tests.console.commands.env.helpers import create_fake_venv
 
 
 if TYPE_CHECKING:
@@ -15,6 +17,7 @@ if TYPE_CHECKING:
     from cleo.testers.command_tester import CommandTester
     from pytest_mock import MockerFixture
 
+    from tests.helpers import PoetryTestApplication
     from tests.types import CommandTesterFactory
 
 
@@ -166,3 +169,28 @@ def test_remove_in_project_all(
 
     expected = f"Deleted virtualenv: {venvs_in_project_dir}\n"
     assert tester.io.fetch_output() == expected
+
+
+@pytest.mark.parametrize("target", ["own", "foreign"])
+@pytest.mark.parametrize("in_project", [None, True])
+def test_remove_all_with_redirect_file(
+    tester: CommandTester,
+    app: PoetryTestApplication,
+    venvs_in_cache_dirs: list[str],
+    venv_cache: Path,
+    target: str,
+    in_project: bool | None,
+) -> None:
+    app.poetry.config.merge({"virtualenvs": {"in-project": in_project}})
+    redirect_file = EnvManager(app.poetry).redirect_file
+    # inside the project so that it could be mistaken for an in-project venv
+    foreign_venv = app.poetry.file.path.parent / ".tox" / "dev"
+    create_fake_venv(foreign_venv)
+    redirect_file.write(
+        foreign_venv if target == "foreign" else venv_cache / venvs_in_cache_dirs[0]
+    )
+
+    tester.execute("--all")
+
+    assert foreign_venv.is_dir()
+    assert redirect_file.exists() is (target == "foreign")

@@ -9,6 +9,8 @@ from typing import Any
 
 from poetry.core.constraints.version import Version
 
+from poetry.utils._compat import WINDOWS
+
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -65,3 +67,10 @@ def check_output_wrapper(
         return "/prefix"
 
     return check_output
+
+
+def create_fake_venv(path: Path) -> None:
+    bin_dir = path / ("Scripts" if WINDOWS else "bin")
+    bin_dir.mkdir(parents=True)
+    (path / "pyvenv.cfg").touch()
+    (bin_dir / ("python.exe" if WINDOWS else "python")).touch()

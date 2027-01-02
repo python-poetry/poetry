@@ -6,6 +6,8 @@ import pytest
 import tomlrt
 
 from poetry.toml.file import TOMLFile
+from poetry.utils.env import EnvManager
+from tests.console.commands.env.helpers import create_fake_venv
 
 
 if TYPE_CHECKING:
@@ -15,6 +17,7 @@ if TYPE_CHECKING:
     from pytest_mock import MockerFixture
 
     from poetry.utils.env import MockEnv
+    from tests.helpers import PoetryTestApplication
     from tests.types import CommandTesterFactory
 
 
@@ -76,3 +79,26 @@ def test_in_project_venv_is_false(
     tester.execute()
     expected = ""
     assert tester.io.fetch_output() == expected
+
+
+@pytest.mark.parametrize("in_project", [None, False, True])
+def test_foreign_venv(
+    tester: CommandTester,
+    app: PoetryTestApplication,
+    venvs_in_cache_dirs: list[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    in_project: bool | None,
+) -> None:
+    monkeypatch.delenv("VIRTUAL_ENV", raising=False)
+    app.poetry.config.merge({"virtualenvs": {"in-project": in_project}})
+    foreign_venv = tmp_path / "foreign"
+    create_fake_venv(foreign_venv)
+    EnvManager(app.poetry).redirect_file.write(foreign_venv)
+
+    tester.execute()
+
+    expected = list(venvs_in_cache_dirs)
+    if in_project is not False:
+        expected.insert(0, "foreign (Activated)")
+    assert tester.io.fetch_output().splitlines() == expected

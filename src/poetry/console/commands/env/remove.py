@@ -48,7 +48,7 @@ class EnvRemoveCommand(Command):
         if not (pythons or remove_all_envs or is_in_project):
             self.line("No virtualenv provided.")
 
-        manager = EnvManager(self.poetry)
+        manager = EnvManager(self.poetry, io=self.io)
         # TODO: refactor env.py to allow removal with one loop
         for python in pythons:
             venv = manager.remove(python)
@@ -63,7 +63,9 @@ class EnvRemoveCommand(Command):
             # Since we remove all the virtualenvs, we can also remove the entry
             # in the envs file. (Strictly speaking, we should do this explicitly,
             # in case it points to a virtualenv that had been removed manually before.)
-            if remove_all_envs and manager.envs_file.exists():
-                manager.envs_file.remove_section(manager.base_env_name)
+            if remove_all_envs:
+                if manager.envs_file.exists():
+                    manager.envs_file.remove_section(manager.base_env_name)
+                manager.remove_own_redirect_file()
 
         return 0

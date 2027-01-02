@@ -79,6 +79,7 @@ virtualenvs.options.system-site-packages = false
 virtualenvs.path = {venv_path}  # {config_cache_dir / "virtualenvs"}
 virtualenvs.prompt = "{{project_name}}-py{{python_version}}"
 virtualenvs.use-poetry-python = false
+virtualenvs.write-redirect-file = true
 """
 
     assert tester.io.fetch_output() == expected
@@ -118,6 +119,7 @@ virtualenvs.options.system-site-packages = false
 virtualenvs.path = {venv_path}  # {config_cache_dir / "virtualenvs"}
 virtualenvs.prompt = "{{project_name}}-py{{python_version}}"
 virtualenvs.use-poetry-python = false
+virtualenvs.write-redirect-file = true
 """
 
     assert config.set_config_source.call_count == 0  # type: ignore[attr-defined]
@@ -199,6 +201,7 @@ virtualenvs.options.system-site-packages = false
 virtualenvs.path = {venv_path}  # {config_cache_dir / "virtualenvs"}
 virtualenvs.prompt = "{{project_name}}-py{{python_version}}"
 virtualenvs.use-poetry-python = false
+virtualenvs.write-redirect-file = true
 """
     assert config.set_config_source.call_count == 0  # type: ignore[attr-defined]
     assert tester.io.fetch_output() == expected
@@ -237,6 +240,7 @@ virtualenvs.options.system-site-packages = false
 virtualenvs.path = {venv_path}  # {config_cache_dir / "virtualenvs"}
 virtualenvs.prompt = "{{project_name}}-py{{python_version}}"
 virtualenvs.use-poetry-python = false
+virtualenvs.write-redirect-file = true
 """
     assert config.set_config_source.call_count == 0  # type: ignore[attr-defined]
     assert tester.io.fetch_output() == expected
@@ -422,6 +426,7 @@ virtualenvs.options.system-site-packages = false
 virtualenvs.path = {venv_path}  # {config_cache_dir / "virtualenvs"}
 virtualenvs.prompt = "{{project_name}}-py{{python_version}}"
 virtualenvs.use-poetry-python = false
+virtualenvs.write-redirect-file = true
 """
 
     assert config.set_config_source.call_count == 1  # type: ignore[attr-defined]
@@ -470,6 +475,7 @@ virtualenvs.options.system-site-packages = false
 virtualenvs.path = {venv_path}  # {config_cache_dir / "virtualenvs"}
 virtualenvs.prompt = "{{project_name}}-py{{python_version}}"
 virtualenvs.use-poetry-python = false
+virtualenvs.write-redirect-file = true
 """
 
     assert tester.io.fetch_output() == expected
