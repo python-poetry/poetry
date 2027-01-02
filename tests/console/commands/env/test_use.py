@@ -31,8 +31,7 @@ if TYPE_CHECKING:
 
 @pytest.fixture(autouse=True)
 def setup(mocker: MockerFixture) -> None:
-    if "VIRTUAL_ENV" in os.environ:
-        del os.environ["VIRTUAL_ENV"]
+    """Override the console-wide setup fixture, which mocks EnvManager.create_venv."""
 
 
 @pytest.fixture(autouse=True)
