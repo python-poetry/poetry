@@ -100,8 +100,6 @@ class CheckCommand(Command):
 
     def _validate_dependencies_source(self, config: dict[str, Any]) -> list[str]:
         """Check dependencies's source are valid"""
-        sources = {repository.name for repository in self.poetry.pool.all_repositories}
-
         dependency_declarations: list[
             dict[str, str | dict[str, str] | list[dict[str, str]]]
         ] = []
@@ -126,7 +124,8 @@ class CheckCommand(Command):
 
         return [
             f'Invalid source "{source}" referenced in dependencies.'
-            for source in sorted(all_referenced_sources - sources)
+            for source in sorted(all_referenced_sources)
+            if not self.poetry.pool.has_repository(source)
         ]
 
     def handle(self) -> int:
