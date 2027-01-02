@@ -194,3 +194,20 @@ def test_remove_all_with_redirect_file(
 
     assert foreign_venv.is_dir()
     assert redirect_file.exists() is (target == "foreign")
+
+
+def test_remove_all_removes_redirect_file_before_venvs(
+    tester: CommandTester,
+    app: PoetryTestApplication,
+    venvs_in_cache_dirs: list[str],
+    venv_cache: Path,
+    mocker: MockerFixture,
+) -> None:
+    redirect_file = EnvManager(app.poetry).redirect_file
+    redirect_file.write(venv_cache / venvs_in_cache_dirs[0])
+    mocker.patch.object(EnvManager, "remove_venv", side_effect=PermissionError("nope"))
+
+    with pytest.raises(PermissionError):
+        tester.execute("--all")
+
+    assert not redirect_file.exists()

@@ -388,3 +388,21 @@ def test_remove_removes_matching_redirect_file_only(
 
     manager.remove(own_venv.name)
     assert not redirect.path.exists()
+
+
+@pytest.mark.parametrize("by_name", [False, True])
+def test_remove_removes_redirect_file_before_venv(
+    manager: EnvManager,
+    own_venv: Path,
+    redirect: RedirectFile,
+    mocker: MockerFixture,
+    by_name: bool,
+) -> None:
+    manager.create_venv()
+    assert redirect.exists()
+    mocker.patch.object(EnvManager, "remove_venv", side_effect=PermissionError("nope"))
+
+    with pytest.raises(PermissionError):
+        manager.remove(own_venv.name if by_name else MINOR)
+
+    assert not redirect.path.exists()

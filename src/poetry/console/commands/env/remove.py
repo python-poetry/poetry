@@ -53,6 +53,10 @@ class EnvRemoveCommand(Command):
         for python in pythons:
             venv = manager.remove(python)
             self.line(f"Deleted virtualenv: <comment>{venv.path}</comment>")
+        if remove_all_envs:
+            # Do this first so that the file does not point to a removed virtualenv
+            # if removing one of the virtualenvs fails.
+            manager.remove_own_redirect_file()
         if remove_all_envs or is_in_project:
             for venv in manager.list():
                 if not is_in_project or is_relative_to(
@@ -63,9 +67,7 @@ class EnvRemoveCommand(Command):
             # Since we remove all the virtualenvs, we can also remove the entry
             # in the envs file. (Strictly speaking, we should do this explicitly,
             # in case it points to a virtualenv that had been removed manually before.)
-            if remove_all_envs:
-                if manager.envs_file.exists():
-                    manager.envs_file.remove_section(manager.base_env_name)
-                manager.remove_own_redirect_file()
+            if remove_all_envs and manager.envs_file.exists():
+                manager.envs_file.remove_section(manager.base_env_name)
 
         return 0

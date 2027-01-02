@@ -501,8 +501,8 @@ class EnvManager:
                         venv_minor = ".".join(str(v) for v in venv.version_info[:2])
                         self.envs_file.remove_section(self.base_env_name, venv_minor)
 
-                    self.remove_venv(venv.path)
                     self.remove_own_redirect_file(venv.path)
+                    self.remove_venv(venv.path)
 
                     return venv
 
@@ -546,8 +546,8 @@ class EnvManager:
         if self.envs_file.exists():
             self.envs_file.remove_section(self.base_env_name, minor)
 
-        self.remove_venv(venv_path)
         self.remove_own_redirect_file(venv_path)
+        self.remove_venv(venv_path)
 
         return VirtualEnv(venv_path, venv_path)
 
