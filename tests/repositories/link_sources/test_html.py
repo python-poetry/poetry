@@ -59,6 +59,13 @@ def test_root_page_package_names(root_page: SimpleRepositoryHTMLRootPage) -> Non
             Link("https://example.org/demo-0.1.whl", yanked="<reason>"),
         ),
         (
+            'data-yanked="See https://example.org/issues?id=42&amp;regression=1"',
+            Link(
+                "https://example.org/demo-0.1.whl",
+                yanked="See https://example.org/issues?id=42&regression=1",
+            ),
+        ),
+        (
             'data-requires-python="&gt;=3.7" data-yanked',
             Link(
                 "https://example.org/demo-0.1.whl", requires_python=">=3.7", yanked=True
