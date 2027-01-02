@@ -65,6 +65,19 @@ def test_package_filter_policy_normalizes_and_matches_packages() -> None:
 
 
 @pytest.mark.parametrize(
+    ("policy", "expected"),
+    [
+        (True, frozenset({":all:"})),
+        (False, frozenset({":none:"})),
+    ],
+)
+def test_package_filter_policy_normalizes_boolean_values(
+    policy: bool, expected: frozenset[str]
+) -> None:
+    assert PackageFilterPolicy(policy).packages == expected
+
+
+@pytest.mark.parametrize(
     ("name", "value"),
     [
         ("installer.parallel", True),
