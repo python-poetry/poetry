@@ -422,8 +422,36 @@ def test_install_non_existing_package_fail(
     package_a = get_package("A", "1.0")
     repo.add_package(package_a)
 
-    with pytest.raises(SolverProblemError):
+    with pytest.raises(SolverProblemError) as exc:
         solver.solve()
+
+    assert str(exc.value) == str(exc.value.error)
+
+
+def test_solver_reports_marker_of_failing_override(
+    solver: Solver, repo: Repository, package: ProjectPackage
+) -> None:
+    package.add_dependency(get_dependency("pandas", "1.4.1"))
+    package.add_dependency(get_dependency("numpy", "1.19.5"))
+
+    pandas = get_package("pandas", "1.4.1")
+    for marker, version in (
+        ('platform_machine != "arm64"', ">=1.18.5"),
+        ('platform_machine == "arm64"', ">=1.20.0"),
+    ):
+        pandas.add_dependency(
+            get_dependency("numpy", {"version": version, "markers": marker})
+        )
+    repo.add_package(pandas)
+    repo.add_package(get_package("numpy", "1.19.5"))
+    repo.add_package(get_package("numpy", "1.20.0"))
+
+    with pytest.raises(SolverProblemError) as exc:
+        solver.solve()
+
+    header = 'Dependency resolution failed for platform_machine == "arm64":'
+    assert str(exc.value) == f"{header}\n\n{exc.value.error}"
+    assert "numpy (>=1.20.0)" in str(exc.value.error)
 
 
 def test_install_unpublished_package_fails(
