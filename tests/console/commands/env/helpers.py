@@ -35,7 +35,9 @@ def check_output_wrapper(
                             version.major,
                             version.minor,
                             version.patch,
-                        ]
+                        ],
+                        "platform_python_implementation": "CPython",
+                        "free_threading": False,
                     },
                     "paths": {},
                 }

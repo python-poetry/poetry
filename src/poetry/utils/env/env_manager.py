@@ -122,24 +122,14 @@ class EnvManager:
         if python_instance is None:
             raise PythonVersionNotFoundError(python)
 
-        create = False
         # If we are required to create the virtual environment in the project directory,
         # create or recreate it if needed
         if self.use_in_project_venv():
-            create = False
             venv = self.in_project_venv
-            if venv.is_dir():
-                _venv = VirtualEnv(venv)
-                if not _venv.is_sane():
-                    # We cannot (and do not need to) determine the Python version.
-                    create = True
-                else:
-                    # We need to check if the patch version is correct
-                    current_patch = ".".join(str(v) for v in _venv.version_info[:3])
-
-                    if python_instance.patch_version.to_string() != current_patch:
-                        create = True
-
+            create = not (
+                venv.is_dir()
+                and self._venv_matches_python(VirtualEnv(venv), python_instance)
+            )
             self.create_venv(python=python_instance, force=create)
 
             return self.get(reload=True)
@@ -147,42 +137,26 @@ class EnvManager:
         envs: dict[str, Any] = {}
         if self.envs_file.exists():
             envs = self.envs_file.read()
-            current_env = envs.get(self.base_env_name)
-            if current_env is not None:
-                current_minor = current_env["minor"]
-                current_patch = current_env["patch"]
-
-                if (
-                    current_minor == python_instance.minor_version.to_string()
-                    and current_patch != python_instance.patch_version.to_string()
-                ):
-                    # We need to recreate
-                    create = True
 
         venv = (
             venv_path
             / f"{self.base_env_name}-py{python_instance.minor_version.to_string()}"
         )
 
+        if not self._poetry.package.python_constraint.allows(
+            python_instance.patch_version
+        ):
+            raise NoCompatiblePythonVersionFoundError(
+                self._poetry.package.python_versions,
+                python_instance.patch_version.to_string(),
+            )
+
         # Create if needed
-        if not venv.exists() or create:
-            in_venv = bool(os.environ.get("VIRTUAL_ENV"))
-            if in_venv or not venv.exists():
-                create = True
-
-            if venv.exists():
-                _venv = VirtualEnv(venv)
-                if not _venv.is_sane():
-                    # We cannot (and do not need to) determine the Python version.
-                    create = True
-                else:
-                    # We need to check if the patch version is correct
-                    current_patch = ".".join(str(v) for v in _venv.version_info[:3])
-
-                    if python_instance.patch_version.to_string() != current_patch:
-                        create = True
-
-            self.create_venv(python=python_instance, force=create)
+        if not (
+            venv.is_dir()
+            and self._venv_matches_python(VirtualEnv(venv), python_instance)
+        ):
+            self.create_venv(python=python_instance, force=True)
 
         # Activate
         envs[self.base_env_name] = {
@@ -192,6 +166,18 @@ class EnvManager:
         self.envs_file.write(envs)
 
         return self.get(reload=True)
+
+    @staticmethod
+    def _venv_matches_python(venv: VirtualEnv, python: Python) -> bool:
+        if not venv.is_sane():
+            return False
+
+        current_patch = ".".join(str(v) for v in venv.version_info[:3])
+        return (
+            current_patch == python.patch_version.to_string()
+            and venv.python_implementation.lower() == python.implementation
+            and venv.marker_env["free_threading"] == python.free_threaded
+        )
 
     def deactivate(self) -> None:
         venv_path = self._poetry.config.virtualenvs_path
