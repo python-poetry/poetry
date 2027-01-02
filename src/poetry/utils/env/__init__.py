@@ -25,7 +25,7 @@ from poetry.utils.env.virtual_env import VirtualEnv
 
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Generator
 
     from cleo.io.io import IO
 
@@ -36,7 +36,7 @@ if TYPE_CHECKING:
 def ephemeral_environment(
     executable: Path | None = None,
     flags: dict[str, str | bool] | None = None,
-) -> Iterator[VirtualEnv]:
+) -> Generator[VirtualEnv]:
     with TemporaryDirectory(ignore_cleanup_errors=True) as tmp_dir:
         # TODO: cache PEP 517 build environment corresponding to each project venv
         venv_dir = Path(tmp_dir) / ".venv"
@@ -51,7 +51,7 @@ def ephemeral_environment(
 @contextmanager
 def build_environment(
     poetry: Poetry, env: Env | None = None, io: IO | None = None
-) -> Iterator[Env]:
+) -> Generator[Env]:
     """
     If a build script is specified for the project, there could be additional build
     time dependencies, eg: cython, setuptools etc. In these cases, we create an

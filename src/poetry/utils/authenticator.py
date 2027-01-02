@@ -244,12 +244,8 @@ class Authenticator:
             prepared_request.url, proxies, stream, verify, cert
         )
 
-        # Send the request.
-        send_kwargs = {
-            "timeout": kwargs.get("timeout", REQUESTS_TIMEOUT),
-            "allow_redirects": kwargs.get("allow_redirects", True),
-        }
-        send_kwargs.update(settings)
+        timeout = kwargs.get("timeout", REQUESTS_TIMEOUT)
+        allow_redirects = kwargs.get("allow_redirects", True)
 
         attempt = 0
         resp = None
@@ -257,7 +253,13 @@ class Authenticator:
         while True:
             is_last_attempt = attempt >= 5
             try:
-                resp = session.send(prepared_request, **send_kwargs)
+                # Send the request.
+                resp = session.send(
+                    prepared_request,
+                    timeout=timeout,
+                    allow_redirects=allow_redirects,
+                    **settings,
+                )
             except (requests.exceptions.ConnectionError, OSError) as e:
                 if is_last_attempt:
                     parsed_url = urllib.parse.urlsplit(url)

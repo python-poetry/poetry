@@ -25,6 +25,7 @@ from poetry.puzzle.provider import get_override_marker
 
 if TYPE_CHECKING:
     from collections.abc import Collection
+    from collections.abc import Generator
     from collections.abc import Iterator
     from collections.abc import Sequence
     from typing import Self
@@ -78,7 +79,7 @@ class Solver:
         return self._provider
 
     @contextmanager
-    def use_environment(self, env: Env) -> Iterator[None]:
+    def use_environment(self, env: Env) -> Generator[None]:
         with self.provider.use_environment(env):
             yield
 
@@ -134,7 +135,7 @@ class Solver:
         )
 
     @contextmanager
-    def _progress(self) -> Iterator[None]:
+    def _progress(self) -> Generator[None]:
         if not self._io.output.is_decorated() or self._provider.is_debugging():
             self._io.write_line("Resolving dependencies...")
             yield
@@ -179,14 +180,11 @@ class Solver:
 
         try:
             result = resolve_version(self._package, self._provider)
-
-            packages = result.packages
+            return self._aggregate_solved_packages(result.packages)
         except OverrideNeededError as e:
             return self._solve_in_compatibility_mode(e.overrides)
         except SolveFailureError as e:
             raise SolverProblemError(e)
-
-        return self._aggregate_solved_packages(packages)
 
     def _aggregate_solved_packages(
         self, packages: list[Package]
@@ -196,6 +194,9 @@ class Solver:
         )
         results = dict(aggregate_package_nodes(nodes) for nodes in combined_nodes)
         calculate_markers(results, markers)
+        for package, details in results.items():
+            if not package.is_root():
+                self._provider.check_python_support(package, details.markers.values())
 
         # Merging feature packages with base packages
         solved_packages = {}

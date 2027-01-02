@@ -132,7 +132,7 @@ class FileCache(Generic[T]):
         shutil.rmtree(self.path)
 
     def remember(
-        self, key: str, callback: T | Callable[[], T], minutes: int | None = None
+        self, key: str, callback: Callable[[], T], minutes: int | None = None
     ) -> T:
         """
         Get an item from the cache, or use a default from callback.
@@ -143,7 +143,7 @@ class FileCache(Generic[T]):
         """
         value = self.get(key)
         if value is None:
-            value = callback() if callable(callback) else callback
+            value = callback()
             self.put(key, value, minutes)
         return value
 

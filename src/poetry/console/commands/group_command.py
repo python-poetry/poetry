@@ -12,6 +12,9 @@ from poetry.console.exceptions import GroupNotFoundError
 
 
 if TYPE_CHECKING:
+    from collections.abc import Collection
+    from collections.abc import Mapping
+
     from cleo.io.inputs.option import Option
     from poetry.core.packages.project_package import ProjectPackage
 
@@ -73,7 +76,7 @@ class GroupCommand(Command):
 
     @property
     def activated_groups(self) -> set[NormalizedName]:
-        groups = {}
+        groups: dict[str, Collection[str]] = {}
 
         for key in ("with", "without", "only"):
             groups[key] = {
@@ -114,7 +117,9 @@ class GroupCommand(Command):
             list(self.activated_groups), only=True
         )
 
-    def _validate_group_options(self, group_options: dict[str, set[str]]) -> None:
+    def _validate_group_options(
+        self, group_options: Mapping[str, Collection[str]]
+    ) -> None:
         """
         Raises an error if it detects that a group is not part of pyproject.toml
         """

@@ -71,7 +71,7 @@ class Term:
 
         if other.is_positive():
             if self.is_positive():
-                if not self._compatible_dependency(other.dependency):
+                if not self.is_compatible_with(other.dependency):
                     return SetRelation.DISJOINT
 
                 # foo ^1.5.0 is a subset of foo ^1.0.0
@@ -84,7 +84,7 @@ class Term:
 
                 return SetRelation.OVERLAPPING
             else:
-                if not self._compatible_dependency(other.dependency):
+                if not self.is_compatible_with(other.dependency):
                     return SetRelation.OVERLAPPING
 
                 # not foo ^1.0.0 is disjoint with foo ^1.5.0
@@ -96,7 +96,7 @@ class Term:
                 return SetRelation.OVERLAPPING
         else:
             if self.is_positive():
-                if not self._compatible_dependency(other.dependency):
+                if not self.is_compatible_with(other.dependency):
                     return SetRelation.SUBSET
 
                 # foo ^2.0.0 is a subset of not foo ^1.0.0
@@ -116,7 +116,7 @@ class Term:
                 # foo ^1.0.0 overlaps not foo ^1.5.0
                 return SetRelation.OVERLAPPING
             else:
-                if not self._compatible_dependency(other.dependency):
+                if not self.is_compatible_with(other.dependency):
                     return SetRelation.OVERLAPPING
 
                 # not foo ^1.0.0 is a subset of not foo ^1.5.0
@@ -135,7 +135,7 @@ class Term:
         if self.dependency.complete_name != other.dependency.complete_name:
             raise ValueError(f"{other} should refer to {self.dependency.complete_name}")
 
-        if self._compatible_dependency(other.dependency):
+        if self.is_compatible_with(other.dependency):
             if self.is_positive() != other.is_positive():
                 # foo ^1.0.0 ∩ not foo ^1.5.0 → foo >=1.0.0 <1.5.0
                 positive = self if self.is_positive() else other
@@ -166,7 +166,7 @@ class Term:
         """
         return self.intersect(other.inverse)
 
-    def _compatible_dependency(self, other: Dependency) -> bool:
+    def is_compatible_with(self, other: Dependency) -> bool:
         return (
             self.dependency.is_root
             or other.is_root

@@ -21,7 +21,7 @@ from poetry.utils.env.script_strings import GET_SYS_PATH
 
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Generator
 
     from packaging.tags import Tag
 
@@ -154,7 +154,7 @@ class VirtualEnv(Env):
         return super().execute(bin, *args, **kwargs)
 
     @contextmanager
-    def temp_environ(self) -> Iterator[None]:
+    def temp_environ(self) -> Generator[None]:
         environ = dict(os.environ)
         try:
             yield

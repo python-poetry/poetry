@@ -26,6 +26,7 @@ from requests.status_codes import codes
 
 
 if TYPE_CHECKING:
+    from collections.abc import Generator
     from collections.abc import Iterable
     from collections.abc import Iterator
     from types import TracebackType
@@ -454,7 +455,7 @@ class LazyFileOverHTTP(ReadOnlyIOWrapper):
             yield from response.iter_content(CONTENT_CHUNK_SIZE)
 
     @contextmanager
-    def _stay(self) -> Iterator[None]:
+    def _stay(self) -> Generator[None]:
         """Return a context manager keeping the position.
 
         At the end of the block, seek back to original position.

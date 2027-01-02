@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import os
-
 from typing import TYPE_CHECKING
 
 import pytest
@@ -59,7 +57,6 @@ def venvs_in_cache_dirs(
 
 @pytest.fixture
 def venvs_in_project_dir(app: PoetryTestApplication) -> Iterator[Path]:
-    os.environ.pop("VIRTUAL_ENV", None)
     venv_dir = app.poetry.file.path.parent.joinpath(".venv")
     venv_dir.mkdir(exist_ok=True)
     app.poetry.config.merge({"virtualenvs": {"in-project": True}})
@@ -73,7 +70,6 @@ def venvs_in_project_dir(app: PoetryTestApplication) -> Iterator[Path]:
 
 @pytest.fixture
 def venvs_in_project_dir_none(app: PoetryTestApplication) -> Iterator[Path]:
-    os.environ.pop("VIRTUAL_ENV", None)
     venv_dir = app.poetry.file.path.parent.joinpath(".venv")
     venv_dir.mkdir(exist_ok=True)
     app.poetry.config.merge({"virtualenvs": {"in-project": None}})
@@ -86,7 +82,6 @@ def venvs_in_project_dir_none(app: PoetryTestApplication) -> Iterator[Path]:
 
 @pytest.fixture
 def venvs_in_project_dir_false(app: PoetryTestApplication) -> Iterator[Path]:
-    os.environ.pop("VIRTUAL_ENV", None)
     venv_dir = app.poetry.file.path.parent.joinpath(".venv")
     venv_dir.mkdir(exist_ok=True)
     app.poetry.config.merge({"virtualenvs": {"in-project": False}})

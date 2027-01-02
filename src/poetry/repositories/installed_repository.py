@@ -22,6 +22,8 @@ from poetry.utils.env import VirtualEnv
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
+    from packaging.utils import NormalizedName
+
     from poetry.utils.env import Env
 
 logger = logging.getLogger(__name__)
@@ -247,8 +249,8 @@ class InstalledRepository(Repository):
         from poetry.core.packages.dependency import Dependency
 
         repo = cls()
-        seen = set()
-        skipped = set()
+        seen: set[NormalizedName] = set()
+        skipped: set[Path] = set()
 
         base_env = (
             env.parent_env
