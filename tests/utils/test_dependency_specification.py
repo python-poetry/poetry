@@ -132,6 +132,26 @@ if TYPE_CHECKING:
             ({"name": "name", "url": "http://foo.com"},),
         ),
         (
+            "demo @ git+https://github.com/demo/demo.git@1.0.0",
+            (
+                {
+                    "name": "demo",
+                    "git": "https://github.com/demo/demo.git",
+                    "rev": "1.0.0",
+                },
+            ),
+        ),
+        (
+            "demo @ git+https://github.com/demo/demo.git@1abc123",
+            (
+                {
+                    "name": "demo",
+                    "git": "https://github.com/demo/demo.git",
+                    "rev": "1abc123",
+                },
+            ),
+        ),
+        (
             "name [fred,bar] @ http://foo.com ; python_version=='2.7'",
             (
                 {
