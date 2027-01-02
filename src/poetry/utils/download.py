@@ -69,6 +69,7 @@ class Downloader:
         dest: Path,
         session: Authenticator | Session | None = None,
         max_retries: int = 0,
+        repository_name: str | None = None,
     ):
         self._dest = dest
         self._max_retries = max_retries
@@ -76,6 +77,7 @@ class Downloader:
             session = get_default_authenticator()
         self._session = session
         self._url = url
+        self._repository_name = repository_name
         self._response = self._get()
 
     @cached_property
@@ -95,9 +97,18 @@ class Downloader:
         if start > 0:
             headers["Range"] = f"bytes={start}-"
 
-        response = self._session.get(
-            self._url, stream=True, headers=headers, timeout=REQUESTS_TIMEOUT
-        )
+        if isinstance(self._session, Authenticator) and self._repository_name:
+            response = self._session.get(
+                self._url,
+                stream=True,
+                headers=headers,
+                timeout=REQUESTS_TIMEOUT,
+                repository_name=self._repository_name,
+            )
+        else:
+            response = self._session.get(
+                self._url, stream=True, headers=headers, timeout=REQUESTS_TIMEOUT
+            )
         try:
             response.raise_for_status()
             return response

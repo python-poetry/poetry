@@ -31,6 +31,7 @@ from poetry.installation.operations import Install
 from poetry.installation.operations import Uninstall
 from poetry.installation.operations import Update
 from poetry.installation.wheel_installer import WheelInstaller
+from poetry.repositories.legacy_repository import LegacyRepository
 from poetry.repositories.repository_pool import RepositoryPool
 from poetry.utils.cache import ArtifactCache
 from poetry.utils.env import MockEnv
@@ -171,6 +172,41 @@ def executor(
     env: MockEnv, pool: RepositoryPool, config: Config, io: BufferedIO
 ) -> Executor:
     return Executor(env, pool, config, io)
+
+
+def test_executor_uses_credentials_of_pool_repositories_for_downloads(
+    env: MockEnv, config: Config, io: BufferedIO
+) -> None:
+    # Sources declared in pyproject.toml are not in the "repositories" config
+    # section. When two sources share a host and path, use the credentials for
+    # the package's originating repository rather than the first path match.
+    config.merge(
+        {
+            "http-basic": {
+                "pypistore": {"username": "aws", "password": "first-secret"},
+                "private": {"username": "aws", "password": "second-secret"},
+            }
+        }
+    )
+    pool = RepositoryPool()
+    pool.add_repository(
+        LegacyRepository("pypistore", "https://foo.bar/pypi/simple/", config=config)
+    )
+    pool.add_repository(
+        LegacyRepository("private", "https://foo.bar/pypi/simple/", config=config)
+    )
+    executor = Executor(env, pool, config, io)
+
+    package = Package(
+        "py4j", "0.10.9.7", source_type="legacy", source_reference="private"
+    )
+    credential = executor._authenticator.get_credentials_for_url(
+        "https://foo.bar/pypi/files/py4j-0.10.9.7-py2.py3-none-any.whl",
+        repository_name=package.source_reference,
+    )
+
+    assert credential.username == "aws"
+    assert credential.password == "second-secret"
 
 
 @pytest.fixture
