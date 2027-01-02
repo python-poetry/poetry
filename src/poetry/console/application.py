@@ -383,16 +383,24 @@ class Application(BaseApplication):
         original_input = cast("ArgvInput", io.input)
         tokens: list[str] = original_input._tokens
 
-        parser = argparse.ArgumentParser(add_help=False)
+        # Abbreviations and parse errors are left to cleo, which reports them.
+        parser = argparse.ArgumentParser(
+            add_help=False, allow_abbrev=False, exit_on_error=False
+        )
 
         for option in self.definition.options:
+            # Shortcuts with variants (-v|vv|vvv) are left in place for cleo.
+            shortcut = option.shortcut
             parser.add_argument(
                 f"--{option.name}",
-                *([f"-{option.shortcut}"] if option.shortcut else []),
+                *([f"-{shortcut}"] if shortcut and "|" not in shortcut else []),
                 action="store_true" if option.is_flag() else "store",
             )
 
-        args, remaining_args = parser.parse_known_args(tokens)
+        try:
+            args, remaining_args = parser.parse_known_args(tokens)
+        except argparse.ArgumentError:
+            return
 
         tokens = []
         for option in self.definition.options:
