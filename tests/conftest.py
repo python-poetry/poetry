@@ -358,7 +358,12 @@ def isolate_environ() -> Iterator[None]:
     """Ensure the environment is isolated from user configuration."""
     with isolated_environment():
         for var in os.environ:
-            if var.startswith("POETRY_") or var in {"PYTHONPATH", "VIRTUAL_ENV"}:
+            if var.startswith("POETRY_") or var in {
+                "CONDA_DEFAULT_ENV",
+                "CONDA_PREFIX",
+                "PYTHONPATH",
+                "VIRTUAL_ENV",
+            }:
                 del os.environ[var]
 
         yield

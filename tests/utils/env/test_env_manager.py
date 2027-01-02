@@ -99,7 +99,6 @@ def check_output_wrapper(
 
 @pytest.fixture
 def in_project_venv_dir(poetry: Poetry) -> Iterator[Path]:
-    os.environ.pop("VIRTUAL_ENV", None)
     venv_dir = poetry.file.path.parent.joinpath(".venv")
     venv_dir.mkdir()
     try:
@@ -185,9 +184,6 @@ def test_activate_activates_non_existing_virtualenv_no_envs_file(
     venv_flags_default: dict[str, bool],
     mocked_python_register: MockedPythonRegister,
 ) -> None:
-    if "VIRTUAL_ENV" in os.environ:
-        del os.environ["VIRTUAL_ENV"]
-
     config.merge({"virtualenvs": {"path": str(tmp_path)}})
 
     mocked_python_register("3.7.1")
@@ -222,9 +218,6 @@ def test_activate_fails_when_python_cannot_be_found(
     venv_name: str,
     mocked_python_register: MockedPythonRegister,
 ) -> None:
-    if "VIRTUAL_ENV" in os.environ:
-        del os.environ["VIRTUAL_ENV"]
-
     os.mkdir(tmp_path / f"{venv_name}-py3.7")
 
     config.merge({"virtualenvs": {"path": str(tmp_path)}})
@@ -247,9 +240,6 @@ def test_activate_activates_existing_virtualenv_no_envs_file(
     venv_name: str,
     mocked_python_register: MockedPythonRegister,
 ) -> None:
-    if "VIRTUAL_ENV" in os.environ:
-        del os.environ["VIRTUAL_ENV"]
-
     os.mkdir(tmp_path / f"{venv_name}-py3.7")
 
     config.merge({"virtualenvs": {"path": str(tmp_path)}})
@@ -280,9 +270,6 @@ def test_activate_activates_same_virtualenv_with_envs_file(
     venv_name: str,
     mocked_python_register: MockedPythonRegister,
 ) -> None:
-    if "VIRTUAL_ENV" in os.environ:
-        del os.environ["VIRTUAL_ENV"]
-
     envs_file = TOMLFile(tmp_path / "envs.toml")
     doc = tomlrt.Document()
     doc[venv_name] = {"minor": "3.7", "patch": "3.7.1"}
@@ -318,9 +305,6 @@ def test_activate_activates_different_virtualenv_with_envs_file(
     venv_flags_default: dict[str, bool],
     mocked_python_register: MockedPythonRegister,
 ) -> None:
-    if "VIRTUAL_ENV" in os.environ:
-        del os.environ["VIRTUAL_ENV"]
-
     envs_file = TOMLFile(tmp_path / "envs.toml")
     doc = tomlrt.Document()
     doc[venv_name] = {"minor": "3.7", "patch": "3.7.1"}
@@ -363,9 +347,6 @@ def test_activate_activates_recreates_for_different_patch(
     venv_flags_default: dict[str, bool],
     mocked_python_register: MockedPythonRegister,
 ) -> None:
-    if "VIRTUAL_ENV" in os.environ:
-        del os.environ["VIRTUAL_ENV"]
-
     envs_file = TOMLFile(tmp_path / "envs.toml")
     doc = tomlrt.Document()
     doc[venv_name] = {"minor": "3.7", "patch": "3.7.0"}
@@ -412,9 +393,6 @@ def test_activate_does_not_recreate_when_switching_minor(
     venv_name: str,
     mocked_python_register: MockedPythonRegister,
 ) -> None:
-    if "VIRTUAL_ENV" in os.environ:
-        del os.environ["VIRTUAL_ENV"]
-
     envs_file = TOMLFile(tmp_path / "envs.toml")
     doc = tomlrt.Document()
     doc[venv_name] = {"minor": "3.7", "patch": "3.7.0"}
@@ -459,9 +437,6 @@ def test_activate_with_in_project_setting_does_not_fail_if_no_venvs_dir(
     venv_flags_default: dict[str, bool],
     mocked_python_register: MockedPythonRegister,
 ) -> None:
-    if "VIRTUAL_ENV" in os.environ:
-        del os.environ["VIRTUAL_ENV"]
-
     config.merge(
         {
             "virtualenvs": {
@@ -497,9 +472,6 @@ def test_activate_with_in_project_setting_if_venv_is_file(
     venv_flags_default: dict[str, bool],
     mocked_python_register: MockedPythonRegister,
 ) -> None:
-    if "VIRTUAL_ENV" in os.environ:
-        del os.environ["VIRTUAL_ENV"]
-
     config.merge(
         {
             "virtualenvs": {
@@ -601,8 +573,6 @@ def test_deactivate_non_activated_but_existing(
     venv_name: str,
 ) -> None:
     config.config["virtualenvs"]["use-poetry-python"] = True
-    if "VIRTUAL_ENV" in os.environ:
-        del os.environ["VIRTUAL_ENV"]
 
     python = ".".join(str(c) for c in sys.version_info[:2])
     (tmp_path / f"{venv_name}-py{python}").mkdir()
@@ -624,8 +594,6 @@ def test_deactivate_activated(
     venv_name: str,
 ) -> None:
     config.config["virtualenvs"]["use-poetry-python"] = True
-    if "VIRTUAL_ENV" in os.environ:
-        del os.environ["VIRTUAL_ENV"]
 
     version = Version.from_parts(*sys.version_info[:3])
     other_version = Version.parse("3.4") if version.major == 2 else version.next_minor()
@@ -758,8 +726,6 @@ def test_get_ignores_empty_env_prefix(
 
     See: https://github.com/python-poetry/poetry/issues/10770
     """
-    os.environ.pop("VIRTUAL_ENV", None)
-    os.environ.pop("CONDA_PREFIX", None)
     os.environ[env_var] = ""
     mocker.patch(
         "poetry.utils.env.virtual_env.VirtualEnv.__init__",
@@ -1068,8 +1034,6 @@ def test_create_venv_tries_to_find_a_compatible_python_executable_using_generic_
     mocked_python_register: MockedPythonRegister,
 ) -> None:
     config.config["virtualenvs"]["use-poetry-python"] = True
-    if "VIRTUAL_ENV" in os.environ:
-        del os.environ["VIRTUAL_ENV"]
 
     poetry.package.python_versions = "^3.6"
 
@@ -1097,9 +1061,6 @@ def test_create_venv_finds_no_python_executable(
     config_virtualenvs_path: Path,
     venv_name: str,
 ) -> None:
-    if "VIRTUAL_ENV" in os.environ:
-        del os.environ["VIRTUAL_ENV"]
-
     poetry.package.python_versions = "^999"
 
     with pytest.raises(NoCompatiblePythonVersionFoundError) as e:
@@ -1125,8 +1086,6 @@ def test_create_venv_tries_to_find_a_compatible_python_executable_using_specific
     mocked_python_register: MockedPythonRegister,
 ) -> None:
     config.config["virtualenvs"]["use-poetry-python"] = True
-    if "VIRTUAL_ENV" in os.environ:
-        del os.environ["VIRTUAL_ENV"]
 
     poetry.package.python_versions = "^3.6"
 
@@ -1157,8 +1116,6 @@ def test_create_venv_fails_if_no_compatible_python_version_could_be_found(
     manager: EnvManager, poetry: Poetry, config: Config, mocker: MockerFixture
 ) -> None:
     config.config["virtualenvs"]["use-poetry-python"] = True
-    if "VIRTUAL_ENV" in os.environ:
-        del os.environ["VIRTUAL_ENV"]
 
     poetry.package.python_versions = "^4.8"
 
@@ -1203,8 +1160,6 @@ def test_create_venv_does_not_try_to_find_compatible_versions_with_executable(
     use_poetry_python: bool,
 ) -> None:
     config.config["virtualenvs"]["use-poetry-python"] = use_poetry_python
-    if "VIRTUAL_ENV" in os.environ:
-        del os.environ["VIRTUAL_ENV"]
 
     poetry.package.python_versions = "^4.8"
 
@@ -1236,8 +1191,6 @@ def test_create_venv_uses_patch_version_to_detect_compatibility(
     mocked_python_register: MockedPythonRegister,
 ) -> None:
     config.config["virtualenvs"]["use-poetry-python"] = True
-    if "VIRTUAL_ENV" in os.environ:
-        del os.environ["VIRTUAL_ENV"]
 
     version = Version.from_parts(*sys.version_info[:3])
     poetry.package.python_versions = "^" + ".".join(
@@ -1276,9 +1229,6 @@ def test_create_venv_uses_patch_version_to_detect_compatibility_with_executable(
     venv_flags_default: dict[str, bool],
     mocked_python_register: MockedPythonRegister,
 ) -> None:
-    if "VIRTUAL_ENV" in os.environ:
-        del os.environ["VIRTUAL_ENV"]
-
     version = Version.from_parts(*sys.version_info[:3])
     assert version.minor is not None
     poetry.package.python_versions = "~3.6.0"
@@ -1304,9 +1254,6 @@ def test_create_venv_uses_patch_version_to_detect_compatibility_with_executable(
 def test_create_venv_fails_if_current_python_version_is_not_supported(
     manager: EnvManager, poetry: Poetry
 ) -> None:
-    if "VIRTUAL_ENV" in os.environ:
-        del os.environ["VIRTUAL_ENV"]
-
     manager.create_venv()
 
     current_version = Version.parse(".".join(str(c) for c in sys.version_info[:3]))
@@ -1338,8 +1285,6 @@ def test_create_venv_fails_if_current_python_version_is_not_supported_no_venv_cr
 ) -> None:
     config.config["virtualenvs"]["create"] = False
     config.config["virtualenvs"]["use-poetry-python"] = use_poetry_python
-    if "VIRTUAL_ENV" in os.environ:
-        del os.environ["VIRTUAL_ENV"]
 
     current_version = Version.parse(".".join(str(c) for c in sys.version_info[:3]))
     assert current_version.minor is not None
@@ -1371,8 +1316,6 @@ def test_create_venv_project_name_empty_sets_correct_prompt(
     mocked_python_register: MockedPythonRegister,
 ) -> None:
     config.config["virtualenvs"]["use-poetry-python"] = True
-    if "VIRTUAL_ENV" in os.environ:
-        del os.environ["VIRTUAL_ENV"]
 
     poetry = project_factory("no", source=fixture_dir("no_name_project"))
     manager = EnvManager(poetry)
@@ -1412,9 +1355,6 @@ def test_create_venv_accepts_fallback_version_w_nonzero_patchlevel(
     venv_name: str,
     mocked_python_register: MockedPythonRegister,
 ) -> None:
-    if "VIRTUAL_ENV" in os.environ:
-        del os.environ["VIRTUAL_ENV"]
-
     poetry.package.python_versions = "~3.5.1"
 
     def mock_check_output(cmd: str, *args: Any, **kwargs: Any) -> str:
@@ -1467,9 +1407,6 @@ def test_create_venv_does_not_keep_inconsistent_envs_entry(
     mocked_python_register: MockedPythonRegister,
     with_no_active_python: MagicMock,
 ) -> None:
-    if "VIRTUAL_ENV" in os.environ:
-        del os.environ["VIRTUAL_ENV"]
-
     # There is an entry in the envs.toml file but the venv does not exist
     envs_file = TOMLFile(tmp_path / "envs.toml")
     doc = tomlrt.Document()
