@@ -236,11 +236,6 @@ class EnvManager:
 
                 return VirtualEnv(venv)
 
-            create_venv = self._poetry.config.get("virtualenvs.create", True)
-
-            if not create_venv:
-                return self.get_system_env()
-
             venv_path = self._poetry.config.virtualenvs_path
 
             if python_minor is None:
@@ -395,9 +390,14 @@ class EnvManager:
         if not create_venv and env.is_venv() and not env.is_sane():
             # Without its own Python, commands would silently use
             # another Python from PATH.
-            if env.path == self.in_project_venv:
+            if (
+                env.path == self.in_project_venv
+                or self.check_env_is_for_current_project(
+                    env.path.name, self.base_env_name
+                )
+            ):
                 # Deactivating is not sufficient because Poetry uses
-                # an in-project environment even if it is not activated.
+                # the project's environment even if it is not activated.
                 solution = (
                     "Remove the environment (and deactivate it if it is activated)"
                 )

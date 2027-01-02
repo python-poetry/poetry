@@ -668,8 +668,63 @@ def test_get_prefers_explicitly_activated_virtualenvs_over_env_var(
     assert env.base == Path(sys.base_prefix)
 
 
+@pytest.mark.parametrize("method", ["get", "create_venv"])
+@pytest.mark.parametrize("in_envs_file", [True, False])
+@pytest.mark.parametrize("venv_exists", [True, False])
+def test_existing_venv_is_used_if_creation_is_disabled(
+    tmp_path: Path,
+    manager: EnvManager,
+    config: Config,
+    mocker: MockerFixture,
+    mocked_python_register: MockedPythonRegister,
+    venv_name: str,
+    venv_exists: bool,
+    in_envs_file: bool,
+    method: str,
+) -> None:
+    config.merge({"virtualenvs": {"path": str(tmp_path), "create": False}})
+
+    # If there is an entry in envs.toml, it takes precedence over the preferred Python.
+    preferred_python = mocked_python_register("3.7.1", make_system=True)
+    mocker.patch(
+        "poetry.utils.env.python.Python.get_preferred_python",
+        return_value=preferred_python,
+    )
+    minor = "3.6" if in_envs_file else "3.7"
+    if in_envs_file:
+        doc = tomlrt.Document()
+        doc[venv_name] = {"minor": minor, "patch": f"{minor}.1"}
+        TOMLFile(tmp_path / "envs.toml").write(doc)
+
+    venv = tmp_path / f"{venv_name}-py{minor}"
+    if venv_exists:
+        venv.mkdir()
+    mocker.patch(
+        "subprocess.check_output",
+        side_effect=check_output_wrapper(Version.parse("3.7.1")),
+    )
+    mocker.patch("poetry.utils.env.VirtualEnv.is_sane", return_value=True)
+    build_venv_mock = mocker.patch("poetry.utils.env.EnvManager.build_venv")
+
+    env = getattr(manager, method)()
+
+    if venv_exists:
+        assert env.path == venv
+    else:
+        assert env.path == manager.get_system_env().path
+        assert not venv.exists()
+    build_venv_mock.assert_not_called()
+
+
 @pytest.mark.parametrize(
-    "location", ["in-project", "in-project-activated", "activated"]
+    "location",
+    [
+        "cache",
+        "cache-activated",
+        "in-project",
+        "in-project-activated",
+        "activated",
+    ],
 )
 def test_create_venv_fails_if_venv_is_broken_and_creation_is_disabled(
     tmp_path: Path,
@@ -677,11 +732,17 @@ def test_create_venv_fails_if_venv_is_broken_and_creation_is_disabled(
     poetry: Poetry,
     config: Config,
     mocker: MockerFixture,
+    venv_name: str,
     location: str,
 ) -> None:
     config.merge({"virtualenvs": {"path": str(tmp_path), "create": False}})
 
-    if location.startswith("in-project"):
+    if location.startswith("cache"):
+        venv = tmp_path / f"{venv_name}-py3.7"
+        doc = tomlrt.Document()
+        doc[venv_name] = {"minor": "3.7", "patch": "3.7.1"}
+        TOMLFile(tmp_path / "envs.toml").write(doc)
+    elif location.startswith("in-project"):
         venv = poetry.file.path.parent / ".venv"
     else:
         venv = tmp_path / "activated"
@@ -698,7 +759,7 @@ def test_create_venv_fails_if_venv_is_broken_and_creation_is_disabled(
 
     solution = (
         "Remove the environment (and deactivate it if it is activated)"
-        if location.startswith("in-project")
+        if location != "activated"
         else "Deactivate the environment"
     )
     assert str(e.value) == (
