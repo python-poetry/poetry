@@ -30,7 +30,15 @@ def root_page() -> SimpleRepositoryRootPage:
     class TestRootPage(SimpleRepositoryRootPage):
         @cached_property
         def package_names(self) -> list[str]:
-            return ["poetry", "poetry-core", "requests", "urllib3"]
+            return [
+                "poetry",
+                "poetry-core",
+                "requests",
+                "urllib3",
+                "My_Package",
+                "Django",
+                "django",
+            ]
 
     return TestRootPage()
 
@@ -125,6 +133,13 @@ def test_links_for_version(
         (["requests", "urllib3"], ["requests", "urllib3"]),
         ("lib", ["urllib3"]),
         ("nonexistent", []),
+        # names differing only in case or separator should match, and the
+        # name as listed by the repository is returned
+        ("POETRY", ["poetry", "poetry-core"]),
+        ("my-package", ["My_Package"]),
+        (["REQUESTS", "My.Package"], ["requests", "My_Package"]),
+        # alias listings of the same project are returned only once
+        ("DJANGO", ["Django"]),
     ],
 )
 def test_root_page_search(
