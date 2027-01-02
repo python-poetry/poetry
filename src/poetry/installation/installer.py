@@ -219,6 +219,7 @@ class Installer:
         reresolve = self._config.get("installer.re-resolve", False)
         solved_packages: dict[Package, TransitivePackageInfo] = {}
         lockfile_repo = LockfileRepository()
+        dry_run = " (dry run)" if self.is_dry_run() else ""
 
         if self._update:
             if not self._lock and self._locker.is_locked():
@@ -235,7 +236,7 @@ class Installer:
                 if extra not in self._package.extras:
                     raise ValueError(f"Extra [{extra}] is not specified.")
 
-            self._io.write_line("<info>Updating dependencies</>")
+            self._io.write_line(f"<info>Updating dependencies{dry_run}</>")
             locked = _without_directories(locked_repository.packages)
             solver = Solver(
                 self._package,
@@ -262,7 +263,9 @@ class Installer:
                     lockfile_repo.add_package(package)
 
         else:
-            self._io.write_line("<info>Installing dependencies from lock file</>")
+            self._io.write_line(
+                f"<info>Installing dependencies from lock file{dry_run}</>"
+            )
 
             if not self._locker.is_fresh():
                 raise ValueError(

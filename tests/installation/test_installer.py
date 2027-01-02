@@ -216,6 +216,27 @@ def test_run_no_dependencies(installer: Installer, locker: Locker) -> None:
     assert locker.written_data == expected
 
 
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize("update", [False, True])
+def test_run_output_marks_dry_run(
+    installer: Installer, locker: Locker, dry_run: bool, update: bool
+) -> None:
+    locker.locked().mock_lock_data(fixture("no-dependencies"))
+    io = BufferedIO()
+    installer._io = io
+    installer.dry_run(dry_run).update(update)
+
+    assert installer.run() == 0
+
+    expected = (
+        "Updating dependencies" if update else "Installing dependencies from lock file"
+    )
+    if dry_run:
+        expected += " (dry run)"
+        assert locker._written_data is None
+    assert io.fetch_output().splitlines()[0] == expected
+
+
 def test_not_fresh_lock(installer: Installer, locker: Locker) -> None:
     locker.locked().fresh(False)
     with pytest.raises(
