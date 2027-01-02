@@ -13,6 +13,7 @@ import pytest
 import responses
 
 from requests.exceptions import ChunkedEncodingError
+from requests.exceptions import HTTPError
 
 from poetry.utils.download import Downloader
 from poetry.utils.download import HTTPRangeRequestSupportedError
@@ -44,6 +45,25 @@ def test_download_file(
     expect_sha_256 = "9fa123ad707a5c6c944743bf3e11a0e80d86cb518d3cf25320866ca3ef43e2ad"
     assert get_file_hash(dest) == expect_sha_256
     assert http.calls[-1].request.headers["Accept-Encoding"] == "Identity"
+
+
+def test_download_file_logs_problem_details(
+    http: responses.RequestsMock, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    url = "https://example.org/demo.whl"
+    http.get(
+        url,
+        status=451,
+        content_type="application/problem+json",
+        json={"detail": "This release is too new."},
+    )
+
+    with pytest.raises(HTTPError, match="451"):
+        download_file(url, tmp_path / "demo.whl")
+
+    assert caplog.messages == [
+        "example.org returned HTTP 451: This release is too new."
+    ]
 
 
 def test_downloader_with_invalid_content_length(
