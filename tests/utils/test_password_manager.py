@@ -70,17 +70,21 @@ def test_get_http_auth(
         assert auth.username is auth.password is None
 
 
+@pytest.mark.parametrize("username", ["bar", ""])
 def test_delete_http_password(
-    config: Config, with_simple_keyring: None, dummy_keyring: DummyBackend
+    username: str,
+    config: Config,
+    with_simple_keyring: None,
+    poetry_keyring: PoetryKeyring,
 ) -> None:
-    dummy_keyring.set_password("poetry-repository-foo", "bar", "baz")
-    config.auth_config_source.add_property("http-basic.foo", {"username": "bar"})
+    poetry_keyring.set_password("foo", username, "baz")
+    config.auth_config_source.add_property("http-basic.foo", {"username": username})
     manager = PasswordManager(config)
 
     assert PoetryKeyring.is_available()
     manager.delete_http_password("foo")
 
-    assert dummy_keyring.get_password("poetry-repository-foo", "bar") is None
+    assert poetry_keyring.get_password("foo", username) is None
     assert config.get("http-basic.foo") is None
 
 
@@ -164,11 +168,12 @@ def test_get_http_auth_with_unavailable_backend(
         assert auth.username is auth.password is None
 
 
+@pytest.mark.parametrize("username", ["bar", ""])
 def test_delete_http_password_with_unavailable_backend(
-    config: Config, with_fail_keyring: None
+    username: str, config: Config, with_fail_keyring: None
 ) -> None:
     config.auth_config_source.add_property(
-        "http-basic.foo", {"username": "bar", "password": "baz"}
+        "http-basic.foo", {"username": username, "password": "baz"}
     )
     manager = PasswordManager(config)
 
