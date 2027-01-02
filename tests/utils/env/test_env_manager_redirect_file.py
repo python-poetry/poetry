@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+from poetry.console.exceptions import PoetryConsoleError
 from poetry.factory import Factory
 from poetry.utils._compat import WINDOWS
 from poetry.utils.env import EnvManager
@@ -334,6 +335,33 @@ def test_write_error_is_not_fatal(
     assert env.path == own_venv
     assert not redirect.path.exists()
     assert ("Could not write" in io.fetch_error()) is explicit
+
+
+@pytest.mark.parametrize("in_project", [None, False])
+def test_activate_fails_if_foreign_redirect_file_cannot_be_overwritten(
+    manager: EnvManager,
+    config: Config,
+    own_venv: Path,
+    foreign_venv: Path,
+    redirect: RedirectFile,
+    mocker: MockerFixture,
+    in_project: bool | None,
+) -> None:
+    config.merge({"virtualenvs": {"in-project": in_project}})
+    redirect.write(foreign_venv)
+    mocker.patch.object(RedirectFile, "write", side_effect=PermissionError("nope"))
+
+    if in_project is False:
+        # The redirect file is ignored so that activation is effective nevertheless.
+        assert manager.activate("python").path == own_venv
+        assert manager.envs_file.exists()
+    else:
+        with pytest.raises(PoetryConsoleError, match="takes precedence"):
+            manager.activate("python")
+        assert not manager.envs_file.exists()
+        assert manager.get(reload=True).path == foreign_venv
+
+    assert redirect.read() == foreign_venv
 
 
 def test_deactivate_removes_own_redirect_file(

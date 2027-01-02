@@ -203,12 +203,14 @@ class EnvManager:
             self.create_venv(python=python_instance, force=create)
 
         # Activate
+        # Write the redirect file first because this fails if the virtual environment
+        # cannot be activated.
+        self._write_redirect_file(venv, explicit=True)
         envs[self.base_env_name] = {
             "minor": python_instance.minor_version.to_string(),
             "patch": python_instance.patch_version.to_string(),
         }
         self.envs_file.write(envs)
-        self._write_redirect_file(venv, explicit=True)
 
         return self.get(reload=True)
 
@@ -380,6 +382,9 @@ class EnvManager:
 
         :param explicit: Whether the user explicitly asked for this virtualenv.
             If not, files that have not been created by Poetry are not overwritten.
+
+        :raises PoetryConsoleError: if the user explicitly asked for this virtualenv
+            but the file cannot be overwritten and still selects another virtualenv
         """
         if not self._may_write_redirect_file() or self.in_project_venv.is_dir():
             return
@@ -395,8 +400,15 @@ class EnvManager:
         try:
             self.redirect_file.write(get_real_windows_path(venv) if WINDOWS else venv)
         except (OSError, ValueError) as e:
-            # The file is only a convenience for other tools, e.g. it cannot be written
-            # if the project directory is read-only.
+            if explicit and (foreign_venv := self.get_foreign_venv()):
+                raise PoetryConsoleError(
+                    f"Could not write {self.redirect_file.path}: {e}\n"
+                    "The file still points to another virtual environment"
+                    f" ({foreign_venv.path}), which takes precedence.\n"
+                    "Remove the file and try again."
+                ) from e
+            # Otherwise, the file is only a convenience for other tools. For example,
+            # it cannot be written if the project directory is read-only.
             if explicit or self._io.is_very_verbose():
                 self._io.write_error_line(
                     f"<warning>Could not write {self.redirect_file.path}: {e}</warning>"
