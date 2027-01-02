@@ -18,6 +18,7 @@ from poetry.core.packages.dependency import Dependency
 from poetry.core.packages.utils.link import Link
 
 from poetry.factory import Factory
+from poetry.inspection.info import PackageInfo
 from poetry.repositories.exceptions import PackageNotFoundError
 from poetry.repositories.exceptions import RepositoryError
 from poetry.repositories.legacy_repository import LegacyRepository
@@ -780,3 +781,56 @@ def test_authenticator_with_implicit_repository_configuration(
 
     basic_auth = base64.b64encode(b"foo:bar").decode()
     assert request.headers["Authorization"] == f"Basic {basic_auth}"
+
+
+@pytest.mark.parametrize(
+    "metadata_name, metadata_version",
+    [
+        ("docutils", "0.21"),  # version does not match the advertised release
+        ("other-package", "0.15"),  # name does not match the requested package
+    ],
+)
+def test_links_to_data_rejects_mismatched_metadata(
+    legacy_repository: LegacyRepository,
+    mocker: MockerFixture,
+    metadata_name: str,
+    metadata_version: str,
+) -> None:
+    repo = legacy_repository
+    mocker.patch.object(
+        repo,
+        "_get_info_from_links",
+        return_value=PackageInfo(
+            name=metadata_name, version=metadata_version, summary="", requires_dist=[]
+        ),
+    )
+    link = Link(
+        "https://legacy.foo.bar/docutils-0.15-py3-none-any.whl#sha256=" + "a" * 64
+    )
+    data = PackageInfo(name="docutils", version="0.15", summary="", requires_dist=[])
+
+    with pytest.raises(PackageNotFoundError, match="does not match"):
+        repo._links_to_data([link], data)
+
+
+def test_links_to_data_accepts_matching_metadata(
+    legacy_repository: LegacyRepository,
+    mocker: MockerFixture,
+) -> None:
+    repo = legacy_repository
+    mocker.patch.object(
+        repo,
+        "_get_info_from_links",
+        return_value=PackageInfo(
+            name="Docutils", version="0.15.0", summary="", requires_dist=[]
+        ),
+    )
+    link = Link(
+        "https://legacy.foo.bar/docutils-0.15-py3-none-any.whl#sha256=" + "a" * 64
+    )
+    data = PackageInfo(name="docutils", version="0.15", summary="", requires_dist=[])
+
+    result = repo._links_to_data([link], data)
+
+    assert result["name"] == "docutils"
+    assert result["version"] == "0.15"
