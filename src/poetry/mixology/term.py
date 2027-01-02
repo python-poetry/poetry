@@ -88,7 +88,12 @@ class Term:
                     return SetRelation.OVERLAPPING
 
                 # not foo ^1.0.0 is disjoint with foo ^1.5.0
-                if self.constraint.allows_all(other_constraint):
+                # A positive NVR dependency is not a subset of a direct-origin
+                # dependency, because it can also be resolved from the index.
+                if self.constraint.allows_all(other_constraint) and (
+                    not self.dependency.is_direct_origin()
+                    or other.dependency.is_direct_origin()
+                ):
                     return SetRelation.DISJOINT
 
                 # not foo ^1.5.0 overlaps foo ^1.0.0
@@ -110,6 +115,13 @@ class Term:
                     # as overlapping so that markers are merged later
                     and self.dependency.transitive_marker
                     == other.dependency.transitive_marker
+                    # A positive NVR dependency is not disjoint with the negation
+                    # of a direct-origin dependency, because the latter only
+                    # excludes packages from that origin.
+                    and (
+                        self.dependency.is_direct_origin()
+                        or not other.dependency.is_direct_origin()
+                    )
                 ):
                     return SetRelation.DISJOINT
 
