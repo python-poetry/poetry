@@ -288,6 +288,17 @@ def test_unset_repository_with_periods_in_name(
     )
 
 
+def test_list_displays_settings_with_periods_in_name(tester: CommandTester) -> None:
+    tester.execute("repositories.my.repo https://bar.com/simple/")
+    tester.execute("certificates.my.repo.cert false")
+    tester.execute("--list")
+
+    output = tester.io.fetch_output().splitlines()
+
+    assert 'repositories.my.repo.url = "https://bar.com/simple/"' in output
+    assert "certificates.my.repo.cert = false" in output
+
+
 def test_unset_value_not_exists(tester: CommandTester) -> None:
     with pytest.raises(ValueError) as e:
         tester.execute("foobar --unset")
