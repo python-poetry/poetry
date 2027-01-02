@@ -502,6 +502,27 @@ class HTTPRepository(CachedRepository):
         # drop yanked files unless the entire release is yanked
         info = self._get_info_from_links(links, ignore_yanked=not data.yanked)
 
+        # The distribution metadata must agree with the package and version
+        # that the index advertised. Otherwise a renamed or mislabelled file
+        # would silently be locked (and installed) as a different release
+        # than the one it actually contains.
+        if info.name is not None and data.name is not None:
+            if canonicalize_name(info.name) != canonicalize_name(data.name):
+                raise PackageNotFoundError(
+                    f'Distribution metadata name "{info.name}" does not match'
+                    f' package name "{data.name}"'
+                )
+        if info.version is not None and data.version is not None:
+            try:
+                metadata_version = Version.parse(info.version)
+            except ValueError:
+                metadata_version = None
+            if metadata_version != Version.parse(data.version):
+                raise PackageNotFoundError(
+                    f'Distribution metadata version "{info.version}" does not'
+                    f' match version "{data.version}" of package "{data.name}"'
+                )
+
         data.summary = info.summary
         data.requires_dist = info.requires_dist
         data.requires_python = info.requires_python
