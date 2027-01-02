@@ -649,6 +649,8 @@ def test_config_installer_parallel(
         ("1", [":all:"]),
         ("false", [":none:"]),
         ("0", [":none:"]),
+        (" :all: ", [":all:"]),
+        (" :none: ", [":none:"]),
         ("pytest", ["pytest"]),
         ("PyTest", ["pytest"]),
         ("pytest,black", ["pytest", "black"]),
@@ -668,6 +670,22 @@ def test_config_installer_binary_filter_config(
 
     config = Config.create(reload=True)
     assert sorted(config.get(setting)) == sorted(expected)
+
+
+@pytest.mark.parametrize(
+    "setting",
+    [
+        "installer.no-binary",
+        "installer.only-binary",
+        "solver.min-release-age-exclude",
+    ],
+)
+@pytest.mark.parametrize("value", [":all:extra", ":none:extra", ":all::none:"])
+def test_config_rejects_malformed_reserved_package_filter_values(
+    tester: CommandTester, setting: str, value: str
+) -> None:
+    with pytest.raises(RuntimeError, match="is an invalid value"):
+        tester.execute(f"{setting} '{value}'")
 
 
 def test_config_solver_lazy_wheel(
