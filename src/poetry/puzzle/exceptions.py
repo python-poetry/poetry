@@ -4,10 +4,8 @@ from typing import TYPE_CHECKING
 
 
 if TYPE_CHECKING:
-    from poetry.core.packages.dependency import Dependency
-    from poetry.core.packages.package import Package
-
     from poetry.mixology.failure import SolveFailureError
+    from poetry.puzzle.provider import ResolutionBranch
 
 
 class SolverProblemError(Exception):
@@ -22,9 +20,5 @@ class SolverProblemError(Exception):
 
 
 class OverrideNeededError(Exception):
-    def __init__(self, *overrides: dict[Package, dict[str, Dependency]]) -> None:
-        self._overrides = overrides
-
-    @property
-    def overrides(self) -> tuple[dict[Package, dict[str, Dependency]], ...]:
-        return self._overrides
+    def __init__(self, *branches: ResolutionBranch) -> None:
+        self.branches = branches

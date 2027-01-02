@@ -275,7 +275,9 @@ lists all packages available."""
         from poetry.puzzle.solver import Solver
         from poetry.repositories.repository_pool import RepositoryPool
 
-        pool = RepositoryPool.from_packages(locked_packages, self.poetry.config)
+        pool = RepositoryPool.from_packages(
+            locked_packages, self.poetry.config, source_pool=self.poetry.pool
+        )
         solver = Solver(
             root,
             pool=pool,

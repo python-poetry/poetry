@@ -1,11 +1,8 @@
 from __future__ import annotations
 
 import collections
-import functools
-import itertools
 import time
 
-from enum import IntEnum
 from typing import TYPE_CHECKING
 
 from poetry.core.packages.dependency import Dependency
@@ -13,162 +10,21 @@ from poetry.core.packages.dependency import Dependency
 from poetry.mixology.failure import SolveFailureError
 from poetry.mixology.incompatibility import Incompatibility
 from poetry.mixology.incompatibility_cause import ConflictCauseError
-from poetry.mixology.incompatibility_cause import DependencyCauseError
-from poetry.mixology.incompatibility_cause import NoVersionsCauseError
 from poetry.mixology.incompatibility_cause import RootCauseError
 from poetry.mixology.partial_solution import PartialSolution
 from poetry.mixology.result import SolverResult
 from poetry.mixology.set_relation import SetRelation
-from poetry.mixology.term import Term
-from poetry.packages import PackageCollection
+from poetry.mixology.term import LabeledTerm
 
 
 if TYPE_CHECKING:
-    from poetry.core.constraints.version import VersionConstraint
-    from poetry.core.packages.package import Package
     from poetry.core.packages.project_package import ProjectPackage
-    from poetry.core.version.markers import BaseMarker
 
-    from poetry.packages import DependencyPackage
-    from poetry.puzzle.provider import Provider
+    from poetry.mixology.assignment import Candidate
+    from poetry.puzzle.resolution_model import ResolutionModel
 
 
 _conflict = object()
-
-
-def _effective_marker(dependency: Dependency) -> BaseMarker:
-    """
-    The marker describing when a dependency actually applies: its own marker
-    intersected with the marker of the package that required it (a dependency is
-    only reached when its requiring package applies).
-    """
-    return dependency.transitive_marker.without_extras().intersect(
-        dependency.marker.without_extras()
-    )
-
-
-class Preference(IntEnum):
-    """
-    Preference is one of the criteria for choosing which dependency to solve
-    first. A higher value means that there are "more options" to satisfy
-    a dependency. A lower value takes precedence.
-    """
-
-    DIRECT_ORIGIN = 0
-    NO_CHOICE = 1
-    USE_LATEST = 2
-    LOCKED = 3
-    DEFAULT = 4
-
-
-CompKey = tuple[Preference, int, bool, int]
-
-DependencyCacheKey = tuple[str, str | None, str | None, str | None, str | None]
-
-
-class DependencyCache:
-    """
-    A cache of the valid dependencies.
-
-    The key observation here is that during the search - except at backtracking
-    - once we have decided that a dependency is invalid, we never need check it
-    again.
-    """
-
-    def __init__(self, provider: Provider) -> None:
-        self._provider = provider
-
-        # self._cache maps a package name to a stack of cached package lists,
-        # ordered by the decision level which added them to the cache. This is
-        # done so that when backtracking we can maintain cache entries from
-        # previous decision levels, while clearing cache entries from only the
-        # rolled back levels.
-        #
-        # In order to maintain the integrity of the cache, `clear_level()`
-        # needs to be called in descending order as decision levels are
-        # backtracked so that the correct items can be popped from the stack.
-        self._cache: dict[DependencyCacheKey, list[list[DependencyPackage]]] = (
-            collections.defaultdict(list)
-        )
-        self._cached_dependencies_by_level: dict[int, list[DependencyCacheKey]] = (
-            collections.defaultdict(list)
-        )
-
-        self._search_for_cached = functools.lru_cache(maxsize=128)(self._search_for)
-
-    def _search_for(
-        self,
-        dependency: Dependency,
-        source_key: DependencyCacheKey,
-        constraint: VersionConstraint,
-    ) -> list[DependencyPackage]:
-        cache_entries = self._cache[source_key]
-        if cache_entries:
-            packages = [
-                p for p in cache_entries[-1] if constraint.allows(p.package.version)
-            ]
-        else:
-            packages = None
-
-        # provider.search_for() normally does not include pre-release packages
-        # (unless requested), but will include them if there are no other
-        # eligible package versions for a version constraint.
-        #
-        # Therefore, if the eligible versions have been filtered down to
-        # nothing, we need to call provider.search_for() again as it may return
-        # additional results this time.
-        if not packages:
-            packages = self._provider.search_for(dependency)
-
-        return packages
-
-    def search_for(
-        self,
-        dependency: Dependency,
-        decision_level: int,
-    ) -> list[DependencyPackage]:
-        # Check for a reusable direct origin before reading or writing the
-        # repository cache. Two requests with the same key can need different
-        # Python versions, and the direct origin may support only one of them.
-        if direct_origin := self._provider.get_reusable_direct_origin(dependency):
-            return PackageCollection(dependency, [direct_origin])
-
-        source_key = (
-            dependency.name,
-            dependency.source_type,
-            dependency.source_url,
-            dependency.source_reference,
-            dependency.source_subdirectory,
-        )
-
-        # We could always use dependency.without_features() here,
-        # but for performance reasons we only do it if necessary.
-        #
-        # The candidate cache is keyed by source. The LRU cache also needs
-        # the version constraint, since direct-origin dependencies compare
-        # equal regardless of their constraints.
-        packages = self._search_for_cached(
-            dependency.without_features() if dependency.features else dependency,
-            source_key,
-            dependency.constraint,
-        )
-        if not self._cache[source_key] or self._cache[source_key][-1] is not packages:
-            self._cache[source_key].append(packages)
-            self._cached_dependencies_by_level[decision_level].append(source_key)
-
-        if dependency.features and packages:
-            # Use the cached dependency so that a possible explicit source is set.
-            return PackageCollection(
-                packages[0].dependency.with_features(dependency.features), packages
-            )
-
-        return packages
-
-    def clear_level(self, level: int) -> None:
-        if level in self._cached_dependencies_by_level:
-            self._search_for_cached.cache_clear()
-            for source_key in self._cached_dependencies_by_level.pop(level):
-                self._cache[source_key].pop()
 
 
 class VersionSolver:
@@ -180,17 +36,16 @@ class VersionSolver:
     on how this solver works.
     """
 
-    def __init__(self, root: ProjectPackage, provider: Provider) -> None:
+    def __init__(self, root: ProjectPackage, model: ResolutionModel) -> None:
         self._root = root
-        self._provider = provider
-        self._dependency_cache = DependencyCache(provider)
+        self._model = model
         self._incompatibilities: dict[str, list[Incompatibility]] = {}
         self._contradicted_incompatibilities: set[Incompatibility] = set()
         self._contradicted_incompatibilities_by_level: dict[
             int, set[Incompatibility]
         ] = collections.defaultdict(set)
         self._solution = PartialSolution()
-        self._get_comp_key_cached = functools.cache(self._get_comp_key)
+        self._model.start(self._solution)
 
     @property
     def solution(self) -> PartialSolution:
@@ -206,16 +61,23 @@ class VersionSolver:
         root_dependency.is_root = True
 
         self._add_incompatibility(
-            Incompatibility([Term(root_dependency, False)], RootCauseError())
+            Incompatibility(
+                [LabeledTerm.from_dependency(root_dependency, False)], RootCauseError()
+            )
         )
 
         try:
-            next: str | None = self._root.name
-            while next is not None:
+            next: str = self._root.name
+            while True:
                 self._propagate(next)
-                next = self._choose_package_version()
-
-            return self._result()
+                step = self._model.next_step()
+                if step is None:
+                    return self._result()
+                if isinstance(step, Incompatibility):
+                    self._add_incompatibility(step)
+                    next = step.terms[0].term.variable
+                else:
+                    next = self._try_candidate(step)
         finally:
             self._log(
                 f"Version solving took {time.time() - start:.3f} seconds.\n"
@@ -235,7 +97,7 @@ class VersionSolver:
             # general incompatibilities as time goes on. If we look at those first,
             # we can derive stronger assignments sooner and more eagerly find
             # conflicts.
-            for incompatibility in reversed(self._incompatibilities[package]):
+            for incompatibility in reversed(self._incompatibilities.get(package, [])):
                 if incompatibility in self._contradicted_incompatibilities:
                     continue
 
@@ -284,9 +146,11 @@ class VersionSolver:
         # inconclusive for incompatibility and we can't deduce anything.
         unsatisfied = None
 
-        for term in incompatibility.terms:
-            relation = self._solution.relation(term)
+        for labeled_term in incompatibility.terms:
+            relation = self._solution.relation(labeled_term.term)
 
+            if relation == SetRelation.SUBSET:
+                continue
             if relation == SetRelation.DISJOINT:
                 # If term is already contradicted by _solution, then
                 # incompatibility is contradicted as well and there's nothing new we
@@ -296,16 +160,9 @@ class VersionSolver:
                     self._solution.decision_level
                 ].add(incompatibility)
                 return None
-            elif relation == SetRelation.OVERLAPPING:
-                # If more than one term is inconclusive, we can't deduce anything about
-                # incompatibility.
-                if unsatisfied is not None:
-                    return None
-
-                # If exactly one term in incompatibility is inconclusive, then it's
-                # almost satisfied and [term] is the unsatisfied term. We can add the
-                # inverse of the term to _solution.
-                unsatisfied = term
+            if unsatisfied is not None:
+                return None
+            unsatisfied = labeled_term
 
         # If *all* terms in incompatibility are satisfied by _solution, then
         # incompatibility is satisfied and we have a conflict.
@@ -317,15 +174,10 @@ class VersionSolver:
             self._solution.decision_level
         ].add(incompatibility)
 
-        adverb = "not " if unsatisfied.is_positive() else ""
-        self._log(f"derived: {adverb}{unsatisfied.dependency}")
-
-        self._solution.derive(
-            unsatisfied.dependency, not unsatisfied.is_positive(), incompatibility
-        )
-
-        complete_name: str = unsatisfied.dependency.complete_name
-        return complete_name
+        derived = unsatisfied.inverse
+        self._log(f"derived: {derived}")
+        self._solution.derive(derived, incompatibility)
+        return derived.term.variable
 
     def _resolve_conflict(self, incompatibility: Incompatibility) -> Incompatibility:
         """
@@ -368,17 +220,17 @@ class VersionSolver:
             # closer to the final conclusion that no solution exists.
             previous_satisfier_level = 1
 
-            for term in incompatibility.terms:
-                satisfier = self._solution.satisfier(term)
+            for labeled_term in incompatibility.terms:
+                satisfier = self._solution.satisfier(labeled_term.term)
 
                 if most_recent_satisfier is None:
-                    most_recent_term = term
+                    most_recent_term = labeled_term
                     most_recent_satisfier = satisfier
                 elif most_recent_satisfier.index < satisfier.index:
                     previous_satisfier_level = max(
                         previous_satisfier_level, most_recent_satisfier.decision_level
                     )
-                    most_recent_term = term
+                    most_recent_term = labeled_term
                     most_recent_satisfier = satisfier
                     difference = None
                 else:
@@ -386,11 +238,13 @@ class VersionSolver:
                         previous_satisfier_level, satisfier.decision_level
                     )
 
-                if most_recent_term == term:
+                if most_recent_term == labeled_term and satisfier.cause is not None:
                     # If most_recent_satisfier doesn't satisfy most_recent_term on its
                     # own, then the next-most-recent satisfier may be the one that
                     # satisfies the remainder.
-                    difference = most_recent_satisfier.difference(most_recent_term)
+                    difference = most_recent_satisfier.labeled_term.term.difference(
+                        labeled_term.term
+                    )
                     if difference is not None:
                         previous_satisfier_level = max(
                             previous_satisfier_level,
@@ -416,7 +270,7 @@ class VersionSolver:
                         self._contradicted_incompatibilities.difference_update(
                             self._contradicted_incompatibilities_by_level.pop(level),
                         )
-                    self._dependency_cache.clear_level(level)
+                    self._model.backtrack(level)
 
                 self._solution.backtrack(previous_satisfier_level)
                 if new_incompatibility:
@@ -431,12 +285,17 @@ class VersionSolver:
             # incompatibility) while also approximating the intuitive notion of the
             # "root cause" of the conflict.
             new_terms = [
-                term for term in incompatibility.terms if term != most_recent_term
+                labeled_term
+                for labeled_term in incompatibility.terms
+                if labeled_term != most_recent_term
             ]
 
-            for term in most_recent_satisfier.cause.terms:
-                if term.dependency != most_recent_satisfier.dependency:
-                    new_terms.append(term)
+            for labeled_term in most_recent_satisfier.cause.terms:
+                if (
+                    labeled_term.term.variable
+                    != most_recent_satisfier.labeled_term.term.variable
+                ):
+                    new_terms.append(labeled_term)
 
             # The most_recent_satisfier may not satisfy most_recent_term on its own
             # if there are a collection of constraints on most_recent_term that
@@ -452,9 +311,9 @@ class VersionSolver:
             # .. _algorithm documentation:
             # https://github.com/dart-lang/pub/tree/master/doc/solver.md#conflict-resolution
             if difference is not None:
-                inverse = difference.inverse
-                if inverse.dependency != most_recent_satisfier.dependency:
-                    new_terms.append(inverse)
+                new_terms.append(
+                    most_recent_satisfier.labeled_term.with_term(difference.inverse)
+                )
 
             incompatibility = Incompatibility(
                 new_terms,
@@ -465,283 +324,44 @@ class VersionSolver:
             partially = "" if difference is None else " partially"
             self._log(
                 f"! {most_recent_term} is{partially} satisfied by"
-                f" {most_recent_satisfier}"
+                f" {most_recent_satisfier.labeled_term}"
             )
             self._log(f'! which is caused by "{most_recent_satisfier.cause}"')
             self._log(f"! thus: {incompatibility}")
 
-        overrides = self._recover_from_marker_conflict(incompatibility)
-        if overrides is not None:
-            # Local import to avoid a circular import with poetry.puzzle.
-            from poetry.puzzle.exceptions import OverrideNeededError
-
-            raise OverrideNeededError(*overrides)
-
         raise SolveFailureError(incompatibility)
 
-    def _recover_from_marker_conflict(
-        self, incompatibility: Incompatibility
-    ) -> tuple[dict[Package, dict[str, Dependency]], ...] | None:
-        """
-        Inspect a resolution failure and attempt to recover from it.
-
-        The resolver may fail because a package is required at two incompatible
-        versions even though the two requirements apply under mutually exclusive
-        markers (e.g. one only on Windows, the other only on Linux). Such
-        requirements never actually conflict, but the resolver ignores markers
-        when comparing versions and so reports a conflict (see #5506).
-
-        This typically arises when the requirements come from different packages:
-        the provider only reconciles conflicting requirements that originate from
-        the *same* package, so this case is missed.
-
-        On finding such a pair, return overrides for two further resolution runs,
-        each restricted to one side of the markers so that only one of the
-        requirements applies per run. Otherwise return ``None``.
-
-        This runs only after a resolution has already failed, so it adds no
-        overhead to a resolution that succeeds.
-        """
-        # Collect the requirements behind the failure. Each is recorded as a pair
-        # of terms ``[Term(depending package, True), Term(required package,
-        # False)]``; the negative term is the requirement, and its marker says
-        # when it applies.
-        requirements: dict[str, list[Dependency]] = collections.defaultdict(list)
-        for incompat in incompatibility.external_incompatibilities:
-            if not isinstance(incompat.cause, DependencyCauseError):
-                continue
-            for term in incompat.terms:
-                if not term.is_positive():
-                    requirements[term.dependency.name].append(term.dependency)
-
-        # The markers of the current run: any marker at the top level, or one side
-        # of an earlier split when nested.
-        current_markers = self._provider._overrides_marker_intersection
-        for deps in requirements.values():
-            for dep1, dep2 in itertools.combinations(deps, 2):
-                # Compatible versions are not a real conflict.
-                if not dep1.constraint.intersect(dep2.constraint).is_empty():
-                    continue
-
-                # Where each requirement applies within the current run.
-                world1 = _effective_marker(dep1).intersect(current_markers)
-                world2 = _effective_marker(dep2).intersect(current_markers)
-
-                # Act only if both requirements apply somewhere in this run but
-                # never together. Splitting on ``world1`` then separates them. Both
-                # worlds are non-empty and disjoint, so each run is a strict subset
-                # of the current one: resolution makes progress and terminates.
-                if world1.is_empty() or world2.is_empty():
-                    continue
-                if not world1.intersect(world2).is_empty():
-                    continue
-
-                return self._provider.marker_split_overrides(world1)
-
-        return None
-
-    def _get_comp_key(self, dependency: Dependency) -> CompKey:
-        """
-        Returns a tuple of
-        - preference
-        - num_deps_upper_bound
-        - has_deps
-        - num_packages
-        that serves as priority for choosing the next package to resolve.
-        (A lower value takes precedence.)
-
-        In order to provide results that are as deterministic as possible
-        and consistent between `poetry lock` and `poetry update`, the return value
-        of two different dependencies should not be equal if possible.
-
-        ## preference
-
-        See Preference class.
-
-        ## num_deps_upper_bound
-
-        A dependency with an upper bound is more likely to cause conflicts. Therefore,
-        a package with more dependencies with upper bounds should be chosen first.
-
-        ## has_deps
-
-        A package with dependencies should be chosen first
-        because a package without dependencies is less likely to cause conflicts.
-
-        ## num_packages
-
-        The original algorithm proposes to prefer packages with as few remaining
-        versions as possible, so that if a conflict is necessary it's forced quickly.
-        https://github.com/dart-lang/pub/blob/master/doc/solver.md#decision-making
-        However, this leads to the famous boto3 vs. urllib3 issue, so we prefer
-        packages with more remaining versions (see
-        https://github.com/python-poetry/poetry/pull/8255#issuecomment-1657198242
-        for more details).
-        """
-        preference = Preference.DEFAULT
-
-        # Direct origin dependencies must be handled first: we don't want to resolve
-        # a regular dependency for some package only to find later that we had a
-        # direct-origin dependency.
-        if dependency.is_direct_origin():
-            preference = Preference.DIRECT_ORIGIN
-
-        packages: list[DependencyPackage] = []
-        use_latest = dependency.name in self._provider.use_latest
-        if not use_latest:
-            locked = self._provider.get_locked(dependency)
-            if locked:
-                if preference == Preference.DEFAULT:
-                    preference = Preference.LOCKED
-                packages = [locked]
-
-        if not packages:
-            packages = self._dependency_cache.search_for(
-                dependency, self._solution.decision_level
-            )
-        num_packages = len(packages)
-        if packages:
-            package = packages[0].package
-            if package.is_root():
-                relevant_dependencies = package.all_requires
-            else:
-                if preference != Preference.LOCKED and not package.is_direct_origin():
-                    # We have to get the package from the pool,
-                    # otherwise `requires` will be empty.
-                    #
-                    # We might need `package.source_reference` as fallback
-                    # for transitive dependencies without a source
-                    # if there is a top-level dependency
-                    # for the same package with an explicit source.
-                    for repo in (dependency.source_name, package.source_reference):
-                        try:
-                            package = self._provider.get_package_from_pool(
-                                package.pretty_name,
-                                package.version,
-                                repository_name=repo,
-                            )
-                        except Exception:  # noqa: BLE001, S110
-                            pass
-                        else:
-                            break
-
-                relevant_dependencies = [
-                    r
-                    for r in package.requires
-                    if not r.in_extras
-                    or any(extra in dependency.extras for extra in r.in_extras)
-                ]
-            has_deps = bool(relevant_dependencies)
-            num_deps_upper_bound = sum(
-                1 for d in relevant_dependencies if d.constraint.has_upper_bound()
-            )
-        else:
-            has_deps = False
-            num_deps_upper_bound = 0
-
-        if preference == Preference.DEFAULT:
-            if num_packages < 2:
-                preference = Preference.NO_CHOICE
-            elif use_latest:
-                preference = Preference.USE_LATEST
-        return preference, -num_deps_upper_bound, not has_deps, -num_packages
-
-    def _choose_next(self, unsatisfied: list[Dependency]) -> Dependency:
-        """
-        Chooses the next package to resolve.
-        """
-        return min(unsatisfied, key=self._get_comp_key_cached)
-
-    def _choose_package_version(self) -> str | None:
-        """
-        Tries to select a version of a required package.
-
-        Returns the name of the package whose incompatibilities should be
-        propagated by _propagate(), or None indicating that version solving is
-        complete and a solution has been found.
-        """
-        unsatisfied = self._solution.unsatisfied
-        if not unsatisfied:
-            return None
-
-        dependency = self._choose_next(unsatisfied)
-
-        locked = self._provider.get_locked(dependency)
-        if locked is None:
-            packages = self._dependency_cache.search_for(
-                dependency, self._solution.decision_level
-            )
-            package = next(iter(packages), None)
-
-            if package is None:
-                # If there are no versions that satisfy the constraint,
-                # add an incompatibility that indicates that.
-                self._add_incompatibility(
-                    Incompatibility([Term(dependency, True)], NoVersionsCauseError())
-                )
-
-                complete_name = dependency.complete_name
-                return complete_name
-
-            package.dependency.transitive_marker = dependency.transitive_marker
-        else:
-            package = locked
-
-        package = self._provider.complete_package(package)
-
+    def _try_candidate(self, candidate: Candidate) -> str:
+        name = candidate.labeled_term.term.variable
         conflict = False
-        for incompatibility in self._provider.incompatibilities_for(package):
+        for incompatibility in candidate.incompatibilities:
             self._add_incompatibility(incompatibility)
-
-            # If an incompatibility is already satisfied, then selecting version
-            # would cause a conflict.
-            #
-            # We'll continue adding its dependencies, then go back to
-            # unit propagation which will guide us to choose a better version.
             conflict = conflict or all(
-                term.dependency.complete_name == dependency.complete_name
-                or self._solution.satisfies(term)
-                for term in incompatibility.terms
+                labeled_term.term.variable == name
+                or self._solution.satisfies(labeled_term)
+                for labeled_term in incompatibility.terms
             )
 
         if not conflict:
-            self._solution.decide(package.package)
-            self._log(
-                f"selecting {package.package.complete_name}"
-                f" ({package.package.full_pretty_version})"
-            )
-
-        complete_name = dependency.complete_name
-        return complete_name
+            self._solution.decide(candidate)
+            if package := candidate.package:
+                self._log(f"selecting {name} ({package.full_pretty_version})")
+        return name
 
     def _result(self) -> SolverResult:
-        """
-        Creates a #SolverResult from the decisions in _solution
-        """
-        decisions = self._solution.decisions
-
         return SolverResult(
             self._root,
-            [p for p in decisions if not p.is_root()],
+            [p for p in self._solution.packages.values() if not p.is_root()],
             self._solution.attempted_solutions,
         )
 
     def _add_incompatibility(self, incompatibility: Incompatibility) -> None:
         self._log(f"fact: {incompatibility}")
 
-        for term in incompatibility.terms:
-            if term.dependency.complete_name not in self._incompatibilities:
-                self._incompatibilities[term.dependency.complete_name] = []
-
-            if (
-                incompatibility
-                in self._incompatibilities[term.dependency.complete_name]
-            ):
-                continue
-
-            self._incompatibilities[term.dependency.complete_name].append(
-                incompatibility
-            )
+        for labeled_term in incompatibility.terms:
+            related = self._incompatibilities.setdefault(labeled_term.term.variable, [])
+            if incompatibility not in related:
+                related.append(incompatibility)
 
     def _log(self, text: str) -> None:
-        self._provider.debug(text, self._solution.attempted_solutions)
+        self._model.debug(text)

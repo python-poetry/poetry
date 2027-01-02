@@ -123,8 +123,9 @@ def test_yanked_release(
     if expected == "error":
         result = None
         error = (
-            f"Because myapp depends on foo ({constraint}) which doesn't match any "
-            "versions, version solving failed."
+            "Version solving failed:\n"
+            f"  - myapp requires foo ({constraint}).\n"
+            f"  - No version of foo matches {constraint}."
         )
     else:
         result = {"foo": expected}

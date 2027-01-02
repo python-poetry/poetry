@@ -55,7 +55,12 @@ class RepositoryPool(AbstractRepository):
         )
 
     @staticmethod
-    def from_packages(packages: list[Package], config: Config | None) -> RepositoryPool:
+    def from_packages(
+        packages: list[Package],
+        config: Config | None,
+        *,
+        source_pool: RepositoryPool | None = None,
+    ) -> RepositoryPool:
         pool = RepositoryPool(config=config)
         for package in packages:
             if package.is_direct_origin():
@@ -66,7 +71,12 @@ class RepositoryPool(AbstractRepository):
                 repo = pool.repository(repo_name)
             except IndexError:
                 repo = Repository(repo_name)
-                pool.add_repository(repo)
+                priority = (
+                    source_pool.get_priority(repo_name)
+                    if source_pool and source_pool.has_repository(repo_name)
+                    else Priority.PRIMARY
+                )
+                pool.add_repository(repo, priority=priority)
 
             if not repo.has_package(package):
                 repo.add_package(package)

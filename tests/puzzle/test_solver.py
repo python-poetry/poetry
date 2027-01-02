@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import itertools
 import re
 import shutil
 import sys
@@ -74,7 +75,7 @@ def legacy_repository(legacy_repository_html: LegacyRepository) -> LegacyReposit
 
 def set_package_python_versions(provider: Provider, python_versions: str) -> None:
     provider._package.python_versions = python_versions
-    provider._package_python_constraint = provider._package.python_constraint
+    provider._python_constraint = provider._package.python_constraint
 
 
 def check_solver_result(
@@ -654,6 +655,7 @@ def test_solver_respects_root_package_python_versions(
     )
 
 
+@pytest.mark.parametrize("a_first", [False, True])
 @pytest.mark.parametrize(
     ("supported", "first_marker", "later_marker"),
     [
@@ -674,15 +676,16 @@ def test_solver_rechecks_python_support_when_another_path_requires_a_package(
     solver: Solver,
     repo: Repository,
     package: ProjectPackage,
+    a_first: bool,
     supported: str,
     first_marker: str,
     later_marker: str,
 ) -> None:
     set_package_python_versions(solver.provider, ">=3.9")
+    package.add_dependency(get_dependency("b"))
     package.add_dependency(
         get_dependency("a", {"version": "2.0", "markers": first_marker})
     )
-    package.add_dependency(get_dependency("b"))
 
     a1 = get_package("a", "1.0")
     a2 = get_package("a", "2.0")
@@ -690,8 +693,8 @@ def test_solver_rechecks_python_support_when_another_path_requires_a_package(
     repo.add_package(a1)
     repo.add_package(a2)
 
-    # With two candidates for b, the solver selects the pinned a before b.
-    for version in ("1.0", "2.0"):
+    # With one candidate b is selected first, otherwise the pinned a is.
+    for version in ("1.0", "2.0") if a_first else ("1.0",):
         b = get_package("b", version)
         b.add_dependency(get_dependency("a", {"markers": later_marker}))
         repo.add_package(b)
@@ -699,6 +702,154 @@ def test_solver_rechecks_python_support_when_another_path_requires_a_package(
     solved = solver.solve().get_solved_packages()
     assert solved[a1].markers[MAIN_GROUP] == parse_marker(later_marker)
     assert solved[a2].markers[MAIN_GROUP] == parse_marker(first_marker)
+
+
+def test_solver_reconsiders_python_support_before_splitting(
+    solver: Solver, repo: Repository, package: ProjectPackage, mocker: MockerFixture
+) -> None:
+    """A later path rules out every release of a except 1.0."""
+    set_package_python_versions(solver.provider, ">=3.9")
+    package.add_dependency(get_dependency("a", {"python": "<3.12"}))
+    package.add_dependency(get_dependency("b"))
+    a1 = get_package("a", "1.0")
+    for candidate in (a1, get_package("leaf", "1.0")):
+        repo.add_package(candidate)
+    versions = range(2, 12)
+    for i in versions:
+        candidate = get_package("a", f"{i}.0")
+        candidate.python_versions = "<3.12"
+        # The upper bound makes the solver select a before b.
+        candidate.add_dependency(get_dependency("leaf", "<2"))
+        repo.add_package(candidate)
+    for version in ("1.0", "2.0"):
+        b = get_package("b", version)
+        b.add_dependency(get_dependency("a", {"python": ">=3.12"}))
+        repo.add_package(b)
+
+    complete = mocker.spy(solver.provider, "complete_package")
+    solved = solver.solve().get_solved_packages()
+
+    assert solved[a1].markers[MAIN_GROUP].is_any()
+    assert not solver._branches
+    # Allow some backtracking, but not a fresh search for each rejected release.
+    attempts = sum(c.args[0].package.name == "a" for c in complete.call_args_list)
+    assert attempts <= 2 * (len(versions) + 1)
+
+
+@pytest.mark.parametrize("supported", [">=3.12", ">=3.13"])
+def test_solver_requires_combined_python_support_to_cover_project(
+    solver: Solver, repo: Repository, package: ProjectPackage, supported: str
+) -> None:
+    set_package_python_versions(solver.provider, ">=3.9")
+    package.add_dependency(get_dependency("a"))
+    a1 = get_package("a", "1.0")
+    a1.python_versions = "<3.12"
+    a2 = get_package("a", "2.0")
+    a2.python_versions = supported
+    repo.add_package(a1)
+    repo.add_package(a2)
+
+    if supported == ">=3.13":
+        with pytest.raises(SolverProblemError):
+            solver.solve()
+        return
+
+    solved = solver.solve().get_solved_packages()
+    assert solved[a1].markers[MAIN_GROUP] == parse_marker("python_version < '3.12'")
+    assert solved[a2].markers[MAIN_GROUP] == parse_marker("python_version >= '3.12'")
+
+
+def test_solver_keeps_a_strict_python_bound_at_the_start_of_the_project_range(
+    solver: Solver, repo: Repository, package: ProjectPackage
+) -> None:
+    """Within the project range, >3.11 excludes only the first Python release.
+
+    Splitting at ==3.11.0 instead leaves a !=3.11.0 branch which >3.11
+    does not cover: the two constraints disagree about post-releases.
+    """
+    set_package_python_versions(solver.provider, ">=3.11,<3.13")
+    package.add_dependency(get_dependency("a"))
+    a1, a2 = get_package("a", "1.0"), get_package("a", "2.0")
+    a1.python_versions = ">3.11"
+    a2.python_versions = "<3.12"
+    repo.add_package(a1)
+    repo.add_package(a2)
+
+    solved = solver.solve().get_solved_packages()
+
+    assert solved[a1].markers[MAIN_GROUP] == parse_marker(
+        'python_full_version > "3.11.0"'
+    )
+    assert solved[a2].markers[MAIN_GROUP] == parse_marker(
+        'python_full_version == "3.11.0"'
+    )
+
+
+def test_solver_does_not_round_python_prerelease_bounds(
+    solver: Solver, repo: Repository, package: ProjectPackage
+) -> None:
+    set_package_python_versions(solver.provider, "3.11.1")
+    package.add_dependency(get_dependency("a"))
+    a = get_package("a", "1.0")
+    a.python_versions = "<=3.11.1rc2"
+    repo.add_package(a)
+
+    with pytest.raises(SolverProblemError):
+        solver.solve()
+
+
+def test_solver_preserves_prerelease_suffix_when_splitting_python_support(
+    solver: Solver, repo: Repository, package: ProjectPackage
+) -> None:
+    set_package_python_versions(solver.provider, ">=3.9,<3.13")
+    package.add_dependency(get_dependency("a"))
+    a1, a2 = get_package("a", "1.0"), get_package("a", "2.0")
+    a1.python_versions = "<=3.11rc2"
+    a2.python_versions = ">3.11rc2"
+    repo.add_package(a1)
+    repo.add_package(a2)
+
+    solved = solver.solve().get_solved_packages()
+
+    assert solved[a1].markers[MAIN_GROUP] == parse_marker(
+        'python_full_version <= "3.11.0rc2"'
+    )
+    assert solved[a2].markers[MAIN_GROUP] == parse_marker(
+        'python_full_version > "3.11.0rc2"'
+    )
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "patch"),
+    [
+        ("!=3.10", "<=3.10.0", 0),
+        (">=3.9,!=3.10.1", "==3.10.1", 1),
+        ("!=3.8,!=3.10.1", "==3.10.1", 1),
+    ],
+)
+def test_solver_splits_python_support_at_a_single_patch_release(
+    solver: Solver,
+    repo: Repository,
+    package: ProjectPackage,
+    first: str,
+    second: str,
+    patch: int,
+) -> None:
+    set_package_python_versions(solver.provider, ">=3.9,<3.13")
+    package.add_dependency(get_dependency("a"))
+    a1, a2 = get_package("a", "1.0"), get_package("a", "2.0")
+    a1.python_versions = first
+    a2.python_versions = second
+    for candidate in (a1, a2):
+        repo.add_package(candidate)
+
+    solved = solver.solve().get_solved_packages()
+
+    for micro in range(3):
+        env = {"python_version": "3.10", "python_full_version": f"3.10.{micro}"}
+        assert [
+            p for p, info in solved.items() if info.markers[MAIN_GROUP].validate(env)
+        ] == [a2 if micro == patch else a1]
 
 
 def test_solver_fails_if_mismatch_root_python_versions(
@@ -1311,6 +1462,38 @@ def test_solver_merge_extras_into_base_package_multiple_repos_fixes_5727(
     ops = transaction.calculate_operations(synchronize=True)
 
     assert len(ops[0].package.requires) == 0, "a should not require itself"
+
+
+@pytest.mark.parametrize("extras_first", [True, False])
+@pytest.mark.parametrize("other_extras", [[], ["bar"]])
+def test_solver_does_not_restrict_base_package_of_package_with_extras(
+    solver: Solver,
+    repo: Repository,
+    package: ProjectPackage,
+    extras_first: bool,
+    other_extras: list[str],
+) -> None:
+    """A[foo] always requires A, even if another requirement of A has a marker."""
+    package_a = get_package("A", "1.0")
+    package_a.extras = {canonicalize_name("foo"): [], canonicalize_name("bar"): []}
+    repo.add_package(package_a)
+    dependencies = [
+        get_dependency("A", {"version": "*", "extras": ["foo"]}),
+        get_dependency(
+            "A",
+            {
+                "version": "*",
+                "extras": other_extras,
+                "markers": "sys_platform == 'win32'",
+            },
+        ),
+    ]
+    for dep in dependencies if extras_first else reversed(dependencies):
+        package.add_dependency(dep)
+
+    solved = solver.solve().get_solved_packages()
+
+    assert solved[package_a].markers[MAIN_GROUP].is_any()
 
 
 def test_solver_returns_extras_if_excluded_by_markers_without_extras(
@@ -1971,15 +2154,64 @@ def test_solver_duplicate_dependencies_different_constraints_same_requirements(
     repo.add_package(package_b10)
     repo.add_package(package_b20)
 
-    with pytest.raises(IncompatibleConstraintsError) as e:
+    with pytest.raises(SolverProblemError) as e:
         solver.solve()
 
     expected = """\
-Incompatible constraints in requirements of a (1.0):
-B (>=1.0,<2.0)
-B (>=2.0,<3.0)"""
+Version solving failed:
+  - root requires A.
+  - Incompatible constraints in requirements of a (1.0):
+    B (>=1.0,<2.0)
+    B (>=2.0,<3.0).
+  - No other versions of A are available."""
 
     assert str(e.value) == expected
+
+
+@pytest.mark.parametrize("invalid_version, other_version", [("2", "1"), ("1", "2")])
+def test_solver_explains_why_neither_release_works(
+    solver: Solver,
+    repo: Repository,
+    package: ProjectPackage,
+    invalid_version: str,
+    other_version: str,
+) -> None:
+    package.add_dependency(get_dependency("a"))
+    package.add_dependency(get_dependency("b", "1"))
+    invalid = get_package("a", invalid_version)
+    invalid.add_dependency(get_dependency("x", "1"))
+    invalid.add_dependency(get_dependency("x", "2"))
+    other = get_package("a", other_version)
+    other.add_dependency(get_dependency("b", "2"))
+    for candidate in (invalid, other, get_package("b", "1")):
+        repo.add_package(candidate)
+
+    with pytest.raises(SolverProblemError) as exc:
+        solver.solve()
+    message = str(exc.value)
+    assert f"a ({invalid_version})" in message
+    assert "x (==1)" in message and "x (==2)" in message
+    assert f"a ({other_version}) requires b (2)" in message
+    assert "root requires b (1)" in message
+
+
+def test_solver_backtracks_from_inconsistent_extra_requirements(
+    solver: Solver, repo: Repository, package: ProjectPackage
+) -> None:
+    package.add_dependency(get_dependency("a", {"extras": ["foo"]}))
+    newer = get_package("a", "2.0")
+    newer.add_dependency(get_dependency("b", ">=2"))
+    extra = get_dependency("b", "<2", optional=True)
+    extra.marker = parse_marker('extra == "foo"')
+    newer.add_dependency(extra)
+    newer.extras = {canonicalize_name("foo"): [extra]}
+    older = get_package("a", "1.0")
+    older.extras = {canonicalize_name("foo"): []}
+    repo.add_package(newer)
+    repo.add_package(older)
+    repo.add_package(get_package("b", "2.0"))
+
+    assert solver.solve().get_solved_packages().keys() == {older}
 
 
 def test_solver_duplicate_dependencies_different_constraints_merge_by_marker(
@@ -2615,7 +2847,7 @@ def test_solver_keeps_same_requirement_under_different_markers_when_split(
 ) -> None:
     """
     The requirements of the root package on "gate" split the solve by platform,
-    so that each run only sees one of the requirements of "a" on "t".
+    but "a" must still require "t" on both platforms.
     """
     for version, platform in (("1.0", "linux"), ("2.0", "win32")):
         package.add_dependency(
@@ -2636,8 +2868,7 @@ def test_solver_keeps_same_requirement_under_different_markers_when_split(
 
     locked_a = next(p for p in locked if p.name == "a")
     assert {dep.to_pep_508() for dep in locked_a.requires} == {
-        't (==1.0) ; sys_platform == "linux"',
-        't (==1.0) ; sys_platform == "win32"',
+        't (==1.0) ; sys_platform == "linux" or sys_platform == "win32"',
     }
     # The dependency must be found on both platforms
     # when installing with re-resolving from the lock.
@@ -2724,6 +2955,39 @@ def test_solver_conditional_transitive_conflict_nested_independent_splits(
         "python_version >= '3.9'"
     )
 
+    # A new solve must start outside both nested branches.
+    assert solver.solve().get_solved_packages() == solved_packages
+
+
+def test_solver_splits_when_versions_fail_for_different_reasons(
+    solver: Solver, repo: Repository, package: ProjectPackage
+) -> None:
+    """Every pair of requirements overlaps, but no environment needs all three."""
+    package.add_dependency(get_dependency("a"))
+    a1, a2, a3 = (get_package("a", version) for version in ("1.0", "2.0", "3.0"))
+    a1.add_dependency(
+        get_dependency("missing1", {"markers": "sys_platform != 'linux'"})
+    )
+    a2.add_dependency(
+        get_dependency("missing2", {"markers": "sys_platform != 'win32'"})
+    )
+    a3.add_dependency(
+        get_dependency(
+            "missing3",
+            {"markers": "sys_platform == 'linux' or sys_platform == 'win32'"},
+        )
+    )
+    for candidate in (a1, a2, a3):
+        repo.add_package(candidate)
+
+    solved = solver.solve().get_solved_packages()
+
+    assert solved[a1].markers[MAIN_GROUP] == parse_marker("sys_platform == 'linux'")
+    assert solved[a2].markers[MAIN_GROUP] == parse_marker("sys_platform == 'win32'")
+    assert solved[a3].markers[MAIN_GROUP] == parse_marker(
+        "sys_platform != 'linux' and sys_platform != 'win32'"
+    )
+
 
 def test_solver_conditional_transitive_conflict_overlapping_markers_still_fails(
     solver: Solver, repo: Repository, package: ProjectPackage
@@ -2757,6 +3021,1161 @@ def test_solver_conditional_transitive_conflict_overlapping_markers_still_fails(
 
     with pytest.raises(SolverProblemError):
         solver.solve()
+
+
+@pytest.fixture
+def conflicting_dependency_extras(
+    package: ProjectPackage, repo: Repository
+) -> tuple[Package, Package]:
+    shared = get_package("shared", "1.0")
+    repo.add_package(shared)
+    target1 = get_package("target", "1.0")
+    target2 = get_package("target", "2.0")
+    local_requirements = {}
+    root_requirements = {}
+    # Reuse extra names to check that disabling y at the root doesn't disable shared[y].
+    for root_extra, local_extra, candidate in (
+        ("x", "y", target1),
+        ("y", "x", target2),
+    ):
+        repo.add_package(candidate)
+        requirement = get_dependency(
+            "target",
+            {"version": str(candidate.version), "markers": f"extra == '{local_extra}'"},
+            optional=True,
+        )
+        shared.add_dependency(requirement)
+        local_requirements[canonicalize_name(local_extra)] = [requirement]
+
+        parent = get_package(f"parent-{root_extra}", "1.0")
+        parent.add_dependency(get_dependency("shared", {"extras": [local_extra]}))
+        repo.add_package(parent)
+
+        root_requirement = get_dependency(parent.name, "*", optional=True)
+        extra = canonicalize_name(root_extra)
+        root_requirement._in_extras = [extra]
+        root_requirements[extra] = [root_requirement]
+        package.add_dependency(root_requirement)
+    shared.extras = local_requirements
+    package.extras = root_requirements
+    return target1, target2
+
+
+def test_solver_splits_conflict_under_exclusive_root_extras(
+    solver: Solver,
+    package: ProjectPackage,
+    pool: RepositoryPool,
+    io: NullIO,
+    conflicting_dependency_extras: tuple[Package, Package],
+) -> None:
+    package.extras[canonicalize_name("x")][0].marker = parse_marker("extra != 'y'")
+    package.extras[canonicalize_name("y")][0].marker = parse_marker("extra != 'x'")
+    package.add_dependency(get_dependency("target", "*"))
+
+    target1, target2 = conflicting_dependency_extras
+    solved = solver.solve().get_solved_packages()
+    markers = {
+        target: solved[target].markers[MAIN_GROUP] for target in (target1, target2)
+    }
+    for extras, expected in (({"x"}, target1), ({"y"}, target2)):
+        assert [
+            target
+            for target, marker in markers.items()
+            if marker.validate({"extra": extras})
+        ] == [expected]
+    for extras in (set(), {"x", "y"}):
+        assert (
+            sum(marker.validate({"extra": extras}) for marker in markers.values()) == 1
+        )
+
+    solver = Solver(
+        package, pool, [], [], io, active_root_extras=[canonicalize_name("x")]
+    )
+    with solver.use_environment(MockEnv()):
+        selected = solver.solve().get_solved_packages()
+    assert target1 in selected
+    assert target2 not in selected
+
+
+@pytest.mark.usefixtures("conflicting_dependency_extras")
+def test_solver_rejects_conflict_under_overlapping_root_extras(solver: Solver) -> None:
+    with pytest.raises(SolverProblemError) as error:
+        solver.solve()
+    message = str(error.value)
+    assert 'shared[y] (1.0) requires target (1.0) when extra == "x"' in message
+    assert 'shared[x] (1.0) requires target (2.0) when extra == "y"' in message
+
+
+def test_solver_ignores_featured_package_duplicate_outside_parent_marker(
+    solver: Solver, repo: Repository, package: ProjectPackage
+) -> None:
+    package.add_dependency(
+        get_dependency(
+            "shared",
+            {"version": "1.0", "extras": ["feature"], "platform": "linux"},
+        )
+    )
+    shared = get_package("shared", "1.0")
+    feature = get_dependency("leaf", {"markers": "extra == 'feature'"}, optional=True)
+    shared.extras = {canonicalize_name("feature"): [feature]}
+    shared.add_dependency(feature)
+    shared.add_dependency(
+        get_dependency("shared", {"version": "2.0", "platform": "win32"})
+    )
+    leaf = get_package("leaf", "1.0")
+    repo.add_package(shared)
+    repo.add_package(leaf)
+
+    solved = solver.solve().get_solved_packages()
+    assert solved.keys() == {shared, leaf}
+    for info in solved.values():
+        assert info.markers[MAIN_GROUP] == parse_marker("sys_platform == 'linux'")
+
+
+def test_solver_ignores_duplicate_overlap_outside_parent_marker(
+    solver: Solver, repo: Repository, package: ProjectPackage
+) -> None:
+    package.add_dependency(
+        get_dependency(
+            "parent", {"markers": "sys_platform == 'linux' or sys_platform == 'darwin'"}
+        )
+    )
+    package.add_dependency(get_dependency("unrelated", "*"))
+    parent = get_package("parent", "1.0")
+    parent.add_dependency(
+        get_dependency(
+            "target",
+            {"version": "1.0", "markers": "sys_platform != 'darwin'"},
+        )
+    )
+    parent.add_dependency(
+        get_dependency(
+            "target",
+            {"version": "2.0", "markers": "sys_platform != 'linux'"},
+        )
+    )
+    unrelated = get_package("unrelated", "1.0")
+    target1 = get_package("target", "1.0")
+    target2 = get_package("target", "2.0")
+    for candidate in (parent, unrelated, target1, target2):
+        repo.add_package(candidate)
+
+    solved = solver.solve().get_solved_packages()
+    assert solved[target1].markers[MAIN_GROUP] == parse_marker(
+        "sys_platform == 'linux'"
+    )
+    assert solved[target2].markers[MAIN_GROUP] == parse_marker(
+        "sys_platform == 'darwin'"
+    )
+    assert solved[unrelated].markers[MAIN_GROUP].is_any()
+
+
+def _platforms(marker: Any) -> set[str]:
+    return {
+        platform
+        for platform in ("linux", "darwin", "win32")
+        if marker.validate({"sys_platform": platform})
+    }
+
+
+def test_solver_splits_transitive_conflict_with_disjoint_root_markers(
+    solver: Solver, repo: Repository, package: ProjectPackage
+) -> None:
+    package.add_dependency(get_dependency("t", {"version": "1.0", "platform": "linux"}))
+    package.add_dependency(get_dependency("p1", {"version": "*", "platform": "win32"}))
+    p1 = get_package("p1", "1.0")
+    p1.add_dependency(get_dependency("t", "*"))
+    p1.add_dependency(get_dependency("q", "*"))
+    q = get_package("q", "1.0")
+    q.add_dependency(get_dependency("t", "2.0"))
+    t1 = get_package("t", "1.0")
+    t2 = get_package("t", "2.0")
+    for candidate in (p1, q, t1, t2):
+        repo.add_package(candidate)
+
+    solved = solver.solve().get_solved_packages()
+    assert _platforms(solved[t1].markers[MAIN_GROUP]) == {"linux"}
+    assert _platforms(solved[t2].markers[MAIN_GROUP]) == {"win32"}
+
+
+@pytest.mark.parametrize(
+    ("requirements", "expected"),
+    [
+        (
+            [(">=1.0", None), ("<2.0", "win32")],
+            {"1.0": {"win32"}, "3.0": {"linux"}},
+        ),
+        (
+            [("1.0", "linux"), ("3.0", "win32")],
+            {"1.0": {"linux"}, "3.0": {"win32"}},
+        ),
+        (
+            [("3.0", "win32")],
+            {"3.0": {"win32"}},
+        ),
+    ],
+)
+def test_solver_keeps_duplicate_variant_when_parent_scope_widens_later(
+    solver: Solver,
+    repo: Repository,
+    package: ProjectPackage,
+    requirements: list[tuple[str, str | None]],
+    expected: dict[str, set[str]],
+) -> None:
+    package.add_dependency(get_dependency("a", {"version": "<2", "platform": "linux"}))
+    package.add_dependency(get_dependency("z", "*"))
+    z = get_package("z", "1.0")
+    z.add_dependency(get_dependency("m", "*"))
+    m = get_package("m", "1.0")
+    m.add_dependency(get_dependency("a", {"version": "*", "platform": "win32"}))
+    a = get_package("a", "1.0")
+    for constraint, platform in requirements:
+        spec: dict[str, Any] = {"version": constraint}
+        if platform is not None:
+            spec["platform"] = platform
+        a.add_dependency(get_dependency("t", spec))
+    targets = {version: get_package("t", version) for version in ("1.0", "3.0")}
+    for candidate in (z, m, a, *targets.values()):
+        repo.add_package(candidate)
+
+    solved = solver.solve().get_solved_packages()
+    assert _platforms(solved[a].markers[MAIN_GROUP]) == {"linux", "win32"}
+    assert {
+        version: _platforms(solved[target].markers[MAIN_GROUP])
+        for version, target in targets.items()
+        if target in solved
+    } == expected
+
+
+def test_solver_keeps_dependency_in_all_splits_when_parent_scope_widens_later(
+    solver: Solver, repo: Repository, package: ProjectPackage
+) -> None:
+    """
+    The requirements of "gate" split the solve by Python version. "a" is selected
+    for linux first and only required on win32 later. Its dependency "t" is
+    irrelevant for linux in one of the splits, but it must not be lost for win32.
+    """
+    package.add_dependency(get_dependency("a", {"version": "<2", "platform": "linux"}))
+    package.add_dependency(get_dependency("z", "*"))
+    package.add_dependency(
+        get_dependency("gate", {"version": "1.0", "python": ">=3.10"})
+    )
+    package.add_dependency(
+        get_dependency("gate", {"version": "2.0", "python": "<3.10"})
+    )
+    z = get_package("z", "1.0")
+    z.add_dependency(get_dependency("m", "*"))
+    m = get_package("m", "1.0")
+    m.add_dependency(get_dependency("a", {"version": "*", "platform": "win32"}))
+    a = get_package("a", "1.0")
+    a.add_dependency(
+        get_dependency(
+            "t", {"markers": "sys_platform == 'win32' or python_version < '3.10'"}
+        )
+    )
+    t = get_package("t", "1.0")
+    for candidate in (
+        z,
+        m,
+        a,
+        t,
+        get_package("gate", "1.0"),
+        get_package("gate", "2.0"),
+    ):
+        repo.add_package(candidate)
+
+    solved = solver.solve().get_solved_packages()
+
+    def environments(target: Package) -> set[tuple[str, str]]:
+        marker = solved[target].markers[MAIN_GROUP]
+        return {
+            (platform, python)
+            for platform in ("linux", "win32")
+            for python in ("3.9", "3.10")
+            if marker.validate(
+                {
+                    "sys_platform": platform,
+                    "python_version": python,
+                    "python_full_version": f"{python}.0",
+                }
+            )
+        }
+
+    assert environments(a) == {
+        ("linux", "3.9"),
+        ("linux", "3.10"),
+        ("win32", "3.9"),
+        ("win32", "3.10"),
+    }
+    assert environments(t) == {("linux", "3.9"), ("win32", "3.9"), ("win32", "3.10")}
+
+
+def test_solver_retries_when_a_cycle_reaches_a_skipped_dependency(
+    solver: Solver, repo: Repository, package: ProjectPackage
+) -> None:
+    package.add_dependency(get_dependency("a", {"version": "<2", "platform": "linux"}))
+    package.add_dependency(get_dependency("d", {"platform": "win32"}))
+    a, b, c, d = [get_package(name, "1.0") for name in "abcd"]
+    for left, right in ((a, b), (b, c), (c, d)):
+        left.add_dependency(get_dependency(right.name))
+        right.add_dependency(get_dependency(left.name))
+    a.add_dependency(get_dependency("leaf", {"platform": "win32"}))
+    leaf = get_package("leaf", "1.0")
+    for candidate in (a, b, c, d, leaf):
+        repo.add_package(candidate)
+
+    solved = solver.solve().get_solved_packages()
+    assert _platforms(solved[leaf].markers[MAIN_GROUP]) == {"win32"}
+
+
+def test_solver_keeps_marker_when_a_later_requirement_closes_a_cycle(
+    solver: Solver, repo: Repository, package: ProjectPackage
+) -> None:
+    """
+    b 2.0 is selected on Windows. Reaching it through a also exposes its
+    Linux requirement on a 2.0. The conflict between a 1.0 and b 2.0 must
+    retain that marker even though PubGrub combines the two terms about a.
+    """
+    package.add_dependency(get_dependency("a", "1.0"))
+    package.add_dependency(get_dependency("b", {"version": "2.0", "platform": "win32"}))
+    a = get_package("a", "1.0")
+    a.add_dependency(get_dependency("b"))
+    b1 = get_package("b", "1.0")
+    b2 = get_package("b", "2.0")
+    b2.add_dependency(get_dependency("a", {"version": "2.0", "platform": "linux"}))
+    for candidate in (a, b1, b2):
+        repo.add_package(candidate)
+
+    solved = solver.solve().get_solved_packages()
+
+    assert solved[b1].markers[MAIN_GROUP] == parse_marker("sys_platform == 'linux'")
+    assert solved[b2].markers[MAIN_GROUP] == parse_marker("sys_platform != 'linux'")
+
+
+def test_solver_does_not_widen_a_version_past_its_python_constraint(
+    solver: Solver, repo: Repository, package: ProjectPackage
+) -> None:
+    set_package_python_versions(solver.provider, ">=3.9")
+    package.add_dependency(get_dependency("a", {"version": "2.0", "python": "<3.12"}))
+    package.add_dependency(get_dependency("z"))
+    a1 = get_package("a", "1.0")
+    a2 = get_package("a", "2.0")
+    a2.python_versions = "<3.12"
+    # Packages with dependencies are selected first, so "m" requires "a" too late.
+    a2.add_dependency(get_dependency("leaf"))
+    z = get_package("z", "1.0")
+    z.add_dependency(get_dependency("m"))
+    m = get_package("m", "1.0")
+    m.add_dependency(get_dependency("a", {"python": ">=3.12"}))
+    for candidate in (a1, a2, z, m, get_package("leaf", "1.0")):
+        repo.add_package(candidate)
+
+    solved = solver.solve().get_solved_packages()
+    assert solved[a1].markers[MAIN_GROUP] == parse_marker("python_version >= '3.12'")
+    assert solved[a2].markers[MAIN_GROUP] == parse_marker("python_version < '3.12'")
+
+
+def test_solver_omits_a_package_reached_only_with_an_empty_marker(
+    solver: Solver, repo: Repository, package: ProjectPackage
+) -> None:
+    package.add_dependency(get_dependency("b"))
+    b1 = get_package("b", "1.0")
+    b1.add_dependency(
+        get_dependency("d", {"version": "<2", "markers": "sys_platform != 'linux'"})
+    )
+    b2 = get_package("b", "2.0")
+    b2.add_dependency(get_dependency("d", {"version": "1.0", "platform": "linux"}))
+    d1 = get_package("d", "1.0")
+    d1.add_dependency(
+        get_dependency("b", {"version": "<2", "markers": "sys_platform != 'win32'"})
+    )
+    d1.add_dependency(get_dependency("f", {"version": ">=2", "platform": "linux"}))
+    f2 = get_package("f", "2.0")
+    for candidate in (b1, b2, d1, f2):
+        repo.add_package(candidate)
+
+    solved = solver.solve().get_solved_packages()
+    assert solved[d1].markers[MAIN_GROUP] == parse_marker("sys_platform != 'linux'")
+    assert f2 not in solved
+
+
+def test_solver_does_not_retry_for_an_unselected_package_extra(
+    solver: Solver, repo: Repository, package: ProjectPackage
+) -> None:
+    package.add_dependency(get_dependency("parent", {"extras": ["foo"]}))
+    parent = get_package("parent", "1.0")
+    child = get_dependency(
+        "child",
+        {
+            "markers": "(extra == 'foo' and sys_platform == 'linux')"
+            " or (extra == 'bar' and sys_platform == 'win32')",
+        },
+        optional=True,
+    )
+    parent.add_dependency(child)
+    parent.extras = {canonicalize_name(extra): [child] for extra in ("foo", "bar")}
+    child_package = get_package("child", "1.0")
+    child_package.add_dependency(get_dependency("leaf", {"platform": "win32"}))
+    repo.add_package(parent)
+    repo.add_package(child_package)
+
+    solved = solver.solve().get_solved_packages()
+    assert _platforms(solved[child_package].markers[MAIN_GROUP]) == {"linux"}
+    assert not solver._branches
+
+
+@pytest.mark.parametrize("minimum", ["1", "2"])
+def test_later_path_narrows_a_previously_split_requirement(
+    solver: Solver, repo: Repository, package: ProjectPackage, minimum: str
+) -> None:
+    package.add_dependency(get_dependency("a", {"markers": "sys_platform != 'win32'"}))
+    package.add_dependency(get_dependency("z"))
+    a = get_package("a", "1")
+    a.add_dependency(get_dependency("t", f">={minimum}"))
+    a.add_dependency(get_dependency("t", {"version": "2", "platform": "darwin"}))
+    a.add_dependency(get_dependency("t", {"version": "1", "platform": "win32"}))
+    z = get_package("z", "1")
+    z.add_dependency(get_dependency("a", {"platform": "win32"}))
+    repo.add_package(a)
+    repo.add_package(z)
+    for version in ("1", "2", "3"):
+        repo.add_package(get_package("t", version))
+
+    if minimum == "2":
+        with pytest.raises(SolverProblemError):
+            solver.solve()
+    else:
+        solved = solver.solve().get_solved_packages()
+        assert {
+            str(p.version): _platforms(info.markers[MAIN_GROUP])
+            for p, info in solved.items()
+            if p.name == "t"
+        } == {"1": {"win32"}, "2": {"darwin"}, "3": {"linux"}}
+
+
+def test_solver_keeps_duplicate_variant_required_by_another_parent(
+    solver: Solver, repo: Repository, package: ProjectPackage
+) -> None:
+    package.add_dependency(
+        get_dependency(
+            "a", {"markers": "sys_platform == 'linux' or sys_platform == 'darwin'"}
+        )
+    )
+    package.add_dependency(get_dependency("z", "*"))
+    z = get_package("z", "1.0")
+    z.add_dependency(get_dependency("a", {"version": "*", "platform": "win32"}))
+    a = get_package("a", "1.0")
+    targets = {}
+    for version, platform in (("1.0", "linux"), ("2.0", "darwin"), ("3.0", "win32")):
+        a.add_dependency(
+            get_dependency("t", {"version": version, "platform": platform})
+        )
+        targets[platform] = get_package("t", version)
+    for candidate in (z, a, *targets.values()):
+        repo.add_package(candidate)
+
+    solved = solver.solve().get_solved_packages()
+    assert _platforms(solved[a].markers[MAIN_GROUP]) == {"linux", "darwin", "win32"}
+    for platform, target in targets.items():
+        assert target in solved, f"t {target.version} missing"
+        assert _platforms(solved[target].markers[MAIN_GROUP]) == {platform}
+
+
+def test_solver_reresolves_dependencies_kept_under_different_markers(
+    solver: Solver, repo: Repository, package: ProjectPackage, io: NullIO
+) -> None:
+    package.add_dependency(get_dependency("a", {"version": "<2", "platform": "linux"}))
+    package.add_dependency(get_dependency("z", "*"))
+    z = get_package("z", "1.0")
+    z.add_dependency(get_dependency("m", "*"))
+    m = get_package("m", "1.0")
+    m.add_dependency(get_dependency("a", {"platform": "win32"}))
+    a = get_package("a", "1.0")
+    for platform in ("linux", "win32"):
+        a.add_dependency(get_dependency("t", {"version": "1.0", "platform": platform}))
+    target = get_package("t", "1.0")
+    for candidate in (z, m, a, target):
+        repo.add_package(candidate)
+
+    locked = list(solver.solve().get_solved_packages())
+    locked_pool = RepositoryPool([Repository("locked", locked)])
+    for platform in ("linux", "win32"):
+        resolver = Solver(package, locked_pool, [], locked, io)
+        with resolver.use_environment(MockEnv(platform=platform)):
+            assert target in resolver.solve().get_solved_packages()
+
+
+def test_solver_reports_duplicate_overlap_brought_into_scope_later(
+    solver: Solver, repo: Repository, package: ProjectPackage
+) -> None:
+    package.add_dependency(
+        get_dependency(
+            "a",
+            {
+                "version": "<2",
+                "markers": "sys_platform == 'linux' or sys_platform == 'darwin'",
+            },
+        )
+    )
+    package.add_dependency(get_dependency("z", "*"))
+    z = get_package("z", "1.0")
+    z.add_dependency(get_dependency("m", "*"))
+    m = get_package("m", "1.0")
+    m.add_dependency(get_dependency("a", {"version": "*", "platform": "win32"}))
+    a = get_package("a", "1.0")
+    a.add_dependency(
+        get_dependency("t", {"version": "1.0", "markers": "sys_platform != 'darwin'"})
+    )
+    a.add_dependency(
+        get_dependency("t", {"version": "2.0", "markers": "sys_platform != 'linux'"})
+    )
+    for candidate in (z, m, a, get_package("t", "1.0"), get_package("t", "2.0")):
+        repo.add_package(candidate)
+
+    with pytest.raises(SolverProblemError, match="Incompatible constraints"):
+        solver.solve()
+
+
+@pytest.mark.parametrize("first_platform", ["win32", "linux"])
+def test_solver_reports_direct_origin_overlap_brought_into_scope_later(
+    solver: Solver,
+    repo: Repository,
+    package: ProjectPackage,
+    mocker: MockerFixture,
+    first_platform: str,
+) -> None:
+    """
+    On win32, a requires t 1.0 (via URL) and t >=2.0, which is not solvable.
+    This must also be noticed if a is first only required on another platform.
+    """
+    url = "https://example.org/t-1.0-py3-none-any.whl"
+    package.add_dependency(
+        get_dependency("a", {"version": "<2", "platform": first_platform})
+    )
+    package.add_dependency(get_dependency("z", "*"))
+    z = get_package("z", "1.0")
+    z.add_dependency(get_dependency("m", "*"))
+    m = get_package("m", "1.0")
+    m.add_dependency(get_dependency("a", {"version": "*", "platform": "win32"}))
+    a = get_package("a", "1.0")
+    a.add_dependency(get_dependency("t", {"url": url, "platform": "win32"}))
+    a.add_dependency(get_dependency("t", ">=2.0"))
+    for candidate in (z, m, a, get_package("t", "2.0")):
+        repo.add_package(candidate)
+    mocker.patch.object(
+        solver.provider,
+        "_search_for_url",
+        return_value=Package("t", "1.0", source_type="url", source_url=url),
+    )
+
+    # When the URL is fetched late, candidate selection detects the conflict.
+    with pytest.raises(SolverProblemError, match=r"t \(>=2\.0\)"):
+        solver.solve()
+
+
+@pytest.mark.parametrize("locked", [False, True])
+@pytest.mark.parametrize("requires", [None, "z", "missing"])
+def test_solver_later_path_requires_an_already_selected_version_from_a_url(
+    repo: Repository,
+    package: ProjectPackage,
+    mocker: MockerFixture,
+    pool: RepositoryPool,
+    io: NullIO,
+    locked: bool,
+    requires: str | None,
+) -> None:
+    package.add_dependency(get_dependency("a", {"version": "1.0", "platform": "linux"}))
+    package.add_dependency(get_dependency("z"))
+    package.add_dependency(get_dependency("x"))
+    url = "https://example.org/x-2.0-py3-none-any.whl"
+    a = get_package("a", "1.0")
+    a.add_dependency(get_dependency("x", {"url": url, "platform": "win32"}))
+    z = get_package("z", "2.0")
+    z.add_dependency(get_dependency("a", {"platform": "win32"}))
+    index = get_package("x", "2.0")
+    for candidate in (a, get_package("z", "1.0"), z, index):
+        repo.add_package(candidate)
+    solver = Solver(package, pool, [], [index] if locked else [], io)
+    direct = Package("x", "2.0", source_type="url", source_url=url)
+    if requires:
+        # Requiring z <2 or a missing package should rule out z 2.0 on
+        # Windows, removing the only path that requires the direct origin.
+        direct.add_dependency(get_dependency(requires, "<2"))
+    mocker.patch.object(solver.provider, "_search_for_url", return_value=direct)
+
+    solved = solver.solve().get_solved_packages()
+
+    if requires:
+        assert direct not in solved
+        assert solved[index].markers[MAIN_GROUP].is_any()
+        assert not solved[z].markers[MAIN_GROUP].validate({"sys_platform": "win32"})
+    else:
+        assert solved[direct].markers[MAIN_GROUP] == parse_marker(
+            "sys_platform == 'win32'"
+        )
+        assert solved[index].markers[MAIN_GROUP] == parse_marker(
+            "sys_platform != 'win32'"
+        )
+
+
+def test_solver_does_not_fetch_an_unreachable_duplicate_origin(
+    solver: Solver, repo: Repository, package: ProjectPackage, mocker: MockerFixture
+) -> None:
+    package.add_dependency(get_dependency("a", {"platform": "linux"}))
+    a = get_package("a", "1.0")
+    a.add_dependency(get_dependency("t", ">=2.0"))
+    a.add_dependency(
+        get_dependency(
+            "t",
+            {"url": "https://example.org/t-1.0-py3-none-any.whl", "platform": "win32"},
+        )
+    )
+    t = get_package("t", "2.0")
+    repo.add_package(a)
+    repo.add_package(t)
+    fetch = mocker.patch.object(solver.provider, "_search_for_url")
+
+    solved = solver.solve().get_solved_packages()
+    fetch.assert_not_called()
+    assert _platforms(solved[t].markers[MAIN_GROUP]) == {"linux"}
+
+
+def test_solver_does_not_fetch_a_dependency_outside_the_current_solve(
+    solver: Solver, repo: Repository, package: ProjectPackage, mocker: MockerFixture
+) -> None:
+    package.add_dependency(
+        get_dependency(
+            "a", {"markers": "sys_platform == 'linux' or sys_platform == 'win32'"}
+        )
+    )
+    package.add_dependency(
+        get_dependency("gate", {"version": "1.0", "markers": "sys_platform != 'win32'"})
+    )
+    package.add_dependency(
+        get_dependency("gate", {"version": "2.0", "platform": "win32"})
+    )
+    gate1 = get_package("gate", "1.0")
+    gate1.add_dependency(get_dependency("a", {"version": "2.0", "platform": "linux"}))
+    gate2 = get_package("gate", "2.0")
+    gate2.add_dependency(get_dependency("a", "1.0"))
+
+    a1 = get_package("a", "1.0")
+    a2 = get_package("a", "2.0")
+    a2.add_dependency(
+        get_dependency(
+            "missing",
+            {
+                "url": "https://example.invalid/missing.whl",
+                "markers": "sys_platform == 'win32' or sys_platform == 'darwin'",
+            },
+        )
+    )
+    for candidate in (gate1, gate2, a1, a2):
+        repo.add_package(candidate)
+    fetch = mocker.patch.object(solver.provider, "_search_for_url")
+
+    solved = solver.solve().get_solved_packages()
+    fetch.assert_not_called()
+    assert _platforms(solved[a1].markers[MAIN_GROUP]) == {"win32"}
+    assert _platforms(solved[a2].markers[MAIN_GROUP]) == {"linux"}
+
+
+@pytest.mark.parametrize("other_source", ["url", "index"])
+def test_solver_backtracks_from_a_conflicting_source(
+    solver: Solver,
+    repo: Repository,
+    package: ProjectPackage,
+    mocker: MockerFixture,
+    other_source: str,
+) -> None:
+    package.add_dependency(get_dependency("parent", {"platform": "win32"}))
+    package.add_dependency(
+        get_dependency("target", {"version": "1.0", "source": "repo"})
+    )
+    parent1 = get_package("parent", "1.0")
+    parent2 = get_package("parent", "2.0")
+    url = "https://example.invalid/target-1.0.whl"
+    registry = Package("target", "1.0", source_type="legacy", source_reference="repo")
+    if other_source == "url":
+        parent2.add_dependency(get_dependency("target", {"url": url}))
+        direct = Package("target", "1.0", source_type="url", source_url=url)
+        mocker.patch.object(solver.provider, "_search_for_url", return_value=direct)
+    else:
+        parent2.add_dependency(
+            get_dependency("target", {"version": "1.0", "source": "other"})
+        )
+        other = Package("target", "1.0", source_type="legacy", source_reference="other")
+        solver.provider.pool.add_repository(Repository("other", [other]))
+    for candidate in (parent1, parent2, registry):
+        repo.add_package(candidate)
+
+    solved = solver.solve().get_solved_packages()
+    assert solved.keys() == {parent1, registry}
+    assert not solver._branches
+
+
+@pytest.mark.parametrize("constraint", [">=2", "*"])
+@pytest.mark.parametrize("extras", [True, False])
+def test_solver_does_not_inherit_a_disjoint_explicit_source_pin(
+    solver: Solver,
+    repo: Repository,
+    package: ProjectPackage,
+    constraint: str,
+    extras: bool,
+) -> None:
+    package.add_dependency(
+        get_dependency(
+            "target",
+            {
+                "version": "<2",
+                "extras": ["foo"] if extras else [],
+                "platform": "linux",
+                "source": "private",
+            },
+        )
+    )
+    package.add_dependency(get_dependency("parent"))
+    parent = get_package("parent", "1.0")
+    parent.add_dependency(
+        get_dependency(
+            "target",
+            {
+                "version": constraint,
+                "extras": ["bar"] if extras else [],
+                "platform": "win32",
+            },
+        )
+    )
+    private = Package("target", "1.0", source_type="legacy", source_reference="private")
+    private.extras = {canonicalize_name("foo"): []}
+    solver.provider.pool.add_repository(
+        Repository("private", [private]), priority=Priority.EXPLICIT
+    )
+    public = get_package("target", "2.0")
+    public.extras = {canonicalize_name("bar"): []}
+    repo.add_package(public)
+    repo.add_package(parent)
+
+    solved = solver.solve().get_solved_packages()
+    assert _platforms(solved[private].markers[MAIN_GROUP]) == {"linux"}
+    assert _platforms(solved[public].markers[MAIN_GROUP]) == {"win32"}
+
+
+@pytest.mark.parametrize("explicit", ["private", "PyPI"])
+def test_explicit_source_scope_survives_locking_and_installation(
+    package: ProjectPackage, io: NullIO, explicit: str
+) -> None:
+    package.add_dependency(
+        get_dependency(
+            "target", {"source": explicit, "platform": "linux", "extras": ["foo"]}
+        )
+    )
+    package.add_dependency(get_dependency("parent"))
+    parent = (
+        Package("parent", "1", source_type="legacy", source_reference="private")
+        if explicit == "PyPI"
+        else get_package("parent", "1")
+    )
+    parent.add_dependency(
+        get_dependency("target", {"platform": "win32", "extras": ["bar"]})
+    )
+    # The explicit source offers the newer release, so an unqualified
+    # search would prefer it if it were allowed.
+    pypi = get_package("target", "2" if explicit == "PyPI" else "1")
+    private = Package(
+        "target",
+        "2" if explicit == "private" else "1",
+        source_type="legacy",
+        source_reference="private",
+    )
+    pinned, default = (pypi, private) if explicit == "PyPI" else (private, pypi)
+    primary = "private" if explicit == "PyPI" else "PyPI"
+    pool = RepositoryPool([Repository(primary, [parent, default])])
+    pool.add_repository(Repository(explicit, [pinned]), priority=Priority.EXPLICIT)
+
+    locked = list(Solver(package, pool, [], [], io).solve().get_solved_packages())
+    solved = Solver(package, pool, [], locked, io).solve().get_solved_packages()
+    assert _platforms(solved[pinned].markers[MAIN_GROUP]) == {"linux"}
+    assert _platforms(solved[default].markers[MAIN_GROUP]) == {"win32"}
+
+    for platform, expected in (("linux", pinned), ("win32", default)):
+        offline = RepositoryPool.from_packages(locked, None, source_pool=pool)
+        solver = Solver(package, offline, [], locked, io)
+        solver.provider.load_deferred(False)
+        with solver.use_environment(MockEnv(platform=platform)):
+            ops = solver.solve().calculate_operations()
+        assert {op.package for op in ops if not op.skipped} == {parent, expected}
+
+
+@pytest.mark.parametrize(
+    ("active", "inactive"),
+    [
+        ([], [("1", "", [])]),
+        ([], [("1", "", []), ("2", "", [])]),
+        ([], [("1", "Linux", []), ("2", "Darwin", [])]),
+        ([], [("1", "Linux", ["foo"]), ("2", "Darwin", ["bar"])]),
+        (["1"], [("2", "", [])]),
+        (["1"], [("2", "", ["bar"])]),
+        (["1", "<2"], [("2", "", [])]),
+    ],
+)
+def test_solver_split_count_is_not_exponential_for_unreachable_dependencies(
+    solver: Solver,
+    repo: Repository,
+    package: ProjectPackage,
+    active: list[str],
+    inactive: list[tuple[str, str, list[str]]],
+) -> None:
+    """Each parent has a dependency that does not apply where the parent does."""
+    axes = [
+        ("sys_platform == 'linux'", "sys_platform != 'linux'"),
+        ("python_version >= '3.10'", "python_version < '3.10'"),
+        ("platform_machine == 'x86_64'", "platform_machine != 'x86_64'"),
+        ("implementation_name == 'cpython'", "implementation_name != 'cpython'"),
+        ("os_name == 'posix'", "os_name != 'posix'"),
+    ]
+    parents = {}
+    for i, (marker, inverse_marker) in enumerate(axes):
+        package.add_dependency(get_dependency(f"p{i}", {"markers": marker}))
+        parent = get_package(f"p{i}", "1.0")
+        for version in active:
+            parent.add_dependency(
+                get_dependency(f"q{i}", {"version": version, "markers": marker})
+            )
+        for version, system, extras in inactive:
+            condition = inverse_marker
+            if system:
+                condition += f" and platform_system == '{system}'"
+            parent.add_dependency(
+                get_dependency(
+                    f"q{i}",
+                    {"version": version, "markers": condition, "extras": extras},
+                )
+            )
+        repo.add_package(parent)
+        repo.add_package(get_package(f"q{i}", "1.0"))
+        parents[parent] = parse_marker(marker)
+        if active:
+            parents[get_package(f"q{i}", "1.0")] = parse_marker(marker)
+
+    solved = solver.solve().get_solved_packages()
+
+    assert {p: info.markers[MAIN_GROUP] for p, info in solved.items()} == parents
+    assert not solver._branches
+
+
+@pytest.mark.parametrize("older", ["a", "z"])
+def test_solver_can_avoid_a_duplicate_conflict_reached_by_a_later_path(
+    solver: Solver, repo: Repository, package: ProjectPackage, older: str
+) -> None:
+    package.add_dependency(get_dependency("a", {"platform": "linux", "version": "<3"}))
+    package.add_dependency(get_dependency("z"))
+    a = get_package("a", "2")
+    z = get_package("z", "2")
+    z.add_dependency(get_dependency("a", {"platform": "win32"}))
+    for version in ("1", "2"):
+        a.add_dependency(get_dependency("t", {"version": version, "platform": "win32"}))
+        repo.add_package(get_package("t", version))
+    alternative = get_package(older, "1")
+    for candidate in (a, z, alternative):
+        repo.add_package(candidate)
+
+    solved = solver.solve().get_solved_packages()
+    assert solved.keys() == {alternative, z if older == "a" else a}
+
+
+@pytest.mark.parametrize("conflict", [False, True])
+def test_solver_does_not_split_for_each_later_path(
+    solver: Solver, repo: Repository, package: ProjectPackage, conflict: bool
+) -> None:
+    """
+    The dependencies of the parents only apply on the paths through m.
+    One version of each target suffices. If t0 is unavailable, only p0
+    needs two versions, so only its marker should split the solve.
+    """
+    axes = [
+        ("sys_platform == 'linux'", "sys_platform != 'linux'"),
+        ("platform_machine == 'x86_64'", "platform_machine != 'x86_64'"),
+        ("implementation_name == 'cpython'", "implementation_name != 'cpython'"),
+    ]
+    package.add_dependency(get_dependency("z", "*"))
+    z = get_package("z", "1.0")
+    z.add_dependency(get_dependency("m", "*"))
+    m = get_package("m", "1.0")
+    expected = {z: "", m: ""}
+    for i, (marker, inverse_marker) in enumerate(axes):
+        package.add_dependency(
+            get_dependency(f"p{i}", {"version": "2.0", "markers": marker})
+        )
+        m.add_dependency(get_dependency(f"p{i}", {"markers": inverse_marker}))
+        parent = get_package(f"p{i}", "2.0")
+        parent.add_dependency(
+            get_dependency(f"t{i}", {"version": "1.0", "markers": inverse_marker})
+        )
+        if conflict and i == 0:
+            expected[parent] = marker
+            expected[get_package("p0", "1.0")] = inverse_marker
+        else:
+            m.add_dependency(get_dependency(f"t{i}", "*"))
+            expected[parent] = ""
+            expected[get_package(f"t{i}", "1.0")] = ""
+            repo.add_package(get_package(f"t{i}", "2.0"))
+    for candidate in expected:
+        repo.add_package(candidate)
+
+    solved = solver.solve().get_solved_packages()
+
+    assert {p: info.markers[MAIN_GROUP] for p, info in solved.items()} == {
+        p: parse_marker(marker) for p, marker in expected.items()
+    }
+    assert len(solver._branches) == (2 if conflict else 0)
+
+
+@pytest.mark.parametrize("keep_x", [False, True])
+def test_solver_drops_later_path_when_its_parent_is_downgraded(
+    repo: Repository,
+    package: ProjectPackage,
+    pool: RepositoryPool,
+    io: NullIO,
+    keep_x: bool,
+) -> None:
+    """
+    z 2.0 reaches a on Windows, where they disagree about x. Choosing z 1.0
+    removes that path, so a is only needed on Linux and must not constrain x.
+    """
+    package.add_dependency(get_dependency("a", {"version": "1.0", "platform": "linux"}))
+    package.add_dependency(get_dependency("z"))
+    a = get_package("a", "1.0")
+    a.add_dependency(get_dependency("x", {"version": "1.0", "platform": "win32"}))
+    z1 = get_package("z", "1.0")
+    z2 = get_package("z", "2.0")
+    z2.add_dependency(get_dependency("a", {"platform": "win32"}))
+    z2.add_dependency(get_dependency("x", "2.0"))
+    x1, x2 = get_package("x", "1.0"), get_package("x", "2.0")
+    if keep_x:
+        z1.add_dependency(get_dependency("x"))
+    else:
+        # The discarded path must not expose x1's conflicting requirements.
+        x1.add_dependency(get_dependency("y", "1.0"))
+        x1.add_dependency(get_dependency("y", "2.0"))
+    for candidate in (a, z1, z2, x1, x2):
+        repo.add_package(candidate)
+
+    solver = Solver(package, pool, [], [x2] if keep_x else [], io)
+    solved = solver.solve().get_solved_packages()
+
+    assert solved.keys() == ({a, z1, x2} if keep_x else {a, z1})
+    assert solved[a].markers[MAIN_GROUP] == parse_marker("sys_platform == 'linux'")
+    assert solved[z1].markers[MAIN_GROUP].is_any()
+
+
+def test_solver_drops_descendant_constraints_of_a_discarded_path(
+    repo: Repository, package: ProjectPackage, pool: RepositoryPool, io: NullIO
+) -> None:
+    """Only z 2.0 reaches x through a on Windows. z 1.0 needs x only on Linux."""
+    package.add_dependency(get_dependency("a", {"version": "1.0", "platform": "linux"}))
+    package.add_dependency(get_dependency("z"))
+    a = get_package("a", "1.0")
+    a.add_dependency(get_dependency("x", {"platform": "win32"}))
+    x = get_package("x", "1.0")
+    x.add_dependency(get_dependency("y", {"version": "1.0", "platform": "win32"}))
+    z1 = get_package("z", "1.0")
+    z1.add_dependency(get_dependency("x", {"platform": "linux"}))
+    z1.add_dependency(get_dependency("y"))
+    z2 = get_package("z", "2.0")
+    z2.add_dependency(get_dependency("a", {"platform": "win32"}))
+    z2.add_dependency(get_dependency("y", "2.0"))
+    y2 = get_package("y", "2.0")
+    for candidate in (a, x, z1, z2, get_package("y", "1.0"), y2):
+        repo.add_package(candidate)
+
+    solved = Solver(package, pool, [], [y2], io).solve().get_solved_packages()
+
+    assert solved.keys() == {a, x, z1, y2}
+    assert solved[x].markers[MAIN_GROUP] == parse_marker("sys_platform == 'linux'")
+
+
+def test_solver_propagates_unconditional_descendants_of_a_late_path(
+    solver: Solver, repo: Repository, package: ProjectPackage, mocker: MockerFixture
+) -> None:
+    package.add_dependency(get_dependency("a", {"version": "1.0", "platform": "linux"}))
+    package.add_dependency(get_dependency("b"))
+    a, b, c = (get_package(name, "1.0") for name in "abc")
+    a.add_dependency(get_dependency("p0", {"platform": "win32"}))
+    b.add_dependency(get_dependency("c"))
+    c.add_dependency(get_dependency("a", {"platform": "win32"}))
+    chain = [get_package(f"p{i}", "1.0") for i in range(20)]
+    for parent, child in itertools.pairwise(chain):
+        parent.add_dependency(get_dependency(child.name))
+    for candidate in (a, b, c, *chain):
+        repo.add_package(candidate)
+    checks = mocker.spy(solver.provider, "missed_requirements")
+
+    solved = solver.solve().get_solved_packages()
+
+    assert solved[chain[-1]].markers[MAIN_GROUP] == parse_marker(
+        "sys_platform == 'win32'"
+    )
+    assert checks.call_count < len(chain)
+
+
+def test_solver_shares_a_later_path_across_versions_of_its_ancestors(
+    solver: Solver, repo: Repository, package: ProjectPackage, mocker: MockerFixture
+) -> None:
+    """Every b -> c -> a path rules out the same newer releases of a."""
+    set_package_python_versions(solver.provider, ">=3.9")
+    package.add_dependency(get_dependency("a", {"python": "<3.12"}))
+    package.add_dependency(get_dependency("b"))
+    a1 = get_package("a", "1.0")
+    repo.add_package(a1)
+    versions = range(2, 10)
+    for i in versions:
+        a, b, c = (get_package(name, f"{i}.0") for name in "abc")
+        a.add_dependency(
+            get_dependency("missing", {"version": "2.0", "python": ">=3.12"})
+        )
+        b.add_dependency(get_dependency("c"))
+        c.add_dependency(get_dependency("a", {"python": ">=3.12"}))
+        for candidate in (a, b, c):
+            repo.add_package(candidate)
+
+    complete = mocker.spy(solver.provider, "complete_package")
+    solved = solver.solve().get_solved_packages()
+
+    assert solved[a1].markers[MAIN_GROUP].is_any()
+    assert complete.call_count < len(versions) ** 2
+
+
+def test_solver_splits_when_later_path_needs_another_version(
+    solver: Solver, repo: Repository, package: ProjectPackage
+) -> None:
+    """
+    d 2.0 is first reached where its dependency on a does not apply, and later
+    through c where it does. Since a 2.0 does not exist, d 1.0 must be chosen
+    there, which needs a split.
+    """
+    set_package_python_versions(solver.provider, ">=3.9")
+    package.add_dependency(
+        get_dependency(
+            "d",
+            {
+                "version": "2.0",
+                "markers": "sys_platform == 'linux' and python_version < '3.10'",
+            },
+        )
+    )
+    package.add_dependency(get_dependency("c", {"markers": "sys_platform != 'win32'"}))
+    c = get_package("c", "1.0")
+    c.add_dependency(get_dependency("d", {"markers": "sys_platform == 'darwin'"}))
+    d1 = get_package("d", "1.0")
+    d2 = get_package("d", "2.0")
+    d2.add_dependency(
+        get_dependency("a", {"version": "2.0", "markers": "python_version >= '3.10'"})
+    )
+    for candidate in (c, d1, d2):
+        repo.add_package(candidate)
+
+    solved = solver.solve().get_solved_packages()
+
+    assert solved.keys() == {c, d1, d2}
+    assert solved[d1].markers[MAIN_GROUP] == parse_marker(
+        "sys_platform == 'darwin' and python_version >= '3.10'"
+    )
+
+
+def test_solver_unreachable_dependency_does_not_expose_self_conflicting_candidate(
+    solver: Solver, repo: Repository, package: ProjectPackage
+) -> None:
+    """
+    The dependency from g to x never applies. It must not cause a separate run
+    for win32 in which g's constraint on a is missing, so that the solver aborts
+    because of a 2.0, whose requirements contradict each other on win32.
+    """
+    package.add_dependency(get_dependency("a", "*"))
+    package.add_dependency(get_dependency("g", {"platform": "linux"}))
+    g = get_package("g", "1.0")
+    g.add_dependency(get_dependency("a", "<2"))
+    g.add_dependency(get_dependency("x", {"platform": "win32"}))
+    a1 = get_package("a", "1.0")
+    a2 = get_package("a", "2.0")
+    for version in ("1.0", "2.0"):
+        a2.add_dependency(
+            get_dependency("t", {"version": version, "platform": "win32"})
+        )
+        repo.add_package(get_package("t", version))
+    for candidate in (g, a1, a2, get_package("x", "1.0")):
+        repo.add_package(candidate)
+
+    solved = solver.solve().get_solved_packages()
+
+    assert solved.keys() == {a1, g}
+    assert solved[a1].markers[MAIN_GROUP].is_any()
+    assert _platforms(solved[g].markers[MAIN_GROUP]) == {"linux"}
+
+
+def test_solver_unreachable_dependency_does_not_cause_multiple_versions(
+    solver: Solver, repo: Repository, package: ProjectPackage
+) -> None:
+    """The dependency from a to x never applies, so one version of leaf suffices."""
+    package.add_dependency(get_dependency("a", {"platform": "linux"}))
+    package.add_dependency(get_dependency("leaf", "*"))
+    a = get_package("a", "1.0")
+    a.add_dependency(get_dependency("leaf", "<2"))
+    a.add_dependency(get_dependency("x", {"platform": "win32"}))
+    leaf1 = get_package("leaf", "1.0")
+    leaf2 = get_package("leaf", "2.0")
+    for candidate in (a, leaf1, leaf2, get_package("x", "1.0")):
+        repo.add_package(candidate)
+
+    solved = solver.solve().get_solved_packages()
+
+    assert solved.keys() == {a, leaf1}
+    assert solved[leaf1].markers[MAIN_GROUP].is_any()
+
+
+@pytest.mark.parametrize("extras", [[], ["foo"]])
+def test_solver_keeps_base_package_of_package_with_extras_on_prerelease_python(
+    solver: Solver, repo: Repository, package: ProjectPackage, extras: list[str]
+) -> None:
+    package.python_versions = ">=3.14"
+    package.add_dependency(get_dependency("a", {"version": "*", "extras": extras}))
+    a = get_package("a", "1.0")
+    a.python_versions = ">=3.14.0"
+    a.extras = {canonicalize_name("foo"): []}
+    repo.add_package(a)
+
+    env = MockEnv(
+        (3, 14, 0, "candidate", 2), marker_env={"python_full_version": "3.14.0rc2"}
+    )
+    with solver.use_environment(env):
+        solved = solver.solve().get_solved_packages()
+
+    assert solved.keys() == {a}
+
+
+def test_solver_does_not_split_for_python_constraint_of_package_with_extras(
+    solver: Solver, repo: Repository, package: ProjectPackage
+) -> None:
+    """a 2.0 has to be rejected because of its Python constraint without a split."""
+    set_package_python_versions(solver.provider, ">=3.9")
+    package.add_dependency(
+        get_dependency(
+            "a",
+            {"version": "*", "extras": ["foo"], "markers": "python_version < '3.12'"},
+        )
+    )
+    a1 = get_package("a", "1.0")
+    a2 = get_package("a", "2.0")
+    a2.python_versions = ">=3.12"
+    for candidate in (a1, a2):
+        candidate.extras = {canonicalize_name("foo"): []}
+        repo.add_package(candidate)
+
+    solved = solver.solve().get_solved_packages()
+
+    assert solved.keys() == {a1}
+    assert solved[a1].markers[MAIN_GROUP] == parse_marker("python_version < '3.12'")
+    assert solver._branches == []
 
 
 def test_solver_duplicate_dependencies_with_overlapping_markers_simple(
@@ -4594,10 +6013,8 @@ def test_solver_discards_packages_with_empty_markers(
         )
     )
     package_a.add_dependency(Factory.create_dependency("c", "^0.2.0"))
-    package_b = get_package("b", "0.1.0")
     package_c = get_package("c", "0.2.0")
     repo.add_package(package_a)
-    repo.add_package(package_b)
     repo.add_package(package_c)
 
     solver = Solver(package, pool, [], [], io)
@@ -4908,6 +6325,32 @@ def test_solver_cannot_choose_another_version_for_url_dependencies(
     # via the git dependency
     with pytest.raises(SolverProblemError):
         solver.solve()
+
+
+def test_solver_can_still_use_the_index_after_excluding_a_git_release(
+    solver: Solver, repo: Repository, package: ProjectPackage, mocker: MockerFixture
+) -> None:
+    set_package_python_versions(solver.provider, ">=3.10,<3.13")
+    package.add_dependency(get_dependency("f"))
+    package.add_dependency(get_dependency("e"))
+    f = get_package("f", "3")
+    f.add_dependency(get_dependency("b"))
+    e = get_package("e", "2")
+    url = "https://example.org/b.git"
+    e.add_dependency(
+        get_dependency("b", {"git": url, "branch": "main", "python": ">=3.11"})
+    )
+    git = Package("b", "4", source_type="git", source_url=url, source_reference="main")
+    git.python_versions = ">=3.11"
+    mocker.patch.object(solver.provider, "_search_for_vcs", return_value=git)
+    index = get_package("b", "3")
+    for candidate in (f, e, index):
+        repo.add_package(candidate)
+
+    solved = solver.solve().get_solved_packages()
+
+    assert solved[index].markers[MAIN_GROUP] == parse_marker("python_version == '3.10'")
+    assert solved[git].markers[MAIN_GROUP] == parse_marker("python_version >= '3.11'")
 
 
 def test_solver_uses_repository_where_url_dependency_does_not_support_python(
@@ -5404,7 +6847,7 @@ def test_solver_should_not_raise_errors_for_irrelevant_transitive_python_constra
         raise RuntimeError
 
     mocker.patch(
-        "poetry.mixology.version_solver.VersionSolver._choose_next",
+        "poetry.puzzle.resolution_model.ResolutionModel.choose_next",
         side_effect=patched_choose_next,
     )
 
@@ -5466,7 +6909,7 @@ def test_solver_should_not_raise_errors_for_irrelevant_transitive_python_constra
         raise RuntimeError
 
     mocker.patch(
-        "poetry.mixology.version_solver.VersionSolver._choose_next",
+        "poetry.puzzle.resolution_model.ResolutionModel.choose_next",
         side_effect=patched_choose_next,
     )
 
@@ -6739,7 +8182,9 @@ def test_solver_resolves_duplicate_extra_dependencies_missing_from_requires(
     earlier resolution (regression test for #10314).
     """
     package.add_dependency(
-        Factory.create_dependency("A", {"version": "*", "extras": ["foo"]})
+        Factory.create_dependency(
+            "A", {"url": "https://example.org", "extras": ["foo"]}
+        )
     )
 
     package_a = Package("A", "1.0", source_type="url", source_url="https://example.org")

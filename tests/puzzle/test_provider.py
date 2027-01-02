@@ -87,6 +87,34 @@ def provider(root: ProjectPackage, pool: RepositoryPool) -> Provider:
     return Provider(root, pool, NullIO())
 
 
+def test_many_mutually_exclusive_markers(
+    provider: Provider, root: ProjectPackage
+) -> None:
+    dependencies = [
+        Dependency.create_from_pep_508(f'foo=={i}; sys_platform == "platform{i}"')
+        for i in range(20)
+    ]
+    expected = [dep.to_pep_508() for dep in dependencies]
+    resolved = provider._resolve_overlapping_markers(root, dependencies, None)
+    assert [dep.to_pep_508() for dep in resolved] == expected
+
+
+def test_irrelevant_extras_do_not_require_checking_every_combination(
+    root: ProjectPackage, pool: RepositoryPool, mocker: MockerFixture
+) -> None:
+    root.python_versions = ">=3.11"
+    provider = Provider(root, pool, NullIO())
+    dependencies = [
+        Dependency.create_from_pep_508(
+            f'foo=={i}; extra == "opt{i}" and python_version < "3.10"'
+        )
+        for i in range(12)
+    ]
+    checks = mocker.spy(provider, "_is_relevant_marker")
+    assert provider._resolve_overlapping_markers(root, dependencies, None) == []
+    assert checks.call_count <= 2 * len(dependencies) + 1
+
+
 @pytest.fixture
 def release_info() -> PackageInfo:
     return PackageInfo(
@@ -228,6 +256,7 @@ def test_search_for(
 )
 def test_search_for_direct_origin_and_extras(
     provider: Provider,
+    root: ProjectPackage,
     repository: Repository,
     mocker: MockerFixture,
     dependency: Dependency,
@@ -235,6 +264,7 @@ def test_search_for_direct_origin_and_extras(
     expected_before: list[Package],
     expected_after: list[Package],
 ) -> None:
+    root.add_dependency(direct_origin_dependency)
     foo2a_direct_origin = Package("foo", "2a", source_type="url", source_url=SOME_URL)
     mocker.patch(
         "poetry.puzzle.provider.Provider.search_for_direct_origin_dependency",
@@ -998,7 +1028,7 @@ def test_complete_package_fetches_optional_vcs_dependency_only_if_requested(
 def test_complete_package_finds_locked_package_in_explicit_source(
     root: ProjectPackage, pool: RepositoryPool
 ) -> None:
-    package = Package("a", "1.0", source_reference="explicit")
+    package = Package("a", "1.0", source_type="legacy", source_reference="explicit")
     explicit_repo = Repository("explicit")
     explicit_repo.add_package(package)
     pool.add_repository(explicit_repo, priority=Priority.EXPLICIT)
@@ -1006,7 +1036,9 @@ def test_complete_package_finds_locked_package_in_explicit_source(
     root_dependency = get_dependency("a", ">0")
     root_dependency.source_name = "explicit"
     root.add_dependency(root_dependency)
-    locked_package = Package("a", "1.0", source_reference="explicit")
+    locked_package = Package(
+        "a", "1.0", source_type="legacy", source_reference="explicit"
+    )
     provider = Provider(root, pool, NullIO(), locked=[locked_package])
     provider.complete_package(DependencyPackage(root.to_dependency(), root))
 
