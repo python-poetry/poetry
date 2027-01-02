@@ -10,9 +10,11 @@ import tomlrt
 
 from packaging.utils import canonicalize_name
 from poetry.core.constraints.version import Version
+from poetry.core.packages.dependency_group import MAIN_GROUP
 from poetry.core.packages.package import Package
 
 from poetry.console.commands.installer_command import InstallerCommand
+from poetry.packages.locker import Locker
 from poetry.puzzle.exceptions import SolverProblemError
 from poetry.repositories.legacy_repository import LegacyRepository
 from poetry.utils.dependency_specification import RequirementsParser
@@ -1119,6 +1121,103 @@ def test_add_constraint_with_optional(
                 break
         assert added_package is not None
         assert added_package.get("markers") == 'extra == "my-extra"'
+
+
+@pytest.mark.parametrize(
+    ("dependencies", "extras", "command", "expected_optional", "expected_extras"),
+    [
+        # required dependency is added to an extra
+        (
+            ["cachy (>=0.1.0)"],
+            {"other": ["tomlkit (<2)"]},
+            "cachy=0.2.0 --optional my-extra",
+            False,
+            None,
+        ),
+        # dependency of an extra is added to another extra
+        (
+            [],
+            {"other": ["cachy (>=0.1.0)"]},
+            "cachy=0.2.0 --optional my-extra",
+            True,
+            {"other", "my-extra"},
+        ),
+        # dependency of two extras is updated in one of them
+        (
+            [],
+            {"other": ["cachy (>=0.1.0)"], "my-extra": ["cachy (>=0.1.0)"]},
+            "cachy=0.2.0 --optional my-extra",
+            True,
+            {"other", "my-extra"},
+        ),
+        # dependency of an extra is added as required dependency
+        (
+            [],
+            {"other": ["cachy (>=0.1.0)"]},
+            "cachy=0.2.0",
+            False,
+            None,
+        ),
+    ],
+)
+def test_add_locks_all_occurrences_of_dependency_in_project_section(
+    app: PoetryTestApplication,
+    tester: CommandTester,
+    dependencies: list[str],
+    extras: dict[str, list[str]],
+    command: str,
+    expected_optional: bool,
+    expected_extras: set[str] | None,
+) -> None:
+    pyproject = app.poetry.file.read()
+    pyproject["project"]["dependencies"] = dependencies
+    pyproject["project"]["optional-dependencies"] = extras
+    app.poetry.file.write(pyproject)
+    app.reset_poetry()
+    assert isinstance(app.poetry.locker, DummyLocker)
+    app.poetry.locker.write()
+
+    tester.execute(command)
+
+    # The lock file must reflect all entries in pyproject.toml,
+    # not only the one that has been added.
+    locker = Locker(app.poetry.locker.lock, app.poetry.file.read())
+    assert locker.is_fresh()
+    package, info = next(
+        (p, i) for p, i in locker.locked_packages().items() if p.name == "cachy"
+    )
+    assert package.optional is expected_optional
+    marker = info.markers[MAIN_GROUP]
+    if expected_extras is None:
+        assert marker.is_any()
+    else:
+        assert not marker.validate({"extra": set()})
+        for extra in expected_extras:
+            assert marker.validate({"extra": {extra}})
+
+
+def test_add_keeps_poetry_specific_information_of_other_extras(
+    app: PoetryTestApplication, tester: CommandTester
+) -> None:
+    pyproject = app.poetry.file.read()
+    pyproject["project"]["dependencies"] = ["tomlkit (<1)"]
+    pyproject["project"]["optional-dependencies"] = {"other": ["cachy (>=0.1.0)"]}
+    pyproject["tool"]["poetry"]["dependencies"]["cachy"] = {"allow-prereleases": True}
+    app.poetry.file.write(pyproject)
+    app.reset_poetry()
+
+    tester.execute("cachy=0.2.0 --optional my-extra")
+
+    # The dependencies that have been locked must be the same as the ones
+    # that are loaded from the written pyproject.toml.
+    assert isinstance(tester.command, InstallerCommand)
+    locked_group = tester.command.poetry.package.dependency_group(MAIN_GROUP)
+    app.reset_poetry()
+    group = app.poetry.package.dependency_group(MAIN_GROUP)
+    cachy = [d for d in locked_group.dependencies_for_locking if d.name == "cachy"]
+    assert len(cachy) == 2
+    assert all(d.allows_prereleases() for d in cachy)
+    assert locked_group.dependencies_for_locking == group.dependencies_for_locking
 
 
 def test_add_constraint_with_optional_not_main_group(
