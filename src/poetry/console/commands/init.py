@@ -101,7 +101,7 @@ The <c1>init</c1> command creates a basic <comment>pyproject.toml</> file in the
         pyproject = PyProjectTOML(project_path / "pyproject.toml")
 
         if pyproject.file.exists():
-            if pyproject.is_poetry_project():
+            if pyproject.is_poetry_project() or "project" in pyproject.data:
                 self.line_error(
                     "<error>A pyproject.toml file with a project and/or"
                     " a poetry section already exists.</error>"
@@ -252,6 +252,14 @@ The <c1>init</c1> command creates a basic <comment>pyproject.toml</> file in the
             layout_.create(project_path, with_pyproject=False)
 
         content = layout_.generate_project_content(project_path)
+        for section in content:
+            if section != "tool" and section in pyproject.data:
+                self.line_error(
+                    f"<error>A pyproject.toml file with a defined {section} section"
+                    " already exists.</error>"
+                )
+                return 1
+
         for section, value in content.items():
             if section == "tool":
                 # Preserve existing entries in the shared [tool] namespace.

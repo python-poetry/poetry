@@ -1033,6 +1033,82 @@ build-backend = "setuptools.build_meta"
 
 
 @pytest.mark.parametrize(
+    ("existing_toml", "args", "expected_error"),
+    [
+        (
+            """\
+[project]
+name = "foo"
+dynamic = ["version"]
+dependencies = ["requests>=2"]
+
+[project.scripts]
+foo = "foo:main"
+""",
+            (
+                "--name my-package "
+                "--author 'Your Name <you@example.com>' "
+                "--python '>=3.11'"
+            ),
+            (
+                "A pyproject.toml file with a project and/or a poetry section "
+                "already exists.\n"
+            ),
+        ),
+        (
+            """\
+[project]
+name = "foo"
+dependencies = ["requests>=2"]
+""",
+            (
+                "--name my-package "
+                "--author 'Your Name <you@example.com>' "
+                "--python '>=3.11'"
+            ),
+            (
+                "A pyproject.toml file with a project and/or a poetry section "
+                "already exists.\n"
+            ),
+        ),
+        (
+            """\
+[dependency-groups]
+dev = ["pytest>=8"]
+""",
+            (
+                "--name my-package "
+                "--author 'Your Name <you@example.com>' "
+                "--python '>=3.11' "
+                "--dev-dependency pytest"
+            ),
+            (
+                "A pyproject.toml file with a defined dependency-groups section "
+                "already exists.\n"
+            ),
+        ),
+    ],
+)
+def test_init_refuses_to_overwrite_existing_generated_sections(
+    tester: CommandTester,
+    repo: DummyRepository,
+    source_dir: Path,
+    existing_toml: str,
+    args: str,
+    expected_error: str,
+) -> None:
+    repo.add_package(get_package("pytest", "9.0.0"))
+    pyproject_file = source_dir / "pyproject.toml"
+    pyproject_file.write_text(existing_toml, encoding="utf-8")
+
+    result = tester.execute(args=args, interactive=False)
+
+    assert result == 1
+    assert tester.io.fetch_error() == expected_error
+    assert pyproject_file.read_text(encoding="utf-8") == existing_toml
+
+
+@pytest.mark.parametrize(
     "name",
     [
         None,
