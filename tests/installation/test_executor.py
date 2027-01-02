@@ -1290,12 +1290,14 @@ def test_executor_should_write_pep610_url_references_for_git(
             url=package.source_url,
             source_root=mocker.ANY,
             revision=source_resolved_reference,
+            name=None,
         )
         prepare_spy.assert_called_once()
         assert prepare_spy.spy_return.exists(), "cached file should not be deleted"
         assert (prepare_spy.spy_return.parent / ".created_from_git_dependency").exists()
 
 
+@pytest.mark.parametrize("disable_cache", [False, True])
 def test_executor_should_write_pep610_url_references_for_editable_git(
     tmp_venv: VirtualEnv,
     pool: RepositoryPool,
@@ -1304,7 +1306,7 @@ def test_executor_should_write_pep610_url_references_for_editable_git(
     io: BufferedIO,
     wheel: Path,
     mocker: MockerFixture,
-    fixture_dir: FixtureDirGetter,
+    disable_cache: bool,
 ) -> None:
     source_resolved_reference = "123456"
     source_url = "https://github.com/demo/demo.git"
@@ -1323,8 +1325,9 @@ def test_executor_should_write_pep610_url_references_for_editable_git(
     chef.set_directory_wheel(wheel)
     prepare_spy = mocker.spy(chef, "prepare")
     cache_spy = mocker.spy(artifact_cache, "get_cached_archive_for_git")
+    clone_spy = mocker.spy(Git, "clone")
 
-    executor = Executor(tmp_venv, pool, config, io)
+    executor = Executor(tmp_venv, pool, config, io, disable_cache=disable_cache)
     executor._chef = chef
     executor.execute([Install(package)])
     assert package.source_url is not None
@@ -1339,8 +1342,114 @@ def test_executor_should_write_pep610_url_references_for_editable_git(
 
     cache_spy.assert_not_called()
     prepare_spy.assert_called_once()
-    assert not prepare_spy.spy_return.exists(), "editable git should not be cached"
-    assert not (prepare_spy.spy_return.parent / ".created_from_git_dependency").exists()
+    assert not prepare_spy.spy_return.parent.exists()
+    clone_spy.assert_called_once_with(
+        url=source_url,
+        source_root=tmp_venv.path / "src",
+        revision=source_resolved_reference,
+        name=None,
+    )
+    assert Path(package.source_url).is_dir()
+
+
+@pytest.mark.parametrize("update", [False, True])
+def test_executor_should_not_use_git_cache_when_disable_cache_is_true(
+    tmp_venv: VirtualEnv,
+    pool: RepositoryPool,
+    config: Config,
+    artifact_cache: ArtifactCache,
+    io: BufferedIO,
+    wheel: Path,
+    mocker: MockerFixture,
+    fixture_dir: FixtureDirGetter,
+    update: bool,
+) -> None:
+    link_cached = fixture_dir("distributions") / "demo-0.1.2-py2.py3-none-any.whl"
+    cache_mock = mocker.patch(
+        "poetry.utils.cache.ArtifactCache.get_cached_archive_for_git",
+        return_value=link_cached,
+    )
+    clone_spy = mocker.spy(Git, "clone")
+    shared_checkout = tmp_venv.path / "src" / "demo"
+    shared_checkout.mkdir(parents=True)
+
+    source_resolved_reference = "123456"
+    source_url = "https://github.com/demo/demo.git"
+
+    package = Package(
+        "demo",
+        "0.1.2",
+        source_type="git",
+        source_reference="master",
+        source_resolved_reference=source_resolved_reference,
+        source_url=source_url,
+    )
+
+    chef = Chef(artifact_cache, tmp_venv, Factory.create_pool(config))
+    chef.set_directory_wheel(wheel)
+    prepare_spy = mocker.spy(chef, "prepare")
+
+    operation: Install | Update
+    if update:
+        config.merge({"installer": {"builtin-uninstall": True}})
+        old_package = Package("demo", "0.1.1", source_type="git", source_url=source_url)
+        operation = Update(old_package, package)
+    else:
+        operation = Install(package)
+
+    executor = Executor(tmp_venv, pool, config, io, disable_cache=True)
+    executor._chef = chef
+    assert executor.execute([operation]) == 0
+    assert package.source_url == source_url
+    verify_installed_distribution(
+        tmp_venv,
+        package,
+        {
+            "vcs_info": {
+                "vcs": "git",
+                "requested_revision": "master",
+                "commit_id": source_resolved_reference,
+            },
+            "url": package.source_url,
+        },
+    )
+
+    cache_mock.assert_not_called()
+    prepare_spy.assert_called_once()
+    assert not prepare_spy.spy_return.parent.exists()
+    clone_spy.assert_called_once_with(
+        url=source_url,
+        source_root=mocker.ANY,
+        revision=source_resolved_reference,
+        name="source",
+    )
+    clone_root = clone_spy.call_args.kwargs["source_root"]
+    assert clone_root != shared_checkout.parent
+    assert not clone_root.exists()
+    if update:
+        assert not shared_checkout.exists()
+    else:
+        assert not list(shared_checkout.iterdir())
+
+
+def test_executor_should_cleanup_git_build_directory_on_error(
+    env: MockEnv,
+    pool: RepositoryPool,
+    config: Config,
+    io: BufferedIO,
+    mocker: MockerFixture,
+) -> None:
+    source_url = "https://github.com/demo/demo.git"
+    package = Package("demo", "0.1.2", source_type="git", source_url=source_url)
+    executor = Executor(env, pool, config, io, disable_cache=True)
+    build = mocker.patch.object(
+        executor._chef, "_prepare", side_effect=RuntimeError("build failed")
+    )
+
+    assert executor.execute([Install(package)]) == 1
+    assert package.source_url == source_url
+    build.assert_called_once()
+    assert not build.call_args.kwargs["destination"].exists()
 
 
 def test_executor_should_append_subdirectory_for_git(
