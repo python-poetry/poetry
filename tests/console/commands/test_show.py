@@ -2872,11 +2872,17 @@ cachy 0.1.0 0.3.0 Cachy package
 
 
 @output_format_parametrize
+@pytest.mark.parametrize(
+    ("columns", "expected_text"), [(20, "cachy 0.2.0\n"), (80, "cachy 0.2.0 \n")]
+)
 def test_show_top_level(
     output_format: str,
+    columns: int,
+    expected_text: str,
     tester: CommandTester,
     poetry: Poetry,
     installed: Repository,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     poetry.package.add_dependency(Factory.create_dependency("cachy", "^0.2.0"))
 
@@ -2920,9 +2926,10 @@ def test_show_top_level(
         }
     )
 
+    # The hidden msgpack-python dependency should not affect the column widths.
+    monkeypatch.setenv("COLUMNS", str(columns))
     tester.execute(f"--top-level {output_format}")
 
-    expected: str | list[dict[str, str]] = ""
     if "json" in output_format:
         expected = [
             {
@@ -2934,8 +2941,7 @@ def test_show_top_level(
         ]
         assert json.loads(tester.io.fetch_output()) == expected
     else:
-        expected = """cachy              0.2.0 \n"""
-        assert tester.io.fetch_output() == expected
+        assert tester.io.fetch_output() == expected_text
 
 
 @output_format_parametrize
