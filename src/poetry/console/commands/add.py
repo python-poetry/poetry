@@ -248,7 +248,10 @@ The add command adds required packages to your <comment>pyproject.toml</> and in
             if optional:
                 constraint["optional"] = True
 
-            if self.option("allow-prereleases"):
+            # the schema rejects this key for file, path and url dependencies
+            if self.option("allow-prereleases") and not {"file", "path", "url"} & set(
+                constraint
+            ):
                 constraint["allow-prereleases"] = True
 
             if self.option("extras"):
