@@ -75,11 +75,12 @@ class DebugResolveCommand(InitCommand):
             for constraint in requirements:
                 name = constraint.pop("name")
                 assert isinstance(name, str)
-                extras = []
-                for extra in self.option("extras"):
-                    extras += extra.split()
+                if self.option("extras"):
+                    extras = []
+                    for extra in self.option("extras"):
+                        extras += extra.split()
 
-                constraint["extras"] = extras
+                    constraint["extras"] = extras
 
                 package.add_dependency(Factory.create_dependency(name, constraint))
 

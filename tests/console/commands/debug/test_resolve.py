@@ -4,9 +4,11 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from packaging.utils import canonicalize_name
 from poetry.core.version.markers import parse_marker
 
 from poetry.factory import Factory
+from tests.helpers import get_dependency
 from tests.helpers import get_package
 
 
@@ -48,6 +50,21 @@ cachy          0.2.0
 """
 
     assert tester.io.fetch_output() == expected
+
+
+@pytest.mark.parametrize("args", ["requests[socks]", "requests --extras socks"])
+def test_debug_resolve_extras(
+    tester: CommandTester, repo: DummyRepository, args: str
+) -> None:
+    requests = get_package("requests", "2.32.3")
+    pysocks = get_dependency("pysocks", optional=True)
+    requests.add_dependency(pysocks)
+    requests.extras = {canonicalize_name("socks"): [pysocks]}
+    repo.add_package(requests)
+    repo.add_package(get_package("pysocks", "1.7.1"))
+
+    assert tester.execute(args) == 0
+    assert "pysocks" in tester.io.fetch_output()
 
 
 def test_debug_resolve_tree_option_gives_the_dependency_tree(
