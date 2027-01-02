@@ -135,29 +135,46 @@ class Term:
         if self.dependency.complete_name != other.dependency.complete_name:
             raise ValueError(f"{other} should refer to {self.dependency.complete_name}")
 
-        if self.is_compatible_with(other.dependency):
-            if self.is_positive() != other.is_positive():
-                # foo ^1.0.0 ∩ not foo ^1.5.0 → foo >=1.0.0 <1.5.0
-                positive = self if self.is_positive() else other
-                negative = other if self.is_positive() else self
+        compatible = self.is_compatible_with(other.dependency)
 
-                return self._non_empty_term(
-                    positive.constraint.difference(negative.constraint), True, other
-                )
-            elif self.is_positive():
-                # foo ^1.0.0 ∩ foo >=1.5.0 <3.0.0 → foo ^1.5.0
-                return self._non_empty_term(
-                    self.constraint.intersect(other.constraint), True, other
-                )
-            else:
-                # not foo ^1.0.0 ∩ not foo >=1.5.0 <3.0.0 → not foo >=1.0.0 <3.0.0
-                return self._non_empty_term(
-                    self.constraint.union(other.constraint), False, other
-                )
-        elif self.is_positive() != other.is_positive():
-            return self if self.is_positive() else other
-        else:
+        if self.is_positive() != other.is_positive():
+            positive, negative = (self, other) if self.is_positive() else (other, self)
+            if not compatible:
+                return positive
+
+            # An exclusion narrows the versions, not the source or marker.
+            constraint = positive.constraint.difference(negative.constraint)
+            if constraint.is_empty():
+                return None
+
+            return Term(positive.dependency.with_constraint(constraint), True)
+
+        if not compatible:
             return None
+
+        return self._intersect_same_sign(other)
+
+    def _intersect_same_sign(self, other: Term) -> Term | None:
+        if self.is_positive():
+            # foo ^1.0.0 ∩ foo >=1.5.0 <3.0.0 → foo ^1.5.0
+            constraint = self.constraint.intersect(other.constraint)
+        else:
+            # not foo ^1.0.0 ∩ not foo >=1.5.0 <3.0.0 → not foo >=1.0.0 <3.0.0
+            constraint = self.constraint.union(other.constraint)
+
+        if constraint.is_empty():
+            return None
+
+        dependency = self.dependency
+        if not dependency.is_direct_origin() and other.dependency.is_direct_origin():
+            dependency = other.dependency
+
+        new_dep = dependency.with_constraint(constraint)
+        if self.is_positive():
+            new_dep.transitive_marker = self.dependency.transitive_marker.union(
+                other.dependency.transitive_marker
+            )
+        return Term(new_dep, self.is_positive())
 
     def difference(self, other: Term) -> Term | None:
         """
@@ -178,26 +195,6 @@ class Term:
                 and self.dependency.is_direct_origin() != other.is_direct_origin()
             )
         )
-
-    def _non_empty_term(
-        self, constraint: VersionConstraint, is_positive: bool, other: Term
-    ) -> Term | None:
-        if constraint.is_empty():
-            return None
-
-        # when creating a new term prefer direct-reference dependencies
-        dependency = (
-            other.dependency
-            if not self.dependency.is_direct_origin()
-            and other.dependency.is_direct_origin()
-            else self.dependency
-        )
-        new_dep = dependency.with_constraint(constraint)
-        if is_positive and other.is_positive():
-            new_dep.transitive_marker = self.dependency.transitive_marker.union(
-                other.dependency.transitive_marker
-            )
-        return Term(new_dep, is_positive)
 
     def __str__(self) -> str:
         prefix = "not " if not self.is_positive() else ""
