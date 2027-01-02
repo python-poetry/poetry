@@ -325,6 +325,54 @@ def test_venv_has_correct_paths(tmp_venv: VirtualEnv) -> None:
     )
 
 
+def test_env_set_paths_invalidates_cached_paths(tmp_path: Path) -> None:
+    env = MockEnv(path=tmp_path / "env")
+
+    script_dir = Path(env.paths["scripts"])
+    old_usersite = env.usersite
+    # Populate the lazy path caches before modifying paths.
+    _ = env.purelib
+    _ = env.platlib
+    _ = env.site_packages
+    _ = env.script_dirs
+    _ = env.fallbacks
+
+    new_purelib = tmp_path / "new-purelib"
+    new_platlib = tmp_path / "new-platlib"
+    new_userbase = tmp_path / "new-userbase"
+    new_usersite = tmp_path / "new-usersite"
+
+    env.set_paths(
+        purelib=new_purelib,
+        platlib=new_platlib,
+        userbase=new_userbase,
+        usersite=new_usersite,
+    )
+
+    assert env.purelib == new_purelib
+    assert env.platlib == new_platlib
+    assert env.site_packages.purelib == new_purelib
+    assert env.script_dirs == [script_dir, new_userbase / script_dir.name]
+    assert new_usersite in env.fallbacks
+    assert old_usersite not in env.fallbacks
+
+
+def test_env_set_paths_purelib_only_invalidates_dependent_platlib(
+    tmp_path: Path,
+) -> None:
+    env = MockEnv(path=tmp_path / "env")
+    # Without an explicit platlib entry, platlib falls back to purelib.
+    env.paths.pop("platlib")
+
+    assert env.platlib == env.purelib
+
+    new_purelib = tmp_path / "new-purelib"
+    env.set_paths(purelib=new_purelib)
+
+    assert env.purelib == new_purelib
+    assert env.platlib == new_purelib
+
+
 @pytest.mark.parametrize("with_system_site_packages", [True, False])
 def test_env_system_packages(
     tmp_path: Path, poetry: Poetry, with_system_site_packages: bool
