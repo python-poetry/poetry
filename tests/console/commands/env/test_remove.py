@@ -4,10 +4,6 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from poetry.core.constraints.version import Version
-
-from tests.console.commands.env.helpers import check_output_wrapper
-
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -23,21 +19,22 @@ def tester(command_tester_factory: CommandTesterFactory) -> CommandTester:
     return command_tester_factory("env remove")
 
 
+@pytest.mark.parametrize("python", ["3.6", "python3.6"])
 def test_remove_by_python_version(
     mocker: MockerFixture,
     tester: CommandTester,
     venvs_in_cache_dirs: list[str],
     venv_name: str,
     venv_cache: Path,
+    python: str,
 ) -> None:
     check_output = mocker.patch(
-        "subprocess.check_output",
-        side_effect=check_output_wrapper(Version.parse("3.6.6")),
+        "subprocess.check_output", side_effect=FileNotFoundError
     )
 
-    tester.execute("3.6")
+    tester.execute(python)
 
-    assert check_output.called
+    check_output.assert_not_called()
     assert not (venv_cache / f"{venv_name}-py3.6").exists()
 
     expected = f"Deleted virtualenv: {venv_cache / venv_name}-py3.6\n"
@@ -152,6 +149,25 @@ def test_remove_in_project(tester: CommandTester, venvs_in_project_dir: Path) ->
     assert not venvs_in_project_dir.exists()
 
     expected = f"Deleted virtualenv: {venvs_in_project_dir}\n"
+    assert tester.io.fetch_output() == expected
+
+
+@pytest.mark.parametrize("by_name", [True, False])
+def test_remove_specific_env_keeps_in_project_env(
+    tester: CommandTester,
+    venvs_in_cache_dirs: list[str],
+    venv_name: str,
+    venv_cache: Path,
+    venvs_in_project_dir: Path,
+    by_name: bool,
+) -> None:
+    tester.execute(f"{venv_name}-py3.6" if by_name else "3.6")
+
+    assert not (venv_cache / f"{venv_name}-py3.6").exists()
+    assert (venv_cache / f"{venv_name}-py3.7").exists()
+    assert venvs_in_project_dir.exists()
+
+    expected = f"Deleted virtualenv: {venv_cache / venv_name}-py3.6\n"
     assert tester.io.fetch_output() == expected
 
 

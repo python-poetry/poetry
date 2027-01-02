@@ -283,6 +283,23 @@ class EnvManager:
         return env.startswith(base_env_name)
 
     def remove(self, python: str) -> Env:
+        try:
+            requested_version = Version.parse(python.removeprefix("python"))
+        except ValueError:
+            # Virtualenv name, executable in PATH or full executable path
+            requested_version = None
+
+        if requested_version is not None and requested_version.precision > 1:
+            # The minor version is sufficient to determine the virtualenv.
+            # Do not require the interpreter because it may not be in PATH
+            # (especially on Windows) or not be installed anymore.
+            return self._remove_by_minor_version(
+                f"{requested_version.major}.{requested_version.minor}"
+            )
+
+        # A path to the interpreter of a managed virtualenv contains the name.
+        python = self._get_env_name_from_python_path(python) or python
+
         python_path = Path(python)
         if python_path.is_file():
             # Validate env name if provided env is a full path to python
@@ -304,7 +321,8 @@ class EnvManager:
                 if venv.path.name == python:
                     # Exact virtualenv name
                     if self.envs_file.exists():
-                        venv_minor = ".".join(str(v) for v in venv.version_info[:2])
+                        # Do not ask the interpreter because it may be broken.
+                        venv_minor = python.removeprefix(f"{self.base_env_name}-py")
                         self.envs_file.remove_section(self.base_env_name, venv_minor)
 
                     self.remove_venv(venv.path)
@@ -321,29 +339,55 @@ class EnvManager:
             if python in env_names:
                 raise IncorrectEnvError(python)
 
-        try:
-            python_version = Version.parse(python)
-            python = f"python{python_version.major}"
-            if python_version.precision > 1:
-                python += f".{python_version.minor}"
-        except ValueError:
-            # Executable in PATH or full executable path
-            pass
+        executable = python
+        if requested_version is not None:
+            executable = f"python{requested_version.major}"
 
         try:
             python_version_string = subprocess.check_output(
-                [python, "-c", GET_PYTHON_VERSION_ONELINER],
+                [executable, "-c", GET_PYTHON_VERSION_ONELINER],
                 text=True,
                 encoding="locale",
             )
         except CalledProcessError as e:
             raise EnvCommandError(e)
+        except FileNotFoundError as e:
+            raise ValueError(
+                f'<warning>Environment "{python}" does not exist.</warning>'
+            ) from e
 
         python_version = Version.parse(python_version_string.strip())
-        minor = f"{python_version.major}.{python_version.minor}"
+        return self._remove_by_minor_version(
+            f"{python_version.major}.{python_version.minor}"
+        )
 
+    def _get_env_name_from_python_path(self, python: str) -> str | None:
+        """
+        Get the virtualenv name from <virtualenvs.path>/<name>/<bin dir>/<python>
+        without running the interpreter.
+
+        Returns None if "python" is not such a path.
+        """
+        path = Path(python)
+        if path.name == python:
+            # Executable in PATH
+            return None
+
+        # Do not resolve the executable itself because it may be a symlink
+        # to the base interpreter.
+        bin_dir = path.parent.resolve()
+        if (
+            path.name.lower().startswith(("python", "pypy"))
+            and bin_dir.name.lower() in {"bin", "scripts"}
+            and bin_dir.parent.parent == self._poetry.config.virtualenvs_path.resolve()
+        ):
+            return bin_dir.parent.name
+
+        return None
+
+    def _remove_by_minor_version(self, minor: str) -> Env:
         name = f"{self.base_env_name}-py{minor}"
-        venv_path = venv_path / name
+        venv_path = self._poetry.config.virtualenvs_path / name
 
         if not venv_path.exists():
             raise ValueError(f'<warning>Environment "{name}" does not exist.</warning>')

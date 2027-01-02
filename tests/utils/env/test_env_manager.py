@@ -815,60 +815,73 @@ def test_list(
     assert venvs[1].path == tmp_path / f"{venv_name}-py3.7"
 
 
-def test_remove_by_python_version(
+@pytest.mark.parametrize("python", ["3.6", "3.6.6", "python3.6", "python3.6.6"])
+@pytest.mark.parametrize("active_minor", ["3.6", "3.7"])
+def test_remove_by_python_version_does_not_require_interpreter(
     tmp_path: Path,
     manager: EnvManager,
-    poetry: Poetry,
     config: Config,
     mocker: MockerFixture,
     venv_name: str,
+    python: str,
+    active_minor: str,
 ) -> None:
     config.merge({"virtualenvs": {"path": str(tmp_path)}})
 
-    (tmp_path / f"{venv_name}-py3.7").mkdir()
-    (tmp_path / f"{venv_name}-py3.6").mkdir()
-
-    mocker.patch(
-        "subprocess.check_output",
-        side_effect=check_output_wrapper(Version.parse("3.6.6")),
+    venv_path = tmp_path / f"{venv_name}-py3.6"
+    other_venv_path = tmp_path / f"{venv_name}-py3.7"
+    venv_path.mkdir()
+    other_venv_path.mkdir()
+    manager.envs_file.write(
+        {venv_name: {"minor": active_minor, "patch": f"{active_minor}.1"}}
+    )
+    check_output = mocker.patch(
+        "subprocess.check_output", side_effect=FileNotFoundError
     )
 
-    venv = manager.remove("3.6")
+    venv = manager.remove(python)
 
-    expected_venv_path = tmp_path / f"{venv_name}-py3.6"
-    assert venv.path == expected_venv_path
-    assert not expected_venv_path.exists()
+    check_output.assert_not_called()
+    assert venv.path == venv_path
+    assert not venv_path.exists()
+    assert other_venv_path.exists()
+    assert (venv_name in manager.envs_file.read()) is (active_minor == "3.7")
 
 
-def test_remove_by_name(
+@pytest.mark.parametrize("active_minor", ["3.6", "3.7"])
+def test_remove_by_name_does_not_require_interpreter(
     tmp_path: Path,
     manager: EnvManager,
-    poetry: Poetry,
     config: Config,
     mocker: MockerFixture,
     venv_name: str,
+    active_minor: str,
 ) -> None:
     config.merge({"virtualenvs": {"path": str(tmp_path)}})
 
-    (tmp_path / f"{venv_name}-py3.7").mkdir()
-    (tmp_path / f"{venv_name}-py3.6").mkdir()
-
-    mocker.patch(
-        "subprocess.check_output",
-        side_effect=check_output_wrapper(Version.parse("3.6.6")),
+    venv_path = tmp_path / f"{venv_name}-py3.6"
+    other_venv_path = tmp_path / f"{venv_name}-py3.7"
+    venv_path.mkdir()
+    other_venv_path.mkdir()
+    manager.envs_file.write(
+        {venv_name: {"minor": active_minor, "patch": f"{active_minor}.1"}}
+    )
+    check_output = mocker.patch(
+        "subprocess.check_output", side_effect=FileNotFoundError
     )
 
     venv = manager.remove(f"{venv_name}-py3.6")
 
-    expected_venv_path = tmp_path / f"{venv_name}-py3.6"
-    assert venv.path == expected_venv_path
-    assert not expected_venv_path.exists()
+    check_output.assert_not_called()
+    assert venv.path == venv_path
+    assert not venv_path.exists()
+    assert other_venv_path.exists()
+    assert (venv_name in manager.envs_file.read()) is (active_minor == "3.7")
 
 
-def test_remove_by_string_with_python_and_version(
+def test_remove_by_major_version_uses_interpreter(
     tmp_path: Path,
     manager: EnvManager,
-    poetry: Poetry,
     config: Config,
     mocker: MockerFixture,
     venv_name: str,
@@ -878,16 +891,33 @@ def test_remove_by_string_with_python_and_version(
     (tmp_path / f"{venv_name}-py3.7").mkdir()
     (tmp_path / f"{venv_name}-py3.6").mkdir()
 
-    mocker.patch(
+    check_output = mocker.patch(
         "subprocess.check_output",
         side_effect=check_output_wrapper(Version.parse("3.6.6")),
     )
 
-    venv = manager.remove("python3.6")
+    venv = manager.remove("3")
 
-    expected_venv_path = tmp_path / f"{venv_name}-py3.6"
-    assert venv.path == expected_venv_path
-    assert not expected_venv_path.exists()
+    assert check_output.call_args.args[0][0] == "python3"
+    assert venv.path == tmp_path / f"{venv_name}-py3.6"
+    assert not venv.path.exists()
+
+
+@pytest.mark.parametrize("python", ["3.6", "python3.6", "3", "nosuchenv"])
+def test_remove_raises_if_env_does_not_exist(
+    tmp_path: Path,
+    manager: EnvManager,
+    config: Config,
+    mocker: MockerFixture,
+    venv_name: str,
+    python: str,
+) -> None:
+    config.merge({"virtualenvs": {"path": str(tmp_path)}})
+    mocker.patch("subprocess.check_output", side_effect=FileNotFoundError)
+
+    expected = f"{venv_name}-py3.6" if "3.6" in python else python
+    with pytest.raises(ValueError, match=f'Environment "{expected}" does not exist'):
+        manager.remove(python)
 
 
 def test_remove_by_full_path_to_python(
@@ -915,6 +945,82 @@ def test_remove_by_full_path_to_python(
 
     assert venv.path == expected_venv_path
     assert not expected_venv_path.exists()
+
+
+@pytest.mark.parametrize("bin_dir", ["bin", "Scripts"])
+@pytest.mark.parametrize("executable", ["python", "python3.6", "python.exe"])
+@pytest.mark.parametrize("exists", [True, False])
+def test_remove_by_full_path_does_not_require_interpreter(
+    tmp_path: Path,
+    manager: EnvManager,
+    config: Config,
+    mocker: MockerFixture,
+    venv_name: str,
+    bin_dir: str,
+    executable: str,
+    exists: bool,
+) -> None:
+    config.merge({"virtualenvs": {"path": str(tmp_path)}})
+
+    venv_path = tmp_path / f"{venv_name}-py3.6"
+    other_venv_path = tmp_path / f"{venv_name}-py3.7"
+    python_path = venv_path / bin_dir / executable
+    python_path.parent.mkdir(parents=True)
+    if exists:
+        python_path.touch()
+    other_venv_path.mkdir()
+    manager.envs_file.write({venv_name: {"minor": "3.6", "patch": "3.6.1"}})
+    check_output = mocker.patch(
+        "subprocess.check_output", side_effect=FileNotFoundError
+    )
+
+    venv = manager.remove(str(python_path))
+
+    check_output.assert_not_called()
+    assert venv.path == venv_path
+    assert not venv_path.exists()
+    assert other_venv_path.exists()
+    assert venv_name not in manager.envs_file.read()
+
+
+def test_remove_by_full_path_ignores_other_executables(
+    tmp_path: Path, manager: EnvManager, config: Config, venv_name: str
+) -> None:
+    config.merge({"virtualenvs": {"path": str(tmp_path)}})
+
+    venv_path = tmp_path / f"{venv_name}-py3.6"
+    venv_path.mkdir()
+
+    with pytest.raises(ValueError, match="does not exist"):
+        manager.remove(str(venv_path / "bin" / "pip"))
+
+    assert venv_path.exists()
+
+
+def test_remove_by_executable_name_ignores_current_directory(
+    tmp_path: Path,
+    manager: EnvManager,
+    config: Config,
+    mocker: MockerFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    venv_name: str,
+) -> None:
+    config.merge({"virtualenvs": {"path": str(tmp_path)}})
+
+    venv_path = tmp_path / f"{venv_name}-py3.6"
+    other_venv_path = tmp_path / f"{venv_name}-py3.7"
+    (venv_path / "bin").mkdir(parents=True)
+    other_venv_path.mkdir()
+    monkeypatch.chdir(venv_path / "bin")
+    mocker.patch(
+        "subprocess.check_output",
+        side_effect=check_output_wrapper(Version.parse("3.7.1")),
+    )
+
+    venv = manager.remove("python")
+
+    assert venv.path == other_venv_path
+    assert venv_path.exists()
 
 
 def test_remove_raises_if_acting_on_different_project_by_full_path(
