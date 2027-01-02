@@ -15,6 +15,10 @@ menu:
 You've already learned how to use the command-line interface to do some things.
 This chapter documents all the available commands.
 
+Commands that change dependencies, publish packages, or bump the project version
+append `(dry run)` to their status message when `--dry-run` is used.
+The `version --short` output remains just the version number, including during a dry run.
+
 To get help from the command-line, simply call `poetry` to see the complete list of commands,
 then `--help` combined with any of those can give you more information.
 

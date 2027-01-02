@@ -127,11 +127,13 @@ def test_phase_version_update(tester: CommandTester) -> None:
     assert tester.io.fetch_output() == "Bumping version from 1.2.4a0 to 1.2.4b0\n"
 
 
-def test_dry_run(tester: CommandTester) -> None:
+@pytest.mark.parametrize("short", [False, True])
+def test_dry_run(tester: CommandTester, short: bool) -> None:
     assert isinstance(tester.command, VersionCommand)
     old_pyproject = tester.command.poetry.file.path.read_text(encoding="utf-8")
-    tester.execute("--dry-run major")
+    tester.execute("--dry-run major" + (" --short" if short else ""))
 
     new_pyproject = tester.command.poetry.file.path.read_text(encoding="utf-8")
-    assert tester.io.fetch_output() == "Bumping version from 1.2.3 to 2.0.0\n"
+    expected = "2.0.0\n" if short else "Bumping version from 1.2.3 to 2.0.0 (dry run)\n"
+    assert tester.io.fetch_output() == expected
     assert old_pyproject == new_pyproject

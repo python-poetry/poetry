@@ -91,7 +91,7 @@ def test_remove_installed_package_dry_run(tester: CommandTester) -> None:
     tester.execute("poetry-plugin --dry-run")
 
     expected = f"""\
-Updating dependencies
+Updating dependencies (dry run)
 Resolving dependencies...
 
 Package operations: 0 installs, 0 updates, 1 removal, 1 skipped

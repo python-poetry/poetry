@@ -125,7 +125,11 @@ def test_publish_dry_run_skip_existing(
     output = app_tester.io.fetch_output()
     error = app_tester.io.fetch_error()
 
-    assert "Publishing simple-project (1.2.3) to PyPI" in output
+    expected = "Publishing simple-project (1.2.3) to PyPI"
+    if "--dry-run" in options:
+        expected += " (dry run)"
+        assert not http.calls
+    assert output.splitlines()[1] == expected
     assert "- Uploading simple_project-1.2.3.tar.gz" in error
     assert "- Uploading simple_project-1.2.3-py2.py3-none-any.whl" in error
 

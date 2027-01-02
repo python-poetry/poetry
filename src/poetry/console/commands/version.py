@@ -63,6 +63,7 @@ patch, minor, major, prepatch, preminor, premajor, prerelease.
                 self.line(
                     f"Bumping version from <b>{self.poetry.package.pretty_version}</>"
                     f" to <fg=green>{version}</>"
+                    + (" (dry run)" if self.option("dry-run") else "")
                 )
 
             if not self.option("dry-run"):
