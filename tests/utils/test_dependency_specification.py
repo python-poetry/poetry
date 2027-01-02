@@ -184,3 +184,23 @@ def test_parse_dependency_specification(
         RequirementsParser(artifact_cache=artifact_cache).parse(requirement)
         in expected_variants
     )
+
+
+@pytest.mark.parametrize("prefix", ["", "demo @ "])
+@pytest.mark.parametrize(
+    "fragment",
+    [
+        "sha256=" + "a" * 64 + "&subdirectory=packages/demo",
+        "subdirectory=packages/demo&sha256=" + "a" * 64,
+    ],
+)
+def test_reject_combined_archive_fragments(
+    prefix: str, fragment: str, mocker: MockerFixture, artifact_cache: ArtifactCache
+) -> None:
+    fetch = mocker.patch(
+        "poetry.packages.direct_origin.DirectOrigin.get_package_from_url"
+    )
+    parser = RequirementsParser(artifact_cache=artifact_cache)
+    with pytest.raises(ValueError, match="subdirectory"):
+        parser.parse(f"{prefix}https://example.org/repo.zip#{fragment}")
+    fetch.assert_not_called()

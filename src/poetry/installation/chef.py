@@ -3,12 +3,10 @@ from __future__ import annotations
 import tempfile
 
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
 
-from poetry.core.packages.utils.utils import splitext
-
-from poetry.utils.helpers import extractall
+from poetry.utils.helpers import archive_link
+from poetry.utils.helpers import unpack_sdist
 from poetry.utils.isolated_build import isolated_builder
 
 
@@ -41,6 +39,7 @@ class Chef:
         output_dir: Path | None = None,
         *,
         editable: bool = False,
+        subdirectory: str | None = None,
         config_settings: Mapping[str, str | Sequence[str]] | None = None,
         build_constraints: list[Dependency] | None = None,
     ) -> Path:
@@ -60,6 +59,7 @@ class Chef:
         return self._prepare_sdist(
             archive,
             destination=output_dir,
+            subdirectory=subdirectory,
             config_settings=config_settings,
             build_constraints=build_constraints,
         )
@@ -95,28 +95,12 @@ class Chef:
         destination: Path | None = None,
         config_settings: Mapping[str, str | Sequence[str]] | None = None,
         build_constraints: list[Dependency] | None = None,
+        subdirectory: str | None = None,
     ) -> Path:
-        from poetry.core.packages.utils.link import Link
-
-        _, suffix = splitext(archive)
-        zip = suffix == ".zip"
-
-        with TemporaryDirectory(ignore_cleanup_errors=True) as tmp_dir:
-            archive_dir = Path(tmp_dir)
-            extractall(source=archive, dest=archive_dir, zip=zip)
-
-            elements = list(archive_dir.glob("*"))
-
-            if len(elements) == 1 and elements[0].is_dir():
-                sdist_dir = elements[0]
-            else:
-                sdist_dir = archive_dir / archive.name.removesuffix(suffix)
-                if not sdist_dir.is_dir():
-                    sdist_dir = archive_dir
-
+        with unpack_sdist(archive, subdirectory) as sdist_dir:
             if destination is None:
                 destination = self._artifact_cache.get_cache_directory_for_link(
-                    Link(archive.as_uri())
+                    archive_link(archive.as_uri(), subdirectory)
                 )
 
             destination.mkdir(parents=True, exist_ok=True)

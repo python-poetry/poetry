@@ -5,14 +5,14 @@ import functools
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from poetry.core.packages.utils.link import Link
-
 from poetry.config.config import Config
 from poetry.inspection.info import PackageInfo
 from poetry.inspection.info import PackageInfoError
 from poetry.utils.authenticator import get_default_authenticator
 from poetry.utils.download import download_file
+from poetry.utils.helpers import archive_link
 from poetry.utils.helpers import get_file_hash
+from poetry.utils.helpers import unpack_sdist
 from poetry.vcs.git import Git
 
 
@@ -63,11 +63,18 @@ class DirectOrigin:
         self._authenticator = get_default_authenticator()
 
     @classmethod
-    def get_package_from_file(cls, file_path: Path) -> Package:
+    def get_package_from_file(
+        cls, file_path: Path, *, subdirectory: str | None = None
+    ) -> Package:
         try:
-            package = PackageInfo.from_path(path=file_path).to_package(
-                root_dir=file_path
-            )
+            if subdirectory:
+                # A top-level PKG-INFO may describe a different project.
+                with unpack_sdist(file_path, subdirectory) as project:
+                    package = cls.get_package_from_directory(project)
+            else:
+                package = PackageInfo.from_path(path=file_path).to_package(
+                    root_dir=file_path
+                )
         except PackageInfoError:
             raise RuntimeError(
                 f"Unable to determine package info from path: {file_path}"
@@ -92,16 +99,18 @@ class DirectOrigin:
             url, dest, session=self._authenticator, max_retries=self._max_retries
         )
 
-    def get_package_from_url(self, url: str) -> Package:
-        link = Link(url)
+    def get_package_from_url(
+        self, url: str, *, subdirectory: str | None = None
+    ) -> Package:
+        link = archive_link(url, subdirectory)
         artifact = self._artifact_cache.get_cached_archive_for_link(
             link, strict=True, download_func=self._download_file
         )
 
-        package = self.get_package_from_file(artifact)
-
+        package = self.get_package_from_file(artifact, subdirectory=subdirectory)
         package._source_type = "url"
         package._source_url = url
+        package._source_subdirectory = subdirectory
 
         return package
 

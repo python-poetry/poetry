@@ -1267,6 +1267,11 @@ def test_locker_dumps_dependency_information_correctly(
             "I", {"git": "https://github.com/python-poetry/poetry.git", "rev": "spam"}
         )
     )
+    package_a.add_dependency(
+        Factory.create_dependency(
+            "J", {"url": "https://example.org/repo.zip", "subdirectory": "foo"}
+        )
+    )
 
     packages = {package_a: transitive_info}
 
@@ -1296,6 +1301,7 @@ F = {{ git = "https://github.com/python-poetry/poetry.git", branch = "foo" }}
 G = {{ git = "https://github.com/python-poetry/poetry.git", subdirectory = "bar" }}
 H = {{ git = "https://github.com/python-poetry/poetry.git", tag = "baz" }}
 I = {{ git = "https://github.com/python-poetry/poetry.git", rev = "spam" }}
+J = {{ url = "https://example.org/repo.zip", subdirectory = "foo" }}
 
 [metadata]
 lock-version = "2.1"
