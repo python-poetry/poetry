@@ -19,6 +19,7 @@ from poetry.core.constraints.version import Version
 from poetry.core.constraints.version import VersionRange
 from poetry.core.packages.dependency import Dependency
 from poetry.core.packages.package import Package
+from poetry.core.packages.utils.utils import create_nested_marker
 from poetry.core.packages.utils.utils import get_python_constraint_from_marker
 from poetry.core.version.markers import AnyMarker
 from poetry.core.version.markers import EmptyMarker
@@ -26,7 +27,9 @@ from poetry.core.version.markers import parse_marker
 from poetry.core.version.markers import union as marker_union
 
 from poetry.mixology.incompatibility import Incompatibility
+from poetry.mixology.incompatibility_cause import ConflictCauseError
 from poetry.mixology.incompatibility_cause import DependencyCauseError
+from poetry.mixology.incompatibility_cause import NoVersionsCauseError
 from poetry.mixology.incompatibility_cause import PythonCauseError
 from poetry.mixology.term import Term
 from poetry.packages import DependencyPackage
@@ -39,8 +42,8 @@ from poetry.repositories.repository_pool import Priority
 if TYPE_CHECKING:
     from collections.abc import Callable
     from collections.abc import Collection
+    from collections.abc import Generator
     from collections.abc import Iterable
-    from collections.abc import Iterator
     from collections.abc import Sequence
     from pathlib import Path
 
@@ -151,7 +154,7 @@ class Indicator(ProgressIndicator):
 
     @staticmethod
     @contextmanager
-    def context() -> Iterator[Callable[[str | None], None]]:
+    def context() -> Generator[Callable[[str | None], None]]:
         def _set_context(context: str | None) -> None:
             Indicator.CONTEXT = context
 
@@ -273,7 +276,7 @@ class Provider:
         self._load_deferred = load_deferred
 
     @contextmanager
-    def use_source_root(self, source_root: Path) -> Iterator[Provider]:
+    def use_source_root(self, source_root: Path) -> Generator[Provider]:
         original_source_root = self._source_root
         self._source_root = source_root
 
@@ -283,7 +286,7 @@ class Provider:
             self._source_root = original_source_root
 
     @contextmanager
-    def use_environment(self, env: Env) -> Iterator[Provider]:
+    def use_environment(self, env: Env) -> Generator[Provider]:
         original_python_constraint = self._package_python_constraint
 
         self._env = env
@@ -301,7 +304,7 @@ class Provider:
             self._package_python_constraint = original_python_constraint
 
     @contextmanager
-    def use_latest_for(self, names: Collection[NormalizedName]) -> Iterator[Provider]:
+    def use_latest_for(self, names: Collection[NormalizedName]) -> Generator[Provider]:
         self._use_latest = names
 
         try:
@@ -323,9 +326,9 @@ class Provider:
     def search_for_direct_origin_dependency(self, dependency: Dependency) -> Package:
         package = self._deferred_cache.get(dependency)
         if package is not None:
-            pass
+            return package
 
-        elif dependency.is_vcs():
+        if dependency.is_vcs():
             dependency = cast("VCSDependency", dependency)
             package = self._search_for_vcs(dependency)
 
@@ -346,17 +349,23 @@ class Provider:
                 f"{dependency}: unknown direct dependency type {dependency.source_type}"
             )
 
-        if dependency.is_vcs():
-            dependency._source_reference = package.source_reference
-            dependency._source_resolved_reference = package.source_resolved_reference
-            dependency._source_subdirectory = package.source_subdirectory
-
-        dependency._constraint = package.version
-        dependency._pretty_constraint = package.version.text
-
         self._deferred_cache[dependency] = package
-
         return package
+
+    def get_reusable_direct_origin(self, dependency: Dependency) -> Package | None:
+        package = self._direct_origin_packages.get(dependency.name)
+        if package is None or dependency.is_root or dependency.is_direct_origin():
+            return None
+        return package if self._can_use(package, dependency) else None
+
+    @staticmethod
+    def _resolved_dependency(dependency: Dependency, package: Package) -> Dependency:
+        resolved = dependency.with_constraint(package.version)
+        if dependency.is_vcs():
+            resolved._source_reference = package.source_reference
+            resolved._source_resolved_reference = package.source_resolved_reference
+            resolved._source_subdirectory = package.source_subdirectory
+        return resolved
 
     def search_for(self, dependency: Dependency) -> list[DependencyPackage]:
         """
@@ -370,17 +379,14 @@ class Provider:
 
         if dependency.is_direct_origin():
             package = self.search_for_direct_origin_dependency(dependency)
+            if not dependency.constraint.allows(package.version):
+                return []
             self._direct_origin_packages[dependency.name] = package
-            return PackageCollection(dependency, [package])
+            resolved = self._resolved_dependency(dependency, package)
+            return PackageCollection(resolved, [package])
 
-        # If we've previously found a direct-origin package that meets this dependency,
-        # use it.
-        #
-        # We rely on the VersionSolver resolving direct-origin dependencies first.
-        direct_origin_package = self._direct_origin_packages.get(dependency.name)
-        if direct_origin_package and direct_origin_package.satisfies(dependency):
-            packages = [direct_origin_package]
-            return PackageCollection(dependency, packages)
+        if direct_origin := self.get_reusable_direct_origin(dependency):
+            return PackageCollection(dependency, [direct_origin])
 
         packages = self._pool.find_packages(dependency)
 
@@ -527,13 +533,54 @@ class Provider:
                         )
                     ]
 
-        return [
-            Incompatibility(
-                [Term(package.to_dependency(), True), Term(dep, False)],
-                DependencyCauseError(),
+        parent = Term(package.to_dependency(), True)
+        incompatibilities = []
+        for dep in self._get_dependencies_with_overrides(dependencies, package):
+            requirement = Incompatibility(
+                [parent, Term(dep, False)], DependencyCauseError()
             )
-            for dep in self._get_dependencies_with_overrides(dependencies, package)
-        ]
+            if self._is_unavailable_direct_origin(dep):
+                # Rule out only this parent version. Another version may
+                # require the same range from the index instead.
+                unavailable = Incompatibility([Term(dep, True)], NoVersionsCauseError())
+                return [
+                    Incompatibility(
+                        [parent], ConflictCauseError(requirement, unavailable)
+                    )
+                ]
+            incompatibilities.append(requirement)
+        return incompatibilities
+
+    def _is_unavailable_direct_origin(self, dep: Dependency) -> bool:
+        if not self._load_deferred or not dep.is_direct_origin():
+            return False
+
+        # complete_package may have fetched this origin for a different
+        # constraint, even though the lock satisfies this one.
+        origin = self._deferred_cache.get(dep)
+        return (
+            origin is not None
+            and not dep.constraint.allows(origin.version)
+            and self.get_locked(dep) is None
+        )
+
+    def check_python_support(
+        self, package: Package, markers: Collection[BaseMarker]
+    ) -> None:
+        # Another path may need the package on Python versions that were not
+        # considered when it was selected.
+        supported = package.python_constraint
+        if supported.allows_all(self._python_constraint):
+            return
+
+        marker = parse_marker(create_nested_marker("python_version", supported))
+        scope = self._overrides_marker_intersection
+        unsupported = scope.intersect(marker.invert()).intersect(marker_union(*markers))
+        # Both sides must be relevant so that each retry narrows the solve.
+        if self._is_relevant_marker(unsupported, None) and self._is_relevant_marker(
+            scope.intersect(marker), None
+        ):
+            raise OverrideNeededError(*self.marker_split_overrides(marker))
 
     @staticmethod
     def _files_list_for_cmp(files: Sequence[PackageFile]) -> list[str]:
@@ -599,21 +646,28 @@ class Provider:
             else {}
         )
         found_extras = expanded_extras.keys()
-        optional_dependencies: set[NormalizedName] = set()
+        optional_dependencies = {
+            dep.name for deps in expanded_extras.values() for dep in deps
+        }
         _dependencies = []
 
         if expanded_extras:
-            # A locked direct-origin package may omit requirements for extras
-            # that were inactive in the previous solve.
-            requires_extras: set[NormalizedName] | None = None
             if is_direct_origin:
+                # A locked requirement can belong to several extras even if
+                # only one was active. Restore missing requirements individually.
+                # The lock file stores extra names separately from their markers.
                 requires = requires.copy()
-                requires_extras = {extra for dep in requires for extra in dep.in_extras}
-
-            for extra, extra_dependencies in expanded_extras.items():
-                optional_dependencies.update(dep.name for dep in extra_dependencies)
-                if requires_extras is not None and extra not in requires_extras:
-                    requires.extend(extra_dependencies)
+                present = {
+                    (extra, dep, dep.marker.without_extras())
+                    for dep in requires
+                    for extra in dep.in_extras
+                }
+                for extra, extra_dependencies in expanded_extras.items():
+                    requires.extend(
+                        dep
+                        for dep in extra_dependencies
+                        if (extra, dep, dep.marker.without_extras()) not in present
+                    )
 
             # Add a dependency from the featured package to the base package.
             dependency_package = dependency_package.with_features(dependency.extras)
@@ -681,15 +735,12 @@ class Provider:
 
         if self._load_deferred:
             # Retrieving constraints for deferred dependencies
-            for dep in _dependencies:
-                if dep.is_direct_origin():
-                    locked = self.get_locked(dep)
-                    # If lock file contains exactly the same URL and reference
-                    # (commit hash) of dependency as is requested,
-                    # do not analyze it again: nothing could have changed.
-                    if locked is not None and locked.package.is_same_package_as(dep):
-                        continue
-                    self.search_for_direct_origin_dependency(dep)
+            for index, dep in enumerate(_dependencies):
+                if dep.is_direct_origin() and self.get_locked(dep) is None:
+                    origin = self.search_for_direct_origin_dependency(dep)
+                    # Otherwise, keep the request so that the solver reports it.
+                    if dep.constraint.allows(origin.version):
+                        _dependencies[index] = self._resolved_dependency(dep, origin)
 
         dependencies = self._get_dependencies_with_overrides(_dependencies, package)
 
@@ -881,6 +932,21 @@ class Provider:
 
         return dependency_package
 
+    def _can_use(self, package: Package, dependency: Dependency) -> bool:
+        """Check whether a known package can be used without looking for others."""
+        if not package.satisfies(dependency):
+            return False
+        if dependency.is_direct_origin() or not package.is_direct_origin():
+            return True
+
+        # A repository may have a version for Python versions
+        # that the package from the direct origin does not support.
+        return package.python_constraint.allows_all(
+            self._python_constraint.intersect(
+                get_python_constraint_from_marker(dependency.transitive_marker)
+            )
+        )
+
     def get_locked(self, dependency: Dependency) -> DependencyPackage | None:
         if dependency.name in self._use_latest:
             return None
@@ -888,7 +954,7 @@ class Provider:
         locked = self._locked.get(dependency.name, [])
         for dependency_package in locked:
             package = dependency_package.package
-            if package.satisfies(dependency):
+            if self._can_use(package, dependency):
                 if explicit_source := self._explicit_sources.get(dependency.name):
                     dependency.source_name = explicit_source
                 elif (
@@ -1030,6 +1096,9 @@ class Provider:
             for deps in by_constraint.values():
                 dep = deps[0]
                 if len(deps) > 1:
+                    # The original requirement may be used again, for example
+                    # for another dependency group or with other extras.
+                    dep = dep.clone()
                     new_markers = (dep.marker for dep in deps)
                     dep.marker = marker_union(*new_markers)
                 merged_dependencies.append(dep)

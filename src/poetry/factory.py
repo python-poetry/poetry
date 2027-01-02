@@ -249,6 +249,7 @@ class Factory(BaseFactory):
 
     @classmethod
     def create_legacy_pyproject_from_package(cls, package: Package) -> Document:
+        from tomlrt import Array
         from tomlrt import Document
         from tomlrt import Table
 
@@ -260,11 +261,11 @@ class Factory(BaseFactory):
         content["name"] = package.name
         content["version"] = package.version.text
         content["description"] = package.description
-        content["authors"] = package.authors
+        content["authors"] = Array(package.authors)
         content["license"] = package.license.id if package.license else ""
 
         if package.classifiers:
-            content["classifiers"] = package.classifiers
+            content["classifiers"] = Array(package.classifiers)
 
         if package.documentation_url:
             content["documentation"] = package.documentation_url
@@ -276,10 +277,10 @@ class Factory(BaseFactory):
             content["homepage"] = package.homepage
 
         if package.maintainers:
-            content["maintainers"] = package.maintainers
+            content["maintainers"] = Array(package.maintainers)
 
         if package.keywords:
-            content["keywords"] = package.keywords
+            content["keywords"] = Array(package.keywords)
 
         readmes = []
 

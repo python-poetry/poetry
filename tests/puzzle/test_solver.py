@@ -24,6 +24,7 @@ from poetry.factory import Factory
 from poetry.inspection.info import PackageInfo
 from poetry.installation.operations import Update
 from poetry.packages import DependencyPackage
+from poetry.packages.locker import Locker
 from poetry.puzzle import Solver
 from poetry.puzzle.exceptions import SolverProblemError
 from poetry.puzzle.provider import IncompatibleConstraintsError
@@ -651,6 +652,53 @@ def test_solver_respects_root_package_python_versions(
             {"job": "install", "package": package_b},
         ],
     )
+
+
+@pytest.mark.parametrize(
+    ("supported", "first_marker", "later_marker"),
+    [
+        ("<3.12", 'python_version < "3.12"', 'python_version >= "3.12"'),
+        (
+            "<3.12",
+            'python_version < "3.12"',
+            'python_version >= "3.12" and sys_platform == "win32"',
+        ),
+        (
+            "==3.10",
+            'python_full_version == "3.10.0"',
+            'python_full_version >= "3.10.1"',
+        ),
+    ],
+)
+def test_solver_rechecks_python_support_when_another_path_requires_a_package(
+    solver: Solver,
+    repo: Repository,
+    package: ProjectPackage,
+    supported: str,
+    first_marker: str,
+    later_marker: str,
+) -> None:
+    set_package_python_versions(solver.provider, ">=3.9")
+    package.add_dependency(
+        get_dependency("a", {"version": "2.0", "markers": first_marker})
+    )
+    package.add_dependency(get_dependency("b"))
+
+    a1 = get_package("a", "1.0")
+    a2 = get_package("a", "2.0")
+    a2.python_versions = supported
+    repo.add_package(a1)
+    repo.add_package(a2)
+
+    # With two candidates for b, the solver selects the pinned a before b.
+    for version in ("1.0", "2.0"):
+        b = get_package("b", version)
+        b.add_dependency(get_dependency("a", {"markers": later_marker}))
+        repo.add_package(b)
+
+    solved = solver.solve().get_solved_packages()
+    assert solved[a1].markers[MAIN_GROUP] == parse_marker(later_marker)
+    assert solved[a2].markers[MAIN_GROUP] == parse_marker(first_marker)
 
 
 def test_solver_fails_if_mismatch_root_python_versions(
@@ -1298,10 +1346,65 @@ def test_solver_returns_extras_if_excluded_by_markers_without_extras(
             {"job": "install", "package": package_a},
         ],
     )
-    assert (
-        str(ops[1].package.requires[0].marker)
-        == 'sys_platform != "linux" or extra == "foo"'
+    markers = [dep.marker for dep in ops[1].package.requires]
+    for platform, extras, expected in (
+        ("linux", set(), False),
+        ("linux", {"foo"}, True),
+        ("win32", set(), True),
+    ):
+        assert (
+            any(
+                marker.validate({"sys_platform": platform, "extra": extras})
+                for marker in markers
+            )
+            == expected
+        )
+
+
+def test_solver_keeps_mandatory_dependency_that_is_also_in_an_extra(
+    solver: Solver, repo: Repository, package: ProjectPackage
+) -> None:
+    """
+    "a" requires "b" on win32, and with the extra "foo" on every platform.
+    Without the extra, "b" must still be locked for win32.
+    """
+    package.add_dependency(get_dependency("a"))
+    package.add_dependency(get_dependency("a", {"extras": ["foo"], "python": "<3.11"}))
+    package_a = get_package("a", "1.0")
+    package_a.add_dependency(get_dependency("b", {"platform": "win32"}))
+    optional = get_dependency("b", {"markers": "extra == 'foo'"}, optional=True)
+    package_a.extras = {canonicalize_name("foo"): [optional]}
+    package_a.add_dependency(optional)
+    package_b = get_package("b", "1.0")
+    repo.add_package(package_a)
+    repo.add_package(package_b)
+
+    solved = solver.solve().get_solved_packages()
+
+    marker = solved[package_b].markers[MAIN_GROUP]
+    assert get_marker_structure(marker) == get_marker_structure(
+        parse_marker("sys_platform == 'win32' or python_version < '3.11'")
     )
+
+
+def test_solver_keeps_root_declarations_in_each_group(
+    solver: Solver, repo: Repository, package: ProjectPackage
+) -> None:
+    dev = canonicalize_name("dev")
+    package.add_dependency(get_dependency("a", {"version": "1.0", "platform": "linux"}))
+    package.add_dependency(
+        Factory.create_dependency(
+            "a", {"version": "1.0", "platform": "win32"}, groups=[dev]
+        )
+    )
+    a = get_package("a", "1.0")
+    repo.add_package(a)
+
+    solved = solver.solve().get_solved_packages()
+    assert solved[a].markers == {
+        MAIN_GROUP: parse_marker("sys_platform == 'linux'"),
+        dev: parse_marker("sys_platform == 'win32'"),
+    }
 
 
 def test_solver_returns_prereleases_if_requested(
@@ -2507,6 +2610,44 @@ def test_solver_conditional_transitive_conflict_without_root_requirement(
     )
 
 
+def test_solver_keeps_same_requirement_under_different_markers_when_split(
+    solver: Solver, repo: Repository, package: ProjectPackage, io: NullIO
+) -> None:
+    """
+    The requirements of the root package on "gate" split the solve by platform,
+    so that each run only sees one of the requirements of "a" on "t".
+    """
+    for version, platform in (("1.0", "linux"), ("2.0", "win32")):
+        package.add_dependency(
+            get_dependency("gate", {"version": version, "platform": platform})
+        )
+        repo.add_package(get_package("gate", version))
+    package.add_dependency(get_dependency("a", "*"))
+    package_a = get_package("a", "1.0")
+    for platform in ("linux", "win32"):
+        package_a.add_dependency(
+            get_dependency("t", {"version": "1.0", "platform": platform})
+        )
+    package_t = get_package("t", "1.0")
+    repo.add_package(package_a)
+    repo.add_package(package_t)
+
+    locked = list(solver.solve().get_solved_packages())
+
+    locked_a = next(p for p in locked if p.name == "a")
+    assert {dep.to_pep_508() for dep in locked_a.requires} == {
+        't (==1.0) ; sys_platform == "linux"',
+        't (==1.0) ; sys_platform == "win32"',
+    }
+    # The dependency must be found on both platforms
+    # when installing with re-resolving from the lock.
+    locked_pool = RepositoryPool([Repository("locked", locked)])
+    for platform in ("linux", "win32"):
+        installer = Solver(package, locked_pool, [], locked, io)
+        with installer.use_environment(MockEnv(platform=platform)):
+            assert package_t in installer.solve().get_solved_packages()
+
+
 def test_solver_conditional_transitive_conflict_nested_independent_splits(
     solver: Solver, repo: Repository, package: ProjectPackage
 ) -> None:
@@ -2906,6 +3047,27 @@ def test_solver_can_resolve_git_dependencies(
     assert op.package.source_reference == DEFAULT_SOURCE_REF
     assert op.package.source_resolved_reference is not None
     assert op.package.source_resolved_reference.startswith("9cf87a2")
+
+
+@pytest.mark.parametrize("transitive", [False, True])
+def test_solver_rejects_direct_origin_with_unsatisfied_constraint(
+    solver: Solver, repo: Repository, package: ProjectPackage, transitive: bool
+) -> None:
+    # The version of the package in the git repository is 0.1.2.
+    demo = Factory.create_dependency(
+        "demo", {"git": "https://github.com/demo/demo.git"}
+    ).with_constraint(">=2")
+    repo.add_package(get_package("pendulum", "2.0.3"))
+    if transitive:
+        parent = get_package("parent", "1.0")
+        parent.add_dependency(demo)
+        repo.add_package(parent)
+        package.add_dependency(get_dependency("parent"))
+    else:
+        package.add_dependency(demo)
+
+    with pytest.raises(SolverProblemError, match=r"demo \(>=2\) @ git"):
+        solver.solve()
 
 
 def test_solver_can_resolve_git_dependencies_with_extras(
@@ -4748,6 +4910,152 @@ def test_solver_cannot_choose_another_version_for_url_dependencies(
         solver.solve()
 
 
+def test_solver_uses_repository_where_url_dependency_does_not_support_python(
+    solver: Solver,
+    repo: Repository,
+    package: ProjectPackage,
+    pool: RepositoryPool,
+    io: NullIO,
+    mocker: MockerFixture,
+) -> None:
+    set_package_python_versions(solver.provider, ">=3.9")
+    url = "https://example.org/a-2.0-py3-none-any.whl"
+    package.add_dependency(get_dependency("a", {"url": url, "python": "<3.12"}))
+    package.add_dependency(get_dependency("a", {"version": "*", "python": ">=3.12"}))
+    direct = Package("a", "2.0", source_type="url", source_url=url)
+    direct.python_versions = "<3.12"
+    mocker.patch("poetry.puzzle.provider.Provider._search_for_url", return_value=direct)
+    other = get_package("a", "1.0")
+    repo.add_package(other)
+    expected = {
+        direct: parse_marker("python_version < '3.12'"),
+        other: parse_marker("python_version >= '3.12'"),
+    }
+
+    solved = solver.solve().get_solved_packages()
+    assert {p: info.markers[MAIN_GROUP] for p, info in solved.items()} == expected
+
+    # The locked package from the URL must not be used for Python >= 3.12 either.
+    relocked = Solver(package, pool, [], list(solved), io).solve().get_solved_packages()
+    assert {p: info.markers[MAIN_GROUP] for p, info in relocked.items()} == expected
+
+
+def test_solver_uses_repository_for_extras_where_url_dependency_does_not_support_python(
+    solver: Solver,
+    repo: Repository,
+    package: ProjectPackage,
+    mocker: MockerFixture,
+) -> None:
+    """
+    "a[x]" is only required for Python versions that the URL package does not support.
+    """
+    set_package_python_versions(solver.provider, ">=3.9")
+    url = "https://example.org/a-2.0-py3-none-any.whl"
+    package.add_dependency(get_dependency("a", {"url": url, "python": "<3.12"}))
+    package.add_dependency(get_dependency("b", {"version": "*", "python": ">=3.12"}))
+    direct = Package("a", "2.0", source_type="url", source_url=url)
+    direct.python_versions = "<3.12"
+    direct.extras = {canonicalize_name("x"): []}
+    mocker.patch("poetry.puzzle.provider.Provider._search_for_url", return_value=direct)
+    other = get_package("a", "1.0")
+    other.extras = {canonicalize_name("x"): []}
+    b = get_package("b", "1.0")
+    b.add_dependency(get_dependency("a", {"version": "*", "extras": ["x"]}))
+    repo.add_package(other)
+    repo.add_package(b)
+
+    solved = solver.solve().get_solved_packages()
+
+    assert {p: info.markers[MAIN_GROUP] for p, info in solved.items()} == {
+        direct: parse_marker("python_version < '3.12'"),
+        other: parse_marker("python_version >= '3.12'"),
+        b: parse_marker("python_version >= '3.12'"),
+    }
+
+
+def test_solver_does_not_lock_url_dependency_with_extras_for_unsupported_python(
+    solver: Solver,
+    repo: Repository,
+    package: ProjectPackage,
+    mocker: MockerFixture,
+) -> None:
+    """
+    "a[x]" is required for all Python versions, but the URL package does not support
+    all of them. Failing is fine, using the URL package for all of them is not.
+    """
+    set_package_python_versions(solver.provider, ">=3.9")
+    url = "https://example.org/a-2.0-py3-none-any.whl"
+    package.add_dependency(get_dependency("a", {"url": url, "python": "<3.12"}))
+    package.add_dependency(get_dependency("b", "*"))
+    direct = Package("a", "2.0", source_type="url", source_url=url)
+    direct.python_versions = "<3.12"
+    direct.extras = {canonicalize_name("x"): []}
+    mocker.patch("poetry.puzzle.provider.Provider._search_for_url", return_value=direct)
+    other = get_package("a", "1.0")
+    other.extras = {canonicalize_name("x"): []}
+    b = get_package("b", "1.0")
+    b.add_dependency(get_dependency("a", {"version": "*", "extras": ["x"]}))
+    repo.add_package(other)
+    repo.add_package(b)
+
+    try:
+        solved = solver.solve().get_solved_packages()
+    except SolverProblemError:
+        return
+
+    assert {p: info.markers[MAIN_GROUP] for p, info in solved.items()} == {
+        direct: parse_marker("python_version < '3.12'"),
+        other: parse_marker("python_version >= '3.12'"),
+        b: parse_marker(""),
+    }
+
+
+@pytest.mark.parametrize("requirements", [("b", "c"), ("c", "b")])
+def test_solver_does_not_reuse_url_dependency_when_python_scope_widens_later(
+    solver: Solver,
+    repo: Repository,
+    package: ProjectPackage,
+    pool: RepositoryPool,
+    io: NullIO,
+    mocker: MockerFixture,
+    requirements: tuple[str, str],
+) -> None:
+    """
+    "b" only requires "a" for Python versions that the URL package supports,
+    "c" requires it for all Python versions. The search result for the requirement
+    of "b" must not be reused after "c" has been selected.
+    """
+    set_package_python_versions(solver.provider, ">=3.9")
+    url = "https://example.org/a-2.0-py3-none-any.whl"
+    package.add_dependency(get_dependency("a", {"url": url, "python": "<3.10"}))
+    package.add_dependency(get_dependency("a", {"version": "*", "python": "~3.10"}))
+    for name in requirements:
+        package.add_dependency(get_dependency(name, "*"))
+    direct = Package("a", "2.0", source_type="url", source_url=url)
+    direct.python_versions = "<3.13"
+    mocker.patch("poetry.puzzle.provider.Provider._search_for_url", return_value=direct)
+    other = get_package("a", "1.0")
+    b = get_package("b", "1.0")
+    b.add_dependency(get_dependency("a", {"version": "*", "python": "<3.13"}))
+    c = get_package("c", "1.0")
+    c.add_dependency(get_dependency("a", "*"))
+    for candidate in (other, b, c):
+        repo.add_package(candidate)
+    expected = {
+        direct: parse_marker("python_version < '3.11'"),
+        other: parse_marker("python_version > '3.10'"),
+        b: parse_marker(""),
+        c: parse_marker(""),
+    }
+
+    solved = solver.solve().get_solved_packages()
+    assert {p: info.markers[MAIN_GROUP] for p, info in solved.items()} == expected
+
+    # Locking again must not change the result.
+    relocked = Solver(package, pool, [], list(solved), io).solve().get_solved_packages()
+    assert {p: info.markers[MAIN_GROUP] for p, info in relocked.items()} == expected
+
+
 @pytest.mark.parametrize("explicit_source", [True, False])
 def test_solver_cannot_choose_url_dependency_for_explicit_source(
     solver: Solver,
@@ -5321,6 +5629,293 @@ def test_solver_does_not_fetch_locked_vcs_package_with_ref(
     solver.solve()
 
     spy.assert_not_called()
+
+
+@pytest.mark.parametrize("required_version", ["0.1.2", "0.1.3"])
+def test_solver_updates_locked_vcs_package_if_locked_version_is_not_sufficient(
+    package: ProjectPackage,
+    repo: Repository,
+    pool: RepositoryPool,
+    io: NullIO,
+    required_version: str,
+) -> None:
+    """
+    The locked version of a direct origin dependency must not be enforced
+    if another package requires the version that is available in the meantime.
+    """
+    demo_locked = Package(
+        "demo",
+        "0.1.1",
+        source_type="git",
+        source_url="https://github.com/demo/demo.git",
+        source_reference=DEFAULT_SOURCE_REF,
+        source_resolved_reference="123456",
+    )
+    demo_latest = Package(
+        "demo",
+        "0.1.2",
+        source_type="git",
+        source_url="https://github.com/demo/demo.git",
+        source_reference=DEFAULT_SOURCE_REF,
+        source_resolved_reference=MOCK_DEFAULT_GIT_REVISION,
+    )
+
+    package.add_dependency(
+        Factory.create_dependency("demo", {"git": "https://github.com/demo/demo.git"})
+    )
+    package.add_dependency(Factory.create_dependency("other", "*"))
+
+    other = get_package("other", "1.0")
+    other.add_dependency(Factory.create_dependency("demo", f">={required_version}"))
+    pendulum = get_package("pendulum", "2.0.3")  # required by demo
+    repo.add_package(other)
+    repo.add_package(pendulum)
+
+    solver = Solver(package, pool, [], [demo_locked], io)
+    if required_version == "0.1.3":
+        with pytest.raises(SolverProblemError, match=r"demo \(>=0\.1\.3\)"):
+            solver.solve()
+        return
+
+    transaction = solver.solve()
+
+    ops = check_solver_result(
+        transaction,
+        [
+            {"job": "install", "package": pendulum},
+            {"job": "install", "package": demo_latest},
+            {"job": "install", "package": other},
+        ],
+    )
+    assert ops[1].package.source_resolved_reference == MOCK_DEFAULT_GIT_REVISION
+
+
+@pytest.mark.parametrize("extras_required_by_root", [False, True])
+def test_solver_locked_vcs_package_required_with_and_without_extras(
+    package: ProjectPackage,
+    repo: Repository,
+    pool: RepositoryPool,
+    io: NullIO,
+    mocker: MockerFixture,
+    extras_required_by_root: bool,
+) -> None:
+    """
+    If the reference has moved since the last lock, the requirements with and
+    without extras must not be pinned to different revisions.
+    """
+    locked_revision = "123456"
+    demo_locked = Package(
+        "demo",
+        "0.1.2",
+        source_type="git",
+        source_url="https://github.com/demo/demo.git",
+        source_reference=DEFAULT_SOURCE_REF,
+        source_resolved_reference=locked_revision,
+    )
+    demo_locked.extras = {
+        canonicalize_name("foo"): [get_dependency("cleo", optional=True)]
+    }
+    demo_locked.add_dependency(Factory.create_dependency("pendulum", "*"))
+
+    demo_dependency = Factory.create_dependency(
+        "demo", {"git": "https://github.com/demo/demo.git"}
+    )
+    demo_foo_dependency = Factory.create_dependency(
+        "demo", {"git": "https://github.com/demo/demo.git", "extras": ["foo"]}
+    )
+
+    package.add_dependency(demo_dependency)
+    package.add_dependency(Factory.create_dependency("other", "*"))
+    other = get_package("other", "1.0")
+    (package if extras_required_by_root else other).add_dependency(demo_foo_dependency)
+
+    repo.add_package(other)
+    repo.add_package(get_package("pendulum", "2.0.3"))  # required by demo
+    repo.add_package(get_package("cleo", "1.0.0"))  # required by demo[foo]
+
+    solver = Solver(package, pool, [], [demo_locked], io)
+    fetch = mocker.spy(solver.provider, "_search_for_vcs")
+    ops = solver.solve().calculate_operations()
+
+    assert sorted(op.package.name for op in ops) == [
+        "cleo",
+        "demo",
+        "other",
+        "pendulum",
+    ]
+    demo = next(op.package for op in ops if op.package.name == "demo")
+    assert demo.source_resolved_reference == locked_revision
+    fetch.assert_not_called()
+
+
+def test_solver_adds_requirements_of_new_extra_of_locked_vcs_package(
+    package: ProjectPackage,
+    repo: Repository,
+    pool: RepositoryPool,
+    io: NullIO,
+    mocker: MockerFixture,
+    tmp_path: Path,
+) -> None:
+    """
+    The locked package only contains the requirements of the extras that were active
+    when locking. If one of them is shared with an extra that is requested later,
+    the other requirements of the new extra must not be left out.
+    """
+    url = "https://github.com/demo/demo.git"
+    revision = "1" * 40
+
+    def get_package_from_vcs(*_: Any, **__: Any) -> Package:
+        demo = PackageInfo(
+            name="demo",
+            version="1.0",
+            requires_dist=[
+                'shared ; extra == "foo" or extra == "bar"',
+                'only-bar ; extra == "bar"',
+            ],
+        ).to_package()
+        demo._source_type = "git"
+        demo._source_url = url
+        demo._source_reference = DEFAULT_SOURCE_REF
+        demo._source_resolved_reference = revision
+        return demo
+
+    mocker.patch(
+        "poetry.packages.direct_origin.DirectOrigin.get_package_from_vcs",
+        side_effect=get_package_from_vcs,
+    )
+    repo.add_package(get_package("shared", "1.0"))
+    repo.add_package(get_package("only-bar", "1.0"))
+
+    old_package = package.clone()
+    old_package.add_dependency(
+        Factory.create_dependency("demo", {"git": url, "extras": ["foo"]})
+    )
+    locker = Locker(tmp_path / "poetry.lock", {})
+    solved = Solver(old_package, pool, [], [], io).solve().get_solved_packages()
+    assert {p.name for p in solved} == {"demo", "shared"}
+    locker.set_lock_data(old_package, solved)
+
+    # The branch has moved since the last lock.
+    revision = "2" * 40
+    package.add_dependency(
+        Factory.create_dependency("demo", {"git": url, "extras": ["foo", "bar"]})
+    )
+    locked = locker.locked_repository().packages
+    solved = Solver(package, pool, [], locked, io).solve().get_solved_packages()
+
+    assert {p.name for p in solved} == {"demo", "shared", "only-bar"}
+    demo = next(p for p in solved if p.name == "demo")
+    assert demo.source_resolved_reference == "1" * 40
+
+    # Removing bar again must also remove its optional requirement.
+    locker.set_lock_data(package, solved)
+    locked = locker.locked_repository().packages
+    solved = Solver(old_package, pool, [], locked, io).solve().get_solved_packages()
+    assert {p.name for p in solved} == {"demo", "shared"}
+
+
+@pytest.mark.parametrize(
+    "references",
+    [
+        {"branch": "main", "tag": "v0.1.2"},
+        {"branch": "main", "rev": "9cf87a2"},
+        {"tag": "v0.1.2", "rev": "9cf87a2"},
+    ],
+    ids=lambda references: "-".join(references),
+)
+def test_solver_does_not_drop_vcs_dependency_with_multiple_references(
+    solver: Solver,
+    repo: Repository,
+    package: ProjectPackage,
+    pool: RepositoryPool,
+    io: NullIO,
+    references: dict[str, str],
+) -> None:
+    package.add_dependency(
+        Factory.create_dependency(
+            "demo", {"git": "https://github.com/demo/demo.git", **references}
+        )
+    )
+    repo.add_package(get_package("pendulum", "2.0.3"))  # required by demo
+
+    ops = solver.solve().calculate_operations()
+
+    assert [op.package.name for op in ops] == ["pendulum", "demo"]
+    assert ops[1].package.source_reference == (
+        references.get("rev") or references["tag"]
+    )
+    assert ops[1].package.source_resolved_reference == MOCK_DEFAULT_GIT_REVISION
+
+    # The locked package must also be found when installing from the lock file.
+    locked = [op.package for op in ops]
+    installer = Solver(package, pool, [], locked, io)
+    installer.provider.load_deferred(False)
+    with installer.use_environment(MockEnv()):
+        assert set(installer.solve().get_solved_packages()) == set(locked)
+
+
+@pytest.mark.parametrize("root_requires_demo", [False, True])
+def test_solver_falls_back_to_index_if_version_of_direct_origin_does_not_match(
+    solver: Solver, repo: Repository, package: ProjectPackage, root_requires_demo: bool
+) -> None:
+    """
+    If a direct origin does not provide a matching version,
+    this must not rule out matching versions from the index.
+    """
+    # The version of the package in the git repository is 0.1.2.
+    other_git = get_package("other", "2.0")
+    other_git.add_dependency(
+        Factory.create_dependency(
+            "demo", {"git": "https://github.com/demo/demo.git"}
+        ).with_constraint(">=3")
+    )
+    other_index = get_package("other", "1.0")
+    other_index.add_dependency(get_dependency("demo", ">=3"))
+    demo = get_package("demo", "3.0")
+    repo.add_package(other_git)
+    repo.add_package(other_index)
+    repo.add_package(demo)
+    repo.add_package(get_package("pendulum", "2.0.3"))  # required by demo from git
+
+    package.add_dependency(get_dependency("other"))
+    if root_requires_demo:
+        # An already selected index package must not satisfy the git requirement.
+        package.add_dependency(get_dependency("demo", ">=3"))
+
+    transaction = solver.solve()
+
+    check_solver_result(
+        transaction,
+        [
+            {"job": "install", "package": demo},
+            {"job": "install", "package": other_index},
+        ],
+    )
+
+
+def test_solver_uses_locked_revision_after_rejecting_branch_tip(
+    package: ProjectPackage, repo: Repository, pool: RepositoryPool, io: NullIO
+) -> None:
+    url = "https://github.com/demo/demo.git"
+    locked = Package(
+        "demo",
+        "3.0",
+        source_type="git",
+        source_url=url,
+        source_reference=DEFAULT_SOURCE_REF,
+        source_resolved_reference="1" * 40,
+    )
+    # Trying other 2.0 fetches the branch tip (0.1.2). Neither it nor the
+    # locked revision satisfies >=4, but the lock still works for other 1.0.
+    demo = Factory.create_dependency("demo", {"git": url})
+    for version, constraint in [("2.0", ">=4"), ("1.0", ">=3")]:
+        other = get_package("other", version)
+        other.add_dependency(demo.with_constraint(constraint))
+        repo.add_package(other)
+    package.add_dependency(get_dependency("other"))
+
+    solved = Solver(package, pool, [], [locked], io).solve().get_solved_packages()
+    assert {p.name: p.version.text for p in solved} == {"other": "1.0", "demo": "3.0"}
 
 
 def test_solver_direct_origin_dependency_with_extras_requested_by_other_package(

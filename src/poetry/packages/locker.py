@@ -20,6 +20,7 @@ from poetry.core.constraints.version import parse_constraint
 from poetry.core.packages.dependency import Dependency
 from poetry.core.packages.package import Package
 from poetry.core.version.exceptions import InvalidVersionError
+from poetry.core.version.markers import SingleMarker
 from poetry.core.version.markers import parse_marker
 from poetry.core.version.requirements import InvalidRequirementError
 from tomlrt import AoT
@@ -442,6 +443,7 @@ class Locker:
                 for name, deps in extras.items():
                     name = canonicalize_name(name)
                     package_extras[name] = []
+                    extra_marker = SingleMarker("extra", name)
 
                     for dep in deps:
                         try:
@@ -457,6 +459,9 @@ class Locker:
                             dependency = Dependency(
                                 dep_name, constraint, extras=extras.split(",")
                             )
+                        # The extras table omits the extra marker. Restore it so
+                        # requirements recovered from this table remain optional.
+                        dependency.marker = dependency.marker.intersect(extra_marker)
                         package_extras[name].append(dependency)
 
             package.extras = package_extras
@@ -595,13 +600,10 @@ class Locker:
                 ):
                     if not marker.is_any():
                         data["markers"][group] = str(marker)
-        data["files"] = sorted(
-            [
-                {k: v for k, v in f.items() if k in {"file", "hash"}}
-                for f in package.files
-            ],
-            key=lambda x: x["file"],
-        )
+        data["files"] = [
+            {k: v for k, v in f.items() if k in {"file", "hash"}}
+            for f in sorted(package.files, key=lambda f: f["file"])
+        ]
 
         if dependencies:
             data["dependencies"] = Table.section()

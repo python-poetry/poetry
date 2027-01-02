@@ -118,7 +118,18 @@ class RequirementsParser:
         parsed = ParsedUrl.parse(requirement)
         url = Git.normalize_url(requirement)
 
-        pair = {"name": parsed.name, "git": url.url}
+        rev = url.revision if parsed.rev else None
+
+        source_root = self._env.path.joinpath("src") if self._env else None
+        package = self._direct_origin.get_package_from_vcs(
+            "git",
+            url=url.url,
+            rev=rev,
+            subdirectory=parsed.subdirectory,
+            source_root=source_root,
+        )
+
+        pair: DependencySpec = {"name": package.name, "git": url.url}
 
         if parsed.rev:
             pair["rev"] = url.revision
@@ -126,15 +137,6 @@ class RequirementsParser:
         if parsed.subdirectory:
             pair["subdirectory"] = parsed.subdirectory
 
-        source_root = self._env.path.joinpath("src") if self._env else None
-        package = self._direct_origin.get_package_from_vcs(
-            "git",
-            url=url.url,
-            rev=pair.get("rev"),
-            subdirectory=parsed.subdirectory,
-            source_root=source_root,
-        )
-        pair["name"] = package.name
         return pair
 
     def _parse_url(self, requirement: str) -> DependencySpec | None:

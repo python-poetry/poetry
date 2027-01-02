@@ -21,7 +21,7 @@ def _get_validator_and_properties() -> tuple[
     Callable[[dict[str, Any]], dict[str, Any]], frozenset[str]
 ]:
     schema = json.loads(
-        (files(__package__) / "schemas" / "poetry.json").read_text(encoding="utf-8")
+        (files(__name__) / "schemas" / "poetry.json").read_text(encoding="utf-8")
     )
 
     validator: Callable[[dict[str, Any]], dict[str, Any]] = fastjsonschema.compile(

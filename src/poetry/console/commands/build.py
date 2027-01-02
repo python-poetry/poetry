@@ -226,10 +226,17 @@ class BuildCommand(EnvCommand):
         return result
 
     @staticmethod
-    def _prepare_formats(fmt: str | None) -> list[str]:
+    def _prepare_formats(fmt: str | None) -> list[DistributionType]:
+        formats: dict[str, list[DistributionType]] = {
+            "all": ["sdist", "wheel"],
+            "sdist": ["sdist"],
+            "wheel": ["wheel"],
+        }
         fmt = fmt or "all"
-
-        return ["sdist", "wheel"] if fmt == "all" else [fmt]
+        try:
+            return formats[fmt]
+        except KeyError:
+            raise ValueError(f"Invalid format: {fmt}")
 
     def handle(self) -> int:
         build_handler = BuildHandler(
@@ -239,7 +246,7 @@ class BuildCommand(EnvCommand):
         )
         build_options = BuildOptions(
             clean=self.option("clean"),
-            formats=self._prepare_formats(self.option("format")),  # type: ignore[arg-type]
+            formats=self._prepare_formats(self.option("format")),
             output=self.option("output"),
             config_settings=self._prepare_config_settings(
                 local_version=self.option("local-version"),

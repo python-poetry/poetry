@@ -20,7 +20,7 @@ from poetry.utils.env import ephemeral_environment
 
 if TYPE_CHECKING:
     from collections.abc import Collection
-    from collections.abc import Iterator
+    from collections.abc import Generator
     from pathlib import Path
 
     from build import DistributionType
@@ -180,7 +180,7 @@ def isolated_builder(
     pool: RepositoryPool | None = None,
     *,
     build_constraints: list[Dependency] | None = None,
-) -> Iterator[ProjectBuilder]:
+) -> Generator[ProjectBuilder]:
     from build import ProjectBuilder
     from pyproject_hooks import quiet_subprocess_runner
 

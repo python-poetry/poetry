@@ -894,6 +894,62 @@ def test_activate_with_in_project_setting_if_venv_is_file(
     )
 
 
+@pytest.mark.parametrize("in_project", [True, False])
+def test_activate_recreates_broken_venv(
+    tmp_path: Path,
+    manager: EnvManager,
+    poetry: Poetry,
+    config: Config,
+    mocker: MockerFixture,
+    venv_name: str,
+    mocked_python_register: MockedPythonRegister,
+    in_project: bool,
+) -> None:
+    config.merge({"virtualenvs": {"path": str(tmp_path), "in-project": in_project}})
+
+    if in_project:
+        venv = poetry.file.path.parent / ".venv"
+    else:
+        venv = tmp_path / f"{venv_name}-py3.7"
+        # different patch version so that the existing environment is checked
+        doc = tomlrt.Document()
+        doc[venv_name] = {"minor": "3.7", "patch": "3.7.0"}
+        TOMLFile(tmp_path / "envs.toml").write(doc)
+    venv.mkdir()  # no Python executable
+    (venv / "old").touch()
+
+    mocked_python_register("3.7.1")
+    # Simulate that there is no other Python in PATH.
+    mocker.patch("subprocess.check_output", side_effect=FileNotFoundError)
+    build_venv_mock = mocker.patch(
+        "poetry.utils.env.EnvManager.build_venv", side_effect=build_venv
+    )
+
+    env = manager.activate("python3.7")
+
+    assert env.path == venv
+    build_venv_mock.assert_called_once()
+    assert not (venv / "old").exists()
+
+
+def test_activate_fails_if_venv_is_broken_and_creation_is_disabled(
+    manager: EnvManager,
+    config: Config,
+    mocker: MockerFixture,
+    in_project_venv_dir: Path,
+    mocked_python_register: MockedPythonRegister,
+) -> None:
+    config.merge({"virtualenvs": {"create": False}})
+    mocked_python_register("3.7.1")
+    # Simulate that there is no other Python in PATH.
+    mocker.patch("subprocess.check_output", side_effect=FileNotFoundError)
+
+    with pytest.raises(PoetryConsoleError, match="seems to be broken"):
+        manager.activate("python3.7")
+
+    assert in_project_venv_dir.exists()
+
+
 def test_deactivate_non_activated_but_existing(
     tmp_path: Path,
     manager: EnvManager,
@@ -999,6 +1055,48 @@ def test_get_prefers_explicitly_activated_virtualenvs_over_env_var(
 
     assert env.path == tmp_path / f"{venv_name}-py3.7"
     assert env.base == Path(sys.base_prefix)
+
+
+@pytest.mark.parametrize(
+    "location", ["in-project", "in-project-activated", "activated"]
+)
+def test_create_venv_fails_if_venv_is_broken_and_creation_is_disabled(
+    tmp_path: Path,
+    manager: EnvManager,
+    poetry: Poetry,
+    config: Config,
+    mocker: MockerFixture,
+    location: str,
+) -> None:
+    config.merge({"virtualenvs": {"path": str(tmp_path), "create": False}})
+
+    if location.startswith("in-project"):
+        venv = poetry.file.path.parent / ".venv"
+    else:
+        venv = tmp_path / "activated"
+    if location.endswith("activated"):
+        os.environ["VIRTUAL_ENV"] = str(venv)
+    venv.mkdir()  # no Python executable
+
+    # Simulate that there is another Python in PATH.
+    mocker.patch("subprocess.check_output", side_effect=check_output_wrapper())
+    build_venv_mock = mocker.patch("poetry.utils.env.EnvManager.build_venv")
+
+    with pytest.raises(PoetryConsoleError) as e:
+        manager.create_venv()
+
+    solution = (
+        "Remove the environment (and deactivate it if it is activated)"
+        if location.startswith("in-project")
+        else "Deactivate the environment"
+    )
+    assert str(e.value) == (
+        f"The virtual environment found in {venv} seems to be broken.\n"
+        "Poetry cannot recreate it because virtualenv creation is disabled.\n"
+        f"{solution} or set virtualenvs.create to true."
+    )
+    assert venv.exists()
+    build_venv_mock.assert_not_called()
 
 
 @pytest.mark.parametrize("env_var", ["VIRTUAL_ENV", "CONDA_PREFIX"])

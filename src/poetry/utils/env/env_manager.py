@@ -38,6 +38,8 @@ from poetry.utils.helpers import remove_directory
 
 
 if TYPE_CHECKING:
+    import builtins
+
     from typing import Any
 
     from cleo.io.io import IO
@@ -249,7 +251,7 @@ class EnvManager:
         assert env_prefix
         return VirtualEnv(Path(env_prefix))
 
-    def list(self, name: str | None = None) -> list[VirtualEnv]:
+    def list(self, name: str | None = None) -> builtins.list[VirtualEnv]:
         if name is None:
             name = self._poetry.package.name
 
@@ -375,6 +377,23 @@ class EnvManager:
 
         supported_python = self._poetry.package.python_constraint
         create_venv = self._poetry.config.get("virtualenvs.create")
+
+        if not create_venv and env.is_venv() and not env.is_sane():
+            # Without its own Python, commands would silently use
+            # another Python from PATH.
+            if env.path == self.in_project_venv:
+                # Deactivating is not sufficient because Poetry uses
+                # an in-project environment even if it is not activated.
+                solution = (
+                    "Remove the environment (and deactivate it if it is activated)"
+                )
+            else:
+                solution = "Deactivate the environment"
+            raise PoetryConsoleError(
+                f"The virtual environment found in {env.path} seems to be broken.\n"
+                "Poetry cannot recreate it because virtualenv creation is disabled.\n"
+                f"{solution} or set virtualenvs.create to true."
+            )
 
         if (env.is_venv() and not force) or not create_venv:
             # Already inside a virtualenv.
