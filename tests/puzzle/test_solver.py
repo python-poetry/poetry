@@ -4870,6 +4870,74 @@ def test_solver_can_use_the_index_after_rejecting_a_git_release(
     assert solved.keys() == {a1, index}
 
 
+def test_solver_can_use_a_git_release_after_rejecting_all_index_releases(
+    solver: Solver, repo: Repository, package: ProjectPackage, mocker: MockerFixture
+) -> None:
+    package.add_dependency(get_dependency("b", ">=2"))
+    package.add_dependency(get_dependency("c", ">=2"))
+
+    url = "https://example.org/c.git"
+    b2 = get_package("b", "2")
+    b3 = get_package("b", "3")
+    b3.add_dependency(get_dependency("c", {"git": url, "branch": "main"}))
+    # The only matching index release of c rules out b 2, which would allow it.
+    c3 = get_package("c", "3")
+    c3.add_dependency(get_dependency("b", "!=2"))
+    for candidate in (b2, b3, c3):
+        repo.add_package(candidate)
+
+    git = Package("c", "4", source_type="git", source_url=url, source_reference="main")
+    mocker.patch.object(solver.provider, "_search_for_vcs", return_value=git)
+
+    solved = solver.solve().get_solved_packages()
+
+    assert solved.keys() == {b3, git}
+
+
+def test_solver_can_exclude_releases_from_the_index_and_multiple_git_sources(
+    solver: Solver, repo: Repository, package: ProjectPackage, mocker: MockerFixture
+) -> None:
+    package.add_dependency(get_dependency("c", "!=2"))
+
+    url_x = "https://example.org/x.git"
+    url_y = "https://example.org/y.git"
+    url_c = "https://example.org/c.git"
+    a1 = get_package("a", "1")
+    a2 = get_package("a", "2")
+    a2.add_dependency(get_dependency("b", ">=2"))
+    a3 = get_package("a", "3")
+    a3.add_dependency(get_dependency("b", {"git": url_x, "branch": "main"}))
+    c1 = get_package("c", "1")
+    c1.add_dependency(get_dependency("a"))
+    c3 = get_package("c", "3")
+    c3.add_dependency(get_dependency("b", {"git": url_y, "branch": "main"}))
+    c3.add_dependency(get_dependency("a", "3"))
+    for candidate in (a1, a2, a3, c1, c3):
+        repo.add_package(candidate)
+
+    git_x = Package(
+        "b", "4", source_type="git", source_url=url_x, source_reference="main"
+    )
+    git_x.add_dependency(get_dependency("c", {"git": url_c, "branch": "main"}))
+    git_y = Package(
+        "b", "5", source_type="git", source_url=url_y, source_reference="main"
+    )
+    git_y.add_dependency(get_dependency("a", "!=2"))
+    git_c = Package(
+        "c", "4", source_type="git", source_url=url_c, source_reference="main"
+    )
+    git_packages = {url_x: git_x, url_y: git_y, url_c: git_c}
+    mocker.patch.object(
+        solver.provider,
+        "_search_for_vcs",
+        side_effect=lambda dependency: git_packages[dependency.source],
+    )
+
+    solved = solver.solve().get_solved_packages()
+
+    assert solved.keys() == {a1, c1}
+
+
 def test_solver_cannot_choose_another_version_for_git_dependencies(
     solver: Solver, repo: Repository, package: ProjectPackage
 ) -> None:
