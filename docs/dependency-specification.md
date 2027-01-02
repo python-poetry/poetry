@@ -90,7 +90,8 @@ must still be specified in the `tool.poetry` section.
 For example, if you specify a major, minor, and patch version, only patch-level changes are allowed.
 If you only specify a major, and minor version, then minor- and patch-level changes are allowed.
 
-`~=1.2.3` is an example of a compatible release requirement.
+The `~=` operator requires at least two release segments. For example, use `~=2.0` to allow updates within version 2.
+A single segment such as `~=2` is invalid.
 
 | Requirement | Versions allowed |
 | ----------- | ---------------- |
@@ -138,6 +139,9 @@ If other dependencies require a different version, the solver will ultimately fa
 Exact versions can also be specified with `==` according to [PEP 440](https://peps.python.org/pep-0440/).
 
 `==1.2.3` is an example of this.
+
+A local version label such as `+cpu` can be used with `==` or `!=` (for example, `==1.2.3+cpu`).
+It cannot be combined with a wildcard or a range comparison.
 
 ### Caret requirements
 
