@@ -384,6 +384,16 @@ class EnvManager:
         supported_python = self._poetry.package.python_constraint
         create_venv = self._poetry.config.get("virtualenvs.create")
 
+        if not create_venv and env.is_venv() and not env.is_sane():
+            # Without its own Python, commands would silently use
+            # another Python from PATH.
+            raise PoetryConsoleError(
+                f"The virtual environment found in {env.path} seems to be broken.\n"
+                "Poetry cannot recreate it because virtualenv creation is disabled.\n"
+                "Remove the environment (or deactivate it if it is activated)"
+                " or set virtualenvs.create to true."
+            )
+
         if (env.is_venv() and not force) or not create_venv:
             # Already inside a virtualenv.
             current_python = Version.parse(

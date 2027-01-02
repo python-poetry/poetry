@@ -644,6 +644,41 @@ def test_get_prefers_explicitly_activated_virtualenvs_over_env_var(
     assert env.base == Path(sys.base_prefix)
 
 
+@pytest.mark.parametrize("location", ["in-project", "activated"])
+def test_create_venv_fails_if_venv_is_broken_and_creation_is_disabled(
+    tmp_path: Path,
+    manager: EnvManager,
+    poetry: Poetry,
+    config: Config,
+    mocker: MockerFixture,
+    location: str,
+) -> None:
+    config.merge({"virtualenvs": {"path": str(tmp_path), "create": False}})
+
+    if location == "in-project":
+        venv = poetry.file.path.parent / ".venv"
+    else:
+        venv = tmp_path / "activated"
+        os.environ["VIRTUAL_ENV"] = str(venv)
+    venv.mkdir()  # no Python executable
+
+    # Simulate that there is another Python in PATH.
+    mocker.patch("subprocess.check_output", side_effect=check_output_wrapper())
+    build_venv_mock = mocker.patch("poetry.utils.env.EnvManager.build_venv")
+
+    with pytest.raises(PoetryConsoleError) as e:
+        manager.create_venv()
+
+    assert str(e.value) == (
+        f"The virtual environment found in {venv} seems to be broken.\n"
+        "Poetry cannot recreate it because virtualenv creation is disabled.\n"
+        "Remove the environment (or deactivate it if it is activated)"
+        " or set virtualenvs.create to true."
+    )
+    assert venv.exists()
+    build_venv_mock.assert_not_called()
+
+
 @pytest.mark.parametrize("env_var", ["VIRTUAL_ENV", "CONDA_PREFIX"])
 def test_get_ignores_empty_env_prefix(
     manager: EnvManager,
