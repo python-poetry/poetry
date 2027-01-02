@@ -104,37 +104,51 @@ def run_in_threads(instance: Example, property_name: str) -> None:
 
 
 @pytest.mark.parametrize(
-    ["property_name", "expected_call_count"],
+    ["property_name", "call_count_range"],
     [
-        ("value_atomic_cached_property", 1),
-        # prior to Python 3.12, cached_property did have a thread lock
-        ("value_functools_cached_property", WORKER_COUNT if IS_PY_312 else 1),
-        ("value_functools_cache", WORKER_COUNT),
+        # AtomicCachedProperty guarantees a single computation
+        ("value_atomic_cached_property", (1, 1)),
+        # functools.cached_property used a lock prior to Python 3.12; afterwards
+        # concurrent first accesses may compute the value more than once
+        (
+            "value_functools_cached_property",
+            (1, WORKER_COUNT if IS_PY_312 else 1),
+        ),
+        # functools.cache may compute the value once per concurrent first access
+        ("value_functools_cache", (1, WORKER_COUNT)),
     ],
 )
 def test_threading_property_caching(
     property_name: str,
-    expected_call_count: int,
+    call_count_range: tuple[int, int],
     mocker: MockerFixture,
     caplog: LogCaptureFixture,
 ) -> None:
     compute_value_spy = mocker.spy(Example, "compute_value")
     run_in_threads(Example(), property_name)
-    assert compute_value_spy.call_count == len(caplog.messages) == expected_call_count
+    assert compute_value_spy.call_count == len(caplog.messages)
+    # The stdlib variants provide no upper bound on the number of computations:
+    # how many threads compute the value before it is cached depends on how they
+    # are scheduled, so only AtomicCachedProperty can be asserted exactly.
+    min_call_count, max_call_count = call_count_range
+    assert min_call_count <= compute_value_spy.call_count <= max_call_count
 
 
 @pytest.mark.parametrize(
-    ["property_name", "expected_call_count"],
+    ["property_name", "call_count_range"],
     [
-        ("value_atomic_cached_property", 2),
+        ("value_atomic_cached_property", (2, 2)),
         # prior to Python 3.12, cached_property did have a thread lock
-        ("value_functools_cached_property", (WORKER_COUNT if IS_PY_312 else 1) * 2),
-        ("value_functools_cache", WORKER_COUNT * 2),
+        (
+            "value_functools_cached_property",
+            (2, (WORKER_COUNT if IS_PY_312 else 1) * 2),
+        ),
+        ("value_functools_cache", (2, WORKER_COUNT * 2)),
     ],
 )
 def test_threading_atomic_cached_property_different_instances(
     property_name: str,
-    expected_call_count: int,
+    call_count_range: tuple[int, int],
     mocker: MockerFixture,
     caplog: LogCaptureFixture,
 ) -> None:
@@ -146,7 +160,9 @@ def test_threading_atomic_cached_property_different_instances(
     run_in_threads(instance1, property_name)
     run_in_threads(instance2, property_name)
 
-    assert compute_value_spy.call_count == len(caplog.messages) == expected_call_count
+    assert compute_value_spy.call_count == len(caplog.messages)
+    min_call_count, max_call_count = call_count_range
+    assert min_call_count <= compute_value_spy.call_count <= max_call_count
 
     assert instance1.__getattribute__(property_name) == EXPECTED_VALUE + 10
     assert instance2.__getattribute__(property_name) == EXPECTED_VALUE + 20
