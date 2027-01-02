@@ -197,6 +197,7 @@ class Config:
             },
             "use-poetry-python": False,
             "prompt": "{project_name}-py{python_version}",
+            "write-redirect-file": True,
         },
         "requests": {
             "max-retries": 0,
@@ -235,6 +236,7 @@ class Config:
         "virtualenvs.options.no-pip": _BOOLEAN_SETTING,
         "virtualenvs.use-poetry-python": _BOOLEAN_SETTING,
         "virtualenvs.prompt": _STRING_SETTING,
+        "virtualenvs.write-redirect-file": _BOOLEAN_SETTING,
         "requests.max-retries": _NON_NEGATIVE_INT_SETTING,
         "installer.re-resolve": _BOOLEAN_SETTING,
         "installer.parallel": _BOOLEAN_SETTING,

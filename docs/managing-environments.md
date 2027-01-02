@@ -76,6 +76,35 @@ special `system` Python version to retrieve the default behavior:
 poetry env use system
 ```
 
+## Redirect files
+
+By default, Poetry creates virtual environments outside of your project. To allow other tools to find them,
+Poetry writes the path of the virtual environment it uses to a `.venv` file in the project's root directory.
+This is a *redirect file* as defined in the
+[virtual environments specification](https://packaging.python.org/en/latest/specifications/virtual-environments/).
+
+Poetry creates or updates the file when you run `poetry env use` or any command that requires
+the virtual environment, such as `poetry install` or `poetry run`. It does not write the file if
+
+- there is already a `.venv` directory,
+- [`virtualenvs.in-project`]({{< relref "configuration#virtualenvsin-project" >}}) is `true`,
+- it only uses a virtual environment because it is currently activated or
+- [`virtualenvs.write-redirect-file`]({{< relref "configuration#virtualenvswrite-redirect-file" >}}) is `false`.
+
+{{% note %}}
+The file is specific to your machine and should usually not be committed.
+The pattern `.venv/` in a `.gitignore` file only matches a directory. Use `.venv` to ignore the file, too.
+{{% /note %}}
+
+If the file points to a virtual environment that is not managed by Poetry, for example because you or
+another tool created it, Poetry uses this virtual environment like a `.venv` directory,
+unless `virtualenvs.in-project` is `false`. Poetry installs packages into it but never recreates or removes it.
+If you run `poetry env use`, Poetry switches to its own virtual environment and overwrites the file
+(or replaces it with a directory if `virtualenvs.in-project` is `true`).
+
+Changing the file to point to another virtual environment that Poetry created for the same project has no effect.
+Use `poetry env use` instead.
+
 ## Activating the environment
 
 {{% note %}}

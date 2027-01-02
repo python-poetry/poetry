@@ -65,6 +65,7 @@ virtualenvs.options.system-site-packages = false
 virtualenvs.path = "{cache-dir}/virtualenvs"  # /path/to/cache/directory/virtualenvs
 virtualenvs.prompt = "{project_name}-py{python_version}"
 virtualenvs.use-poetry-python = false
+virtualenvs.write-redirect-file = true
 ```
 
 ## Displaying a single configuration setting
@@ -590,6 +591,9 @@ with the command `poetry env info --path`.
 
 If set to `false`, `poetry` will ignore any existing `.venv` directory.
 
+Instead of a directory, `.venv` can also be a file that points to a virtual environment.
+See [Redirect files]({{< relref "managing-environments#redirect-files" >}}) for details.
+
 ### `virtualenvs.options.always-copy`
 
 **Type**: `boolean`
@@ -675,6 +679,25 @@ The variables `project_name` and `python_version` are available for formatting.
 
 By default, Poetry will use the activated Python version to create a new virtual environment.
 If set to `true`, the Python version used during Poetry installation is used.
+
+### `virtualenvs.write-redirect-file`
+
+**Type**: `boolean`
+
+**Default**: `true`
+
+**Environment Variable**: `POETRY_VIRTUALENVS_WRITE_REDIRECT_FILE`
+
+*Introduced in 2.6.0*
+
+Write the path of the project's virtual environment to a `.venv` file in the project's root directory
+so that other tools, such as editors, can find it.
+See [Redirect files]({{< relref "managing-environments#redirect-files" >}}) for details.
+
+Set this to `false` if you use a tool that cannot handle `.venv` being a file.
+Poetry does not delete an existing file when you change this setting, so you may have to delete it yourself.
+
+This setting has no effect if `virtualenvs.in-project` is `true`.
 
 ### `repositories.<name>.url`
 

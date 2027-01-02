@@ -23,10 +23,17 @@ class EnvListCommand(Command):
     def handle(self) -> int:
         from poetry.utils.env import EnvManager
 
-        manager = EnvManager(self.poetry)
+        manager = EnvManager(self.poetry, io=self.io)
         current_env = manager.get()
 
-        for venv in manager.list():
+        venvs = manager.list()
+        # not part of manager.list() because it is not managed by Poetry
+        if not manager.in_project_venv_exists() and (
+            foreign_venv := manager.get_foreign_venv()
+        ):
+            venvs.insert(0, foreign_venv)
+
+        for venv in venvs:
             name = venv.path.name
             if self.option("full-path"):
                 name = str(venv.path)

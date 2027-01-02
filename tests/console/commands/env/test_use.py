@@ -91,6 +91,11 @@ def test_activate_activates_non_existing_virtualenv_no_envs_file(
     assert envs[venv_name]["minor"] == "3.7"
     assert envs[venv_name]["patch"] == "3.7.1"
 
+    command = tester.command
+    assert isinstance(command, EnvUseCommand)
+    redirect_file = command.poetry.file.path.parent / ".venv"
+    assert redirect_file.read_text(encoding="utf-8") == f"{venv_py37}\n"
+
     assert (
         tester.io.fetch_error()
         == f"Creating virtualenv {venv_py37.name} in {venv_py37.parent}\n"
